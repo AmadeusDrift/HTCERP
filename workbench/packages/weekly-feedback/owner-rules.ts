@@ -48,7 +48,10 @@ export async function feedbackOwnerRules(db: D1Database, seller: string) {
     await db
       .prepare(`SELECT r.*, a.active AND a.role IN ('operator','admin') active
     FROM weekly_feedback_owner_rules r JOIN accounts a ON a.id=r.account_id
-    WHERE r.seller=? AND r.marketplace=? ORDER BY r.priority`)
+    WHERE r.seller=? AND r.marketplace=?
+    AND NOT EXISTS(SELECT 1 FROM sku_team_prefixes t
+      WHERE t.seller=r.seller AND t.marketplace=r.marketplace AND t.prefix=r.pattern AND r.match_type='prefix')
+    ORDER BY r.priority`)
       .bind(seller, marketplace)
       .all<OwnerRule>()
   ).results

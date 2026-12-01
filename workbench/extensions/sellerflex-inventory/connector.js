@@ -59,7 +59,7 @@
           method: body === undefined ? 'GET' : 'POST',
           headers: { 'Content-Type': 'application/json', ...(state.token ? { Authorization: 'Bearer ' + state.token } : {}) },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-          signal: AbortSignal.timeout(/^pack-orders\/(?:import|[\w-]+)$/.test(path) ? 180000 : path === 'automatic/prepare' ? 60000 : 12000), credentials: 'omit', redirect: 'error', cache: 'no-store',
+          signal: AbortSignal.timeout(/^pack-orders\/(?:import|[\w-]+)(?:\?workflow=fulfillment)?$/.test(path) ? 180000 : path === 'automatic/prepare' ? 60000 : 12000), credentials: 'omit', redirect: 'error', cache: 'no-store',
         });
       } catch { fail('offline'); }
       if (response.status === 401 || response.status === 403) fail('auth');
@@ -73,7 +73,7 @@
       return {
         connected: Boolean(state.token), baseUrl: state.baseUrl || 'https://htcerp.app',
         name: state.name || '', deviceId: state.deviceId || '', scope: state.scope || null,
-        mode: state.live?.job.mode || 'SIMULATION', pending: Boolean(state.pending), lastContact: state.lastContact || null,
+        mode: state.capability === 'pack_orders' ? 'PACK_ORDERS' : state.live?.job.mode || 'SIMULATION', pending: Boolean(state.pending), lastContact: state.lastContact || null,
         lastResult: state.lastResult || null, error: errors[state.errorCode] || '',
         recoveryAvailable: Boolean((state.pending || state.live) && state.token && state.errorCode === 'auth'),
         archivedReceiptCount: (state.archivedReceipts || []).length,
@@ -101,12 +101,13 @@
         try { await pack?.synchronize(); } catch { /* Durable outbox will retry next alarm. */ }
         if (!state.token) return publicStatus(state);
         try {
-          if (state.live) await live?.synchronize(state);
+          if (state.live && state.capability !== 'pack_orders') await live?.synchronize(state);
           const heartbeat = await request(state, 'heartbeat', {});
-          if (heartbeat.mode !== 'SIMULATION' || heartbeat.status !== 'ACTIVE') fail('protocol');
+          if (heartbeat.mode !== 'SIMULATION' || heartbeat.status !== 'ACTIVE' || heartbeat.capability !== state.capability) fail('protocol');
           state.lastContact = new Date().toISOString();
           state.errorCode = null;
           await save(state);
+          if (state.capability === 'pack_orders') return publicStatus(state);
           await sendPending(state);
           const work = await request(state, 'work');
           if (!work || !Object.hasOwn(work, 'job')) fail('protocol');

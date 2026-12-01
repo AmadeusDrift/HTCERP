@@ -1,6 +1,7 @@
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { expect, it } from 'vitest'
-import { archiveReportStream, normalizeReportStream } from '../../packages/inventory-sync/source'
+import { normalizeReportStream } from '../../packages/inventory-sync/source'
+import { archiveStream } from '../../packages/storage/archive-stream'
 
 it('archives unknown-length decompressed GZIP through real Worker/R2 single and multipart writes', async () => {
   // Serialize the actual production helper into workerd, not a permissive R2 mock.
@@ -10,12 +11,15 @@ it('archives unknown-length decompressed GZIP through real Worker/R2 single and 
       compatibilityDate: '2026-10-01',
       r2Buckets: { ARCHIVE: 'source-r2' },
       script: `
-    const archiveReportStream=${archiveReportStream.toString()};
+    const archiveStream=${archiveStream.toString()};
     const normalizeReportStream=${normalizeReportStream.toString()};
     export default {async fetch(request,env){
       const key=new URL(request.url).pathname;
       const normalized=normalizeReportStream(request.body.pipeThrough(new DecompressionStream('gzip')),request.headers.get('content-type'));
-      await archiveReportStream(env.ARCHIVE,key,normalized.stream,normalized.sourceCharset);
+      await archiveStream(env.ARCHIVE,key,normalized.stream,{
+        httpMetadata:{contentType:'text/tab-separated-values; charset=utf-8'},
+        customMetadata:{sourceCharset:normalized.sourceCharset,archiveCharset:'utf-8'}
+      },'SOURCE_REPORT_SIZE_LIMIT');
       const result=await env.ARCHIVE.get(key);
       return new Response(result.body);
     }};

@@ -1,3 +1,4 @@
+import { matchSkuTeam, salesSkuTeamPrefixes, skuTeamNames } from '../store-sales/team-rules'
 import type { Feedback } from './model'
 import { reasonFor, safeImage } from './model'
 import type { ProductNames } from './product-names'
@@ -77,6 +78,7 @@ export async function feedbackRows(
     .bind(...args, (options.page ?? 0) * 30)
     .all<Item>()
   const rows = []
+  const teamPrefixes = await salesSkuTeamPrefixes(db, run.seller)
   const asins = JSON.stringify(items.results.map((item) => item.asin))
   const listings = await db
     .prepare(
@@ -91,7 +93,10 @@ export async function feedbackRows(
     .bind(run.seller, run.marketplace, asins)
     .all<Action>()
   for (const item of items.results) {
-    const linked = listings.results.filter((row) => row.asin === item.asin)
+    const linked = listings.results.filter((row) => row.asin === item.asin).map((row) => {
+      const team = matchSkuTeam(row.sku, teamPrefixes)
+      return team ? { ...row, operator_name: skuTeamNames[team] } : row
+    })
     const data: Feedback | null = item.data ? JSON.parse(item.data) : null
     rows.push({
       asin: item.asin,

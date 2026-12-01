@@ -1,11 +1,36 @@
 .order-sorting-page {
   display: grid;
-  gap: 20px;
+  gap: 12px;
 }
-.sorting-tabs {
+.sorting-header {
   display: flex;
-  gap: 8px;
   flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.sorting-header h1 {
+  font-size: 21px;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.sorting-setup-note {
+  color: var(--muted);
+  font-size: 12px;
+}
+.sorting-tabs, .sorting-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.sorting-header-actions {
+  margin-inline-start: auto;
+}
+.sorting-header button, .sorting-header .btn {
+  min-height: 34px;
+  padding: 6px 10px;
 }
 .sorting-tabs button {
   display: flex;
@@ -14,9 +39,6 @@
   background: var(--surface, #fff);
   color: var(--muted, #64748b);
   border: 1px solid var(--border, #e2e8f0);
-}
-.sorting-plugin-download {
-  margin-inline-start: auto;
 }
 .sorting-tabs button.active {
   background: #ecf5ff;

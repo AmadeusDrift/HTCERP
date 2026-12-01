@@ -1,19 +1,28 @@
+import { sharedInventoryReport, forgetInventoryReport } from './shared-inventory-report'
 import type { WorkflowStep } from 'cloudflare:workers'
 import { AmazonUS } from '../amazon/adapter'
 import type { OpsBindings } from '../operations/model'
 import { InventoryAutomatic } from './automatic'
+import { pruneCatalog, publishCatalog, startCatalog } from './catalog'
+import { archiveOrderInputs } from './catalog-input'
+import { reconcileCatalog } from './catalog-workflow'
 import {
   AmazonSourceClient,
   inventorySourceSettings,
-  parseReport,
-  type SourceRow,
   type SourceRun,
   SourceStore,
   sourceChannel,
   sourceConnection,
   sourceErrorCode,
-  sourceReportCoverage,
+  sourceMarket,
 } from './source'
+import {
+  type ArchivedSourcePart,
+  archiveSourcePages,
+  sourceShardPlans,
+  stageSourcePage,
+  stageSourceShard,
+} from './source-pages'
 
 const retry = { retries: { limit: 4, delay: '30 seconds' as const, backoff: 'exponential' as const } }
 export type SourceDependencies = {
@@ -22,7 +31,7 @@ export type SourceDependencies = {
 }
 
 /** Deterministic cron dispatch; durable RUNNING rows can recover a crash before RUNNER.create. */
-export async function launchInventoryPatrol(env: Pick<OpsBindings, 'DB' | 'RUNNER'>, now = Date.now(), minimumMinutes = 0) {
+export async function launchInventoryPatrol(env: Pick<OpsBindings, 'DB' | 'RUNNER'>, now = Date.now()) {
   const settings = await inventorySourceSettings(env.DB)
   if (!settings.enabled || settings.mode !== 'READ_ONLY' || settings.activatedAt === null) return null
   const seller = (
@@ -51,7 +60,7 @@ export async function launchInventoryPatrol(env: Pick<OpsBindings, 'DB' | 'RUNNE
   )
     .bind(seller)
     .first<{ started_at: number }>()
-  if (latest && now - latest.started_at < Math.max(minimumMinutes, settings.intervalMinutes) * 60000) return null
+  if (latest && now - latest.started_at < Math.max(1440, settings.intervalMinutes) * 60000) return null
   // Keep the current snapshot available to the plan workflow and its cron fallback until it is seeded.
   const pending = await env.DB.prepare(`SELECT 1 FROM inventory_source_current c
     JOIN inventory_source_runs r ON r.id=c.generation AND r.state='COMPLETE'
@@ -121,10 +130,14 @@ export async function inventoryPatrolWorkflow(
       if (!r) throw new Error('SOURCE_RUN_NOT_RUNNING')
       const connection = injected ? null : (await sourceConnection(env)).identity
       if (connection && connection.seller !== r.seller) throw new Error('SOURCE_CONNECTION_CHANGED')
-      await env.DB.prepare('UPDATE inventory_source_runs SET connection_revision=? WHERE id=?')
-        .bind(connection?.revision ?? null, id)
+      const revision = connection?.revision ?? null
+      const saved = await env.DB.prepare(`UPDATE inventory_source_runs SET connection_revision=? WHERE id=? AND state='RUNNING'
+        AND (connection_revision IS NULL OR connection_revision IS ?)`)
+        .bind(revision, id, revision)
         .run()
-      return { ...r, connection }
+      if (!saved.meta.changes) throw new Error('SOURCE_CONNECTION_CHANGED')
+      // Existing Workflows replay a cached start without this field and finish using their old pages.
+      return { ...r, connection, joinReports: true, catalog: await startCatalog(env.DB, id) }
     })
     const client = injected?.client ?? new AmazonSourceClient(env, undefined, run.connection!)
     const orders =
@@ -134,73 +147,84 @@ export async function inventoryPatrolWorkflow(
         const api = new AmazonUS(c.credentials, undefined, env.DB)
         return api.haulSalesPage(start, end, token)
       })
+    const parts: ArchivedSourcePart[] = []
+    const complete = ({ kind, manifest, sourceAt }: ArchivedSourcePart) =>
+      step.do('source-complete-' + kind, retry, () =>
+        store.completePart(id, kind, manifest.reportId, manifest.rows, sourceAt, manifest.coverage),
+      )
     for (const kind of ['inventory', 'listings'] as const) {
       // Report creation is read-only but Amazon offers no idempotency key. A crash after Amazon accepts
       // the request may create an extra report; only the checkpointed ID can be ingested or published.
-      const reportId = await step.do('source-create-' + kind, retry, () => client.create(kind))
-      let documentId: string | null = null,
-        sourceAt: string | null = null
-      for (let poll = 0; poll < 120; poll++) {
-        const result = await step.do('source-poll-' + kind + '-' + poll, retry, () =>
-          client.poll(reportId),
-        )
-        if (result.status === 'DONE') {
-          if (!result.documentId) throw new Error('SOURCE_REPORT_DOCUMENT_MISSING')
-          documentId = result.documentId
-          sourceAt = result.sourceAt
-          break
+      let reportId = '', documentId: string | null = null, sourceAt: string | null = null
+      let failure = 'SOURCE_REPORT_POLL_TIMEOUT'
+      for (let attempt = 0; attempt < 3 && !documentId; attempt++) {
+        const checkpoint = attempt ? kind + '-retry-' + attempt : kind
+        if (attempt) await step.sleep('source-backoff-' + checkpoint, attempt === 1 ? '5 minutes' : '15 minutes')
+        reportId = await step.do('source-create-' + checkpoint, retry, async () =>
+          kind === 'inventory' && run.connection
+            ? (await sharedInventoryReport(env.DB,run.connection,sourceMarket,()=>client.create(kind))).id
+            : client.create(kind))
+        failure = 'SOURCE_REPORT_POLL_TIMEOUT'
+        for (let poll = 0; poll < 120; poll++) {
+          const result = await step.do('source-poll-' + checkpoint + '-' + poll, retry, () => client.poll(reportId))
+          if (result.status === 'DONE') {
+            documentId = result.documentId
+            sourceAt = result.sourceAt
+            failure = 'SOURCE_REPORT_DOCUMENT_MISSING'
+            break
+          }
+          if (!['IN_QUEUE', 'IN_PROGRESS'].includes(result.status)) {
+            failure = 'SOURCE_REPORT_TERMINAL_FAILURE'
+            break
+          }
+          await step.sleep('source-wait-' + checkpoint + '-' + poll, '30 seconds')
         }
-        if (!['IN_QUEUE', 'IN_PROGRESS'].includes(result.status))
-          throw new Error('SOURCE_REPORT_TERMINAL_FAILURE')
-        await step.sleep('source-wait-' + kind + '-' + poll, '30 seconds')
+        if (!documentId && kind === 'inventory' && run.connection)
+          await step.do('source-forget-'+checkpoint,retry,()=>forgetInventoryReport(env.DB,run.connection!,sourceMarket,reportId))
       }
-      if (!documentId) throw new Error('SOURCE_REPORT_POLL_TIMEOUT')
+      if (!documentId) throw new Error(failure)
       const key = `inventory-source/${id}/${kind}`
       await step.do('source-download-' + kind, retry, () =>
         client.download(documentId!, env.ARCHIVE, key + '/raw.tsv'),
       )
-      const manifest = await step.do('source-chunk-' + kind, retry, async () => {
-        const object = await env.ARCHIVE.get(key + '/raw.tsv')
-        if (!object) throw new Error('SOURCE_ARCHIVE_MISSING')
-        let chunk: SourceRow[] = [],
-          chunks = 0,
-          rows = 0
-        const save = async () => {
-          await env.ARCHIVE.put(`${key}/chunk-${chunks}.json`, JSON.stringify(chunk))
-          rows += chunk.length
-          chunks++
-          chunk = []
-          if (chunks > 1600) throw new Error('SOURCE_REPORT_SIZE_LIMIT')
-        }
-        const coverage = sourceReportCoverage()
-        coverage.sourceCharset = object.customMetadata?.sourceCharset
-        for await (const row of parseReport(object.body, kind, coverage)) {
-          chunk.push(row)
-          if (chunk.length === 500) await save()
-        }
-        if (chunk.length) await save()
-        const result = { chunks, rows, reportId, documentId, coverage }
-        await env.ARCHIVE.put(key + '/manifest.json', JSON.stringify(result))
-        return result
-      })
-      // One checkpoint per bounded chunk: retries do not repeat the full 200k-row D1 ingestion.
-      for (let chunk = 0; chunk < manifest.chunks; chunk++) {
-        await step.do('source-stage-' + kind + '-' + chunk, retry, async () => {
-          const object = await env.ARCHIVE.get(`${key}/chunk-${chunk}.json`)
-          if (!object) throw new Error('SOURCE_CHUNK_MISSING')
-          await store.stage(id, kind, await object.json<SourceRow[]>(), chunk)
-        })
-      }
-      await step.do('source-complete-' + kind, retry, () =>
-        store.completePart(id, kind, reportId, manifest.rows, sourceAt, manifest.coverage),
+      const manifest = await step.do('source-chunk-' + kind, retry, () =>
+        archiveSourcePages(env.ARCHIVE, key, kind, reportId, documentId!, !!run.joinReports),
       )
+      const part = { kind, key, manifest, sourceAt }
+      parts.push(part)
+      if (!run.joinReports) {
+        for (let chunk = 0; chunk < manifest.chunks; chunk++) {
+          await step.do('source-stage-' + kind + '-' + chunk, retry, () =>
+            stageSourcePage(env.ARCHIVE, store, id, { kind, key, index: chunk }),
+          )
+        }
+        await complete(part)
+      }
+    }
+    if (run.joinReports && !run.catalog) {
+      for (const shard of sourceShardPlans(parts)) {
+        if (!shard.pages.length) continue
+        if (shard.join) {
+          await step.do('source-join-' + shard.index, retry, () =>
+            stageSourceShard(env.ARCHIVE, store, id, shard.pages),
+          )
+        } else {
+          for (const page of shard.pages) {
+            await step.do('source-stage-' + page.kind + '-' + page.index, retry, () =>
+              stageSourcePage(env.ARCHIVE, store, id, page),
+            )
+          }
+        }
+      }
+      for (const part of parts) await complete(part)
     }
     let token: string | undefined,
       pages = 0
     const tokens = new Set<string>()
+    const orderInputs: { shard: number; key: string }[] = []
     for (;;) {
       const pageToken = token
-      const result: { nextToken: string | null } = await step.do(
+      const result: { nextToken: string | null; inputs?: { shard: number; key: string }[] } = await step.do(
         'source-orders-' + pages,
         retry,
         async () => {
@@ -212,11 +236,12 @@ export async function inventoryPatrolWorkflow(
           const skus = page.orders.flatMap((o) =>
             o.items.filter((i) => i.units > 0 && i.sku && sourceChannel(i.sku)).map((i) => i.sku!),
           )
-          await store.ordered(
-            id,
-            skus,
-            `AMAZON_HAUL_ORDERS:${run.order_from}:${run.order_through}:page-${pages}`,
-          )
+          const inputs = run.catalog
+            ? await archiveOrderInputs(env.ARCHIVE, `inventory-source/${id}/order-inputs`, pages, skus)
+            : undefined
+          if (!run.catalog) {
+            await store.ordered(id, skus, `AMAZON_HAUL_ORDERS:${run.order_from}:${run.order_through}:page-${pages}`)
+          }
           // Archive qualification evidence only; no buyer names, addresses, or access tokens.
           await env.ARCHIVE.put(
             `inventory-source/${id}/orders-${pages}.json`,
@@ -226,9 +251,10 @@ export async function inventoryPatrolWorkflow(
               through: run.order_through,
             }),
           )
-          return { nextToken: page.nextToken }
+          return { nextToken: page.nextToken, ...(inputs ? { inputs } : {}) }
         },
       )
+      if (result.inputs) orderInputs.push(...result.inputs)
       pages++
       if (!result.nextToken) break
       if (tokens.has(result.nextToken) || pages >= 2000)
@@ -236,10 +262,19 @@ export async function inventoryPatrolWorkflow(
       tokens.add(result.nextToken)
       token = result.nextToken
     }
-    await step.do('source-orders-complete', retry, () => store.completePart(id, 'orders', null, pages))
+    if (run.catalog) {
+      await reconcileCatalog(env.ARCHIVE, store, step, id, run.catalog, parts, orderInputs, run.order_from, run.order_through)
+    } else {
+      await step.do('source-orders-complete', retry, () => store.completePart(id, 'orders', null, pages))
+    }
     await step.do('source-publish', retry, async () => {
       if (run.connection) await sourceConnection(env, run.connection)
-      await store.publish(id)
+      if (run.catalog) {
+        const verified = parts.map(({ manifest, sourceAt }) => ({
+          report: manifest.reportId, rows: manifest.rows, coverage: manifest.coverage, sourceAt,
+        }))
+        await publishCatalog(env.DB, id, run.catalog, verified[0], verified[1], pages)
+      } else await store.publish(id)
     })
     // Checkpoint every bounded candidate page. A partial seed cannot authorize execution.
     await seedInventoryAutomatic(env, id, step)
@@ -254,6 +289,12 @@ export async function inventoryPatrolWorkflow(
     for (let batch = 0; batch < 400; batch++) {
       const removed = await step.do('source-prune-' + batch, retry, () => store.prune(id))
       if (removed < 5000) break
+    }
+    if (run.catalog) {
+      for (let batch = 0; batch < 400; batch++) {
+        const removed = await step.do('catalog-prune-' + batch, retry, () => pruneCatalog(env.DB, id))
+        if (removed < 5000) break
+      }
     }
     return { generation: id, mode: 'READ_ONLY', executionEnabled: false }
   } catch (error) {

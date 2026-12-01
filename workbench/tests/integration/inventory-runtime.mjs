@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash, webcrypto } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { runInNewContext } from 'node:vm'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
@@ -148,11 +148,21 @@ async function outbound(request) {
   throw new Error('Unexpected outbound request: ' + url.pathname)
 }
 const shared = {
-  modules: true,
   compatibilityDate: '2026-10-01',
   d1Databases: { DB: 'inventory-fixture' },
   r2Buckets: { ARCHIVE: 'inventory-fixture' },
   outboundService: outbound,
+}
+function bundle(scriptPath) {
+  const main = resolve(scriptPath)
+  const root = dirname(main)
+  return {
+    modules: [
+      { type: 'ESModule', path: main },
+      ...readdirSync(root).filter((name) => name.endsWith('.mjs') && resolve(root, name) !== main)
+        .map((name) => ({ type: 'ESModule', path: resolve(root, name) })),
+    ],
+  }
 }
 const flow = { name: 'inventory-run', className: 'ResearchWorkflow' }
 const assistant = { name: 'inventory-assistant', className: 'AssistantWorkflow' }
@@ -176,7 +186,7 @@ const mf = new Miniflare(
         ...shared,
         name: 'api',
         routes: ['htcerp.app/*', fixtureExtensionId + '/*'],
-        scriptPath: process.env.HTC_INVENTORY_API_BUNDLE ?? '.local/dry-api/index.js',
+        ...bundle(process.env.HTC_INVENTORY_API_BUNDLE ?? '.local/dry-api/index.js'),
         bindings: {
           LOCAL_DEVELOPMENT: '1',
           SP_CLIENT_ID: 'fixture-id',
@@ -191,7 +201,7 @@ const mf = new Miniflare(
       {
         ...shared,
         name: 'jobs',
-        scriptPath: process.env.HTC_INVENTORY_JOBS_BUNDLE ?? '.local/dry-jobs/index.js',
+        ...bundle(process.env.HTC_INVENTORY_JOBS_BUNDLE ?? '.local/dry-jobs/index.js'),
         bindings: {
           SP_CLIENT_ID: 'fixture-id',
           SP_CLIENT_SECRET: 'fixture-secret',

@@ -15,6 +15,7 @@ import {
   ChevronRight,
   CircleHelp,
   Compass,
+  Download,
   FlaskConical,
   House,
   ListChecks,
@@ -125,7 +126,11 @@ function Shell() {
           <nav id="selection-nav" aria-label="选品工作台" hidden={!selectionOpen}>
             {nav.map(navLink)}
           </nav>
-          <nav aria-label="订单、差评、业绩与设置">{[orderSortingItem, feedbackItem, performanceItem, settingsItem].map(navLink)}</nav>
+          <nav aria-label="业务与工具">
+            {[orderSortingItem, feedbackItem, performanceItem].map(navLink)}
+            <a href="/software"><Download aria-hidden="true" />软件发布页</a>
+            {navLink(settingsItem)}
+          </nav>
         </div>
         <div className="side-bottom">
           <PageLink

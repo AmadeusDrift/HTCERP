@@ -30,6 +30,7 @@ export async function automaticRuntime({ api, db, admin, device, stocks }) {
     .first()
   const started = Date.now(),
     generation = 'fixture-next-automatic-patrol'
+  const rolling = process.env.HTC_INVENTORY_ROLLING_TEST === '1'
   await db
     .prepare(`INSERT INTO inventory_source_runs(id,seller,started_at,activated_at,order_from,order_through,state,finished_at,connection_revision,inventory_status,listings_status,orders_status)
     VALUES(?,'SELLER1',?,?,?,?,'COMPLETE',?,?,'COMPLETE','COMPLETE','COMPLETE')`)
@@ -65,16 +66,25 @@ export async function automaticRuntime({ api, db, admin, device, stocks }) {
     .prepare("UPDATE inventory_source_current SET generation=?,published_at=? WHERE seller='SELLER1'")
     .bind(generation, started)
     .run()
+  if (rolling) {
+    const purchasedAt = new Date(started - 15 * 60_000).toISOString()
+    await db.prepare(`INSERT INTO performance_order_lines
+      (seller,connection_revision,order_id,item_id,purchased_at,updated_at,sku,title,quantity,cancelled,raw_json,observed_at)
+      VALUES('SELLER1',?,'rolling-test','line',?,?,'AUTO-000-JIT','',6,0,'{}',?)`)
+      .bind(previous.connection_revision, purchasedAt, purchasedAt, purchasedAt).run()
+    await db.prepare('UPDATE inventory_automatic_settings SET rolling_sales_enabled=1 WHERE singleton=1').run()
+    assert.equal((await admin('/automatic/status')).stockPolicy, 'ROLLING_72_HOURS')
+  }
   assert.equal((await admin('/automatic/plan', {})).complete, true)
   assert.equal((await call('/claim')).job, null)
   const claimed = (await call('/claim', { bulk: true })).job
   assert.equal(claimed.mode, 'AUTO_REPLENISH')
   assert.equal(claimed.rows.length, 12)
-  stocks.set('AUTO-000-JIT', 4)
+  stocks.set('AUTO-000-JIT', rolling ? 8 : 4)
   const keys = { jobId: claimed.id, leaseId: claimed.leaseId }
   assert.equal((await call('/prepare', keys)).pending, true)
   const prepared = (await call('/prepare', keys)).job
-  assert.equal(prepared.rows[0].quantity, 1)
+  assert.equal(prepared.rows[0].quantity, rolling ? 2 : 1)
   assert.equal(prepared.rows.find((row) => row.sku === 'AUTO-001-JIT').quantity, 2)
   assert.equal(prepared.rows.length, 12)
   assert.equal((await call('/prepare', keys)).job.csv, undefined)
@@ -103,7 +113,8 @@ export async function automaticRuntime({ api, db, admin, device, stocks }) {
   })
   assert.equal(blocked.status, 200)
   assert.equal((await blocked.json()).job.csv, undefined)
-  for (const row of prepared.rows) stocks.set(row.sku, row.sku === 'AUTO-001-JIT' ? 2 : 5)
+  for (const row of prepared.rows)
+    stocks.set(row.sku, row.sku === 'AUTO-001-JIT' ? 2 : rolling && row.sku === 'AUTO-000-JIT' ? 10 : 5)
   // claim schedules a paced background reconciliation and its two-minute cooldown.
   // Let the mocked ten-listing read finish, then advance only this local fixture's due time.
   await delay(5000)
@@ -121,7 +132,8 @@ export async function automaticRuntime({ api, db, admin, device, stocks }) {
     skippedCurrentGeneration: true,
     firstBatchRows: 12,
     durableUnknownDoesNotReissue: true,
-    latestStockQuantity: 1,
+    latestStockQuantity: rolling ? 2 : 1,
+    rollingSales: rolling,
     disabledPermitBlocked: true,
     unknownReconciled: true,
     newOnlyTargetTwoReconciled: true,

@@ -50,6 +50,7 @@ function harness(state: State = {}, allowLocalTest = false) {
   let authStatus = 0
   let work: any = job
   let heartbeatMode = 'SIMULATION'
+  let heartbeatCapability: string | undefined
   let ack = { state: 'PASSED', mode: 'SIMULATION' }
   let identity = { deviceId: 'dev1', token: 'private-token' }
   let access = ''
@@ -93,7 +94,7 @@ function harness(state: State = {}, allowLocalTest = false) {
       }
     if (!url.endsWith('/pair') && authStatus) return { ok: false, status: authStatus }
     if (url.endsWith('/heartbeat'))
-      return { ok: true, json: async () => ({ mode: heartbeatMode, status: 'ACTIVE' }) }
+      return { ok: true, json: async () => ({ mode: heartbeatMode, status: 'ACTIVE', capability: heartbeatCapability }) }
     if (url.endsWith('/work')) return { ok: true, json: async () => ({ job: work }) }
     if (url.endsWith('/results')) {
       results.push(JSON.parse(options.body))
@@ -136,8 +137,16 @@ function harness(state: State = {}, allowLocalTest = false) {
     mode: (value: string) => {
       heartbeatMode = value
     },
+    capability: (value: string) => { heartbeatCapability = value },
   }
 }
+it('checks Pack order connection health without requesting any inventory work or sending results', async () => {
+  const h = harness({ 'sf-erp-v2': { baseUrl: 'https://htcerp.app', token: 'scoped-token', deviceId: 'orders-device', capability: 'pack_orders' } })
+  h.capability('pack_orders')
+  expect(await h.connector.poll()).toMatchObject({ connected: true, mode: 'PACK_ORDERS', error: '' })
+  expect(h.calls.map(call => new URL(call.url).pathname)).toEqual(['/api/inventory-device/heartbeat'])
+  expect(h.results).toEqual([])
+})
 const pair = (h: ReturnType<typeof harness>, baseUrl = 'https://htcerp.app') =>
   h.connector.pair({ baseUrl, code: 'PAIRCODE', name: 'Edge 仓库' })
 
@@ -331,7 +340,7 @@ it('restricts content script messages to manual records and does not disclose cr
     id: 'extension-id',
     url: 'chrome-extension://extension-id/connection.html',
   } as any)
-  expect(openedTabs).toEqual([{ url: 'https://htcerp.app/settings?tab=inventory' }])
+  expect(openedTabs).toEqual([{ url: 'https://htcerp.app/' }])
   expect(publicReply.ok).toBe(true)
   expect(JSON.stringify(publicReply)).not.toContain('private-token')
   data['sf-erp-v2'].baseUrl = 'https://htcerp.app'

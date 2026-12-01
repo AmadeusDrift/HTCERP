@@ -56,6 +56,7 @@ it('uploads native XLSX only, shows ERP API pending/ready states, and rejects le
         const returned: any = structuredClone(batch)
         if (test.mode === 'legacy') { delete returned.labelSource; returned.state = 'READY'; returned.labels[0].received = true }
         if (test.mode === 'ready') { returned.state = 'READY'; returned.labelGroups[0].ready = true }
+        if (test.mode === 'fulfillment') returned.fulfillmentMode = 'C_GROUP'
         return { ok: true, value: { requestId: 'source', batch: returned } }
       } } }
       document.addEventListener('click', event => {
@@ -76,6 +77,9 @@ it('uploads native XLSX only, shows ERP API pending/ready states, and rejects le
     await page.evaluate(() => { (window as any).packTest.mode = 'ready' })
     await sync()
     expect(await page.locator('#sf-pack-status').innerText()).toContain('上欧代、下 SKU')
+    await page.evaluate(() => { (window as any).packTest.mode = 'fulfillment' })
+    await sync()
+    expect(await page.locator('#sf-pack-status').innerText()).toContain('原始订单已归档，可前往 ERP 生成 C 组工作包')
     await page.evaluate(() => { (window as any).packTest.mode = 'legacy' })
     await sync()
     expect(await page.locator('#sf-pack-status').innerText()).toContain('升级 ERP')

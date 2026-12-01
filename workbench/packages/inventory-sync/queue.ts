@@ -1,5 +1,7 @@
 import { z } from 'zod'
 import { PublicError } from '../contracts/errors'
+import { type AutomaticStockTargets, automaticOrderedTarget } from './stock-targets'
+import { automaticReviewCooldown } from './review-retry'
 import { automaticFileMaxRows, type ReceiveRow, receiveFile, receiveFileMaxRows } from './receive-file'
 import {
   decide,
@@ -16,6 +18,9 @@ const idSchema = z.string().min(1).max(512)
 const leaseDuration = 120_000
 const retryDelay = 120_000
 export const bulkPreflightFreshMs = 15 * 60_000
+const bulkDemandChanged = `(d.observed_at<r.preflight_at OR d.quantity<>r.quantity OR d.action<>'receive'
+  OR json_extract(d.observation_json,'$.sellable') IS NOT json_extract(r.observation_json,'$.sellable')
+  OR json_extract(d.observation_json,'$.listingStatus') IS NOT json_extract(r.observation_json,'$.listingStatus'))`
 export const automaticDemandPolicy = `(EXISTS(SELECT 1 FROM inventory_automatic_settings
   WHERE singleton=1 AND new_listings_enabled=1) OR EXISTS(SELECT 1 FROM inventory_replenishment_eligibility q
   WHERE q.sku_key=json_remove(d.inventory_key,'$[3]','$[3]') AND q.ordered_scan_id IS NOT NULL))`
@@ -127,6 +132,7 @@ export class ReplenishmentQueue {
       kind?: 'patrol' | 'preflight' | 'reconcile'
       automaticGeneration?: string
       fiveUnitNewListings?: ReadonlySet<string>
+      stockTargets?: AutomaticStockTargets
     },
     now: number,
   ) {
@@ -182,6 +188,7 @@ export class ReplenishmentQueue {
         const decision = decide(row, settings.enabledAt, {
           ...knownEligibility(ledger.get(key)),
           newListingTarget: metadata.fiveUnitNewListings?.has(row.sku) ? 5 : 2,
+          orderedTarget: automaticOrderedTarget(row.sku, now, metadata.stockTargets),
         })
         return {
           ...decision,
@@ -205,7 +212,9 @@ export class ReplenishmentQueue {
               CASE WHEN value->>'$.newListing'=1 THEN ? END FROM json_each(?) WHERE true
             ON CONFLICT(sku_key) DO UPDATE SET
               ordered_scan_id=COALESCE(inventory_replenishment_eligibility.ordered_scan_id,excluded.ordered_scan_id),
-              new_listing_scan_id=COALESCE(inventory_replenishment_eligibility.new_listing_scan_id,excluded.new_listing_scan_id)`)
+              new_listing_scan_id=COALESCE(inventory_replenishment_eligibility.new_listing_scan_id,excluded.new_listing_scan_id)
+            WHERE (inventory_replenishment_eligibility.ordered_scan_id IS NULL AND excluded.ordered_scan_id IS NOT NULL)
+               OR (inventory_replenishment_eligibility.new_listing_scan_id IS NULL AND excluded.new_listing_scan_id IS NOT NULL)`)
           .bind(id, id, packet),
         this.db
           .prepare(`INSERT INTO inventory_replenishment_observations
@@ -274,6 +283,7 @@ export class ReplenishmentQueue {
       revision: string
       generation: string
       credentialStamp: string
+      rollingSales: number
       bulk?: boolean
     },
   ) {
@@ -295,7 +305,7 @@ export class ReplenishmentQueue {
       ? `action IN ('receive','review') AND ${automaticDemandPolicy}`
       : "action='receive' AND quantity>0"
     const guard = automatic
-      ? `EXISTS(SELECT 1 FROM inventory_automatic_settings WHERE singleton=1 AND enabled=1) AND EXISTS(SELECT 1 FROM inventory_automatic_generations g JOIN inventory_source_current c ON c.generation=g.generation JOIN inventory_source_runs run ON run.id=g.generation JOIN inventory_automatic_settings s ON s.singleton=1 WHERE g.generation=? AND g.state='COMPLETE' AND run.started_at>s.activated_after) AND EXISTS(SELECT 1 FROM inventory_executors e JOIN inventory_devices v ON v.id=e.device_id WHERE e.scope_json=? AND e.device_id=? AND v.revoked_at IS NULL AND v.scope_json=e.scope_json) AND NOT EXISTS(SELECT 1 FROM inventory_automatic_jobs a JOIN inventory_replenishment_jobs j ON j.id=a.job_id WHERE a.scope_json=? AND a.receipt_event_id IS NULL AND j.state NOT IN('SKIPPED','EXPIRED')) AND NOT EXISTS(SELECT 1 FROM inventory_live_trials WHERE scope_json=? AND ended_at IS NULL)`
+      ? `EXISTS(SELECT 1 FROM inventory_automatic_settings WHERE singleton=1 AND enabled=1 AND rolling_sales_enabled=?) AND EXISTS(SELECT 1 FROM inventory_automatic_generations g JOIN inventory_source_current c ON c.generation=g.generation JOIN inventory_source_runs run ON run.id=g.generation JOIN inventory_automatic_settings s ON s.singleton=1 WHERE g.generation=? AND g.state='COMPLETE' AND run.started_at>s.activated_after) AND EXISTS(SELECT 1 FROM inventory_executors e JOIN inventory_devices v ON v.id=e.device_id WHERE e.scope_json=? AND e.device_id=? AND v.revoked_at IS NULL AND v.scope_json=e.scope_json) AND NOT EXISTS(SELECT 1 FROM inventory_automatic_jobs a JOIN inventory_replenishment_jobs j ON j.id=a.job_id WHERE a.scope_json=? AND a.receipt_event_id IS NULL AND j.state NOT IN('SKIPPED','EXPIRED')) AND NOT EXISTS(SELECT 1 FROM inventory_live_trials WHERE scope_json=? AND ended_at IS NULL)`
       : ''
     const candidate = await this.db
       .prepare(`SELECT channel FROM inventory_replenishment_demands d
@@ -325,6 +335,7 @@ export class ReplenishmentQueue {
             ? [liveTrial.id, liveTrial.token]
             : automatic
               ? [
+                  automatic.rollingSales,
                   automatic.generation,
                   automatic.scopeJson,
                   automatic.deviceId,
@@ -350,7 +361,7 @@ export class ReplenishmentQueue {
         ? [
             this.db
               .prepare(
-                `INSERT INTO inventory_automatic_jobs(job_id,seller,generation,connection_revision,credential_stamp,scope_json,device_id,created_at) SELECT id,?,?,?,?,?,?,? FROM inventory_replenishment_jobs WHERE id=?`,
+                `INSERT INTO inventory_automatic_jobs(job_id,seller,generation,connection_revision,credential_stamp,scope_json,device_id,created_at,rolling_sales_enabled) SELECT id,?,?,?,?,?,?,?,? FROM inventory_replenishment_jobs WHERE id=?`,
               )
               .bind(
                 automatic.seller,
@@ -360,6 +371,7 @@ export class ReplenishmentQueue {
                 automatic.scopeJson,
                 automatic.deviceId,
                 now,
+                automatic.rollingSales,
                 id,
               ),
           ]
@@ -410,12 +422,21 @@ export class ReplenishmentQueue {
     return row.preflight_id
   }
 
+  async bulkPreflightChanges(id: string) {
+    const { results } = await this.db.prepare(`SELECT r.id FROM inventory_replenishment_rows r
+      JOIN inventory_replenishment_demands d ON d.inventory_key=r.inventory_key
+      WHERE r.job_id=? AND r.outcome='PENDING' AND ${bulkDemandChanged}`)
+      .bind(id)
+      .all<{ id: string }>()
+    return new Set(results.map((row) => row.id))
+  }
+
   async preflight(
     id: string,
     lease: string,
     input: InventoryObservation[],
     now: number,
-    policy: { fiveUnitNewListings?: ReadonlySet<string>; orderedOnly?: boolean; bulkId?: string } = {},
+    policy: { fiveUnitNewListings?: ReadonlySet<string>; stockTargets?: AutomaticStockTargets; orderedOnly?: boolean; bulkId?: string; automaticReview?: boolean } = {},
   ) {
     const job = await this.claimed(id, lease, now)
     const rows = z.array(observationSchema).parse(input)
@@ -440,7 +461,7 @@ export class ReplenishmentQueue {
     await this.scan(
       'preflight-' + preflight + (policy.bulkId ? '-' + crypto.randomUUID() : ''),
       rows,
-      { complete: true, source: 'execution-preflight', kind: 'preflight', fiveUnitNewListings: policy.fiveUnitNewListings },
+      { complete: true, source: 'execution-preflight', kind: 'preflight', fiveUnitNewListings: policy.fiveUnitNewListings, stockTargets: policy.stockTargets },
       now,
     )
     const settings = await this.settings()
@@ -458,13 +479,14 @@ export class ReplenishmentQueue {
           : decide(row, settings.enabledAt, {
               ...knownEligibility(known),
               newListingTarget: policy.fiveUnitNewListings?.has(row.sku) ? 5 : 2,
+              orderedTarget: automaticOrderedTarget(row.sku, now, policy.stockTargets),
             })
         return {
           key: inventoryKey(row), observation: JSON.stringify(row), quantity: decision.quantity,
           seen: row.observedAt, active: Number(decision.action === 'receive'),
         }
       })
-      await this.db.prepare(`UPDATE inventory_replenishment_rows AS r SET
+      const saveRows = this.db.prepare(`UPDATE inventory_replenishment_rows AS r SET
         observation_json=p.value->>'$.observation',quantity=p.value->>'$.quantity',
         preflight_at=p.value->>'$.seen',preflight_id=?,
         outcome=CASE WHEN p.value->>'$.active'=1 THEN 'PENDING' ELSE 'SKIPPED' END,active=p.value->>'$.active'
@@ -476,7 +498,9 @@ export class ReplenishmentQueue {
         AND EXISTS(SELECT 1 FROM inventory_replenishment_jobs j WHERE j.id=r.job_id AND j.lease_id=?
           AND j.preflight_id=? AND j.state='CLAIMED' AND j.lease_until>?)`)
         .bind(preflight, JSON.stringify(entries), id, lease, preflight, now)
-        .run()
+      const cooldown = policy.automaticReview ? automaticReviewCooldown(this.db, part, id, lease, preflight, now) : []
+      if (cooldown.length) await this.db.batch([...cooldown, saveRows])
+      else await saveRows.run()
     }
     if (policy.bulkId && rows.length) return job
     const prepared = await this.db
@@ -498,6 +522,7 @@ export class ReplenishmentQueue {
       preflightId: string
       sha256: string
       rows: ReceiveRow[]
+      filename?: string
     },
     now: number,
   ) {
@@ -527,14 +552,17 @@ export class ReplenishmentQueue {
       throw conflict('文件行、数量或库存状态与核对结果不一致。')
     const filename = `receive-${id}.csv`
     const ready = this.db
-      .prepare(`UPDATE inventory_replenishment_jobs SET state='SUBMITTING',filename=?,file_hash=?,submitted_at=?
+      .prepare(`UPDATE inventory_replenishment_jobs SET state='SUBMITTING',
+      filename=CASE WHEN EXISTS(SELECT 1 FROM inventory_replenishment_jobs WHERE filename=? AND id<>?) THEN ? ELSE ? END,
+      file_hash=?,submitted_at=?
       WHERE id=? AND lease_id=? AND state='CLAIMED' AND lease_until>? AND prepared_at IS NOT NULL AND preflight_id=?
       AND EXISTS(SELECT 1 FROM inventory_replenishment_rows WHERE job_id=? AND outcome='PENDING')
       AND NOT EXISTS(SELECT 1 FROM inventory_replenishment_rows r JOIN inventory_replenishment_demands d
         ON d.inventory_key=r.inventory_key WHERE r.job_id=? AND r.outcome='PENDING'
-        AND (r.preflight_at IS NULL OR r.preflight_id IS NULL OR r.preflight_id<>? OR r.preflight_at<>d.observed_at OR r.quantity<>d.quantity
+        AND (r.preflight_at IS NULL OR r.preflight_id IS NULL OR r.preflight_id<>?
+          OR ${job.channel === 'BULK' ? bulkDemandChanged : 'r.preflight_at<>d.observed_at OR r.quantity<>d.quantity'}
           OR r.preflight_at<? OR r.quantity<=0 OR d.action<>'receive' OR d.paused=1))`)
-      .bind(filename, file.sha256, now, id, lease, now, packet.preflightId, id, id, packet.preflightId,
+      .bind(packet.filename ?? filename, id, filename, packet.filename ?? filename, file.sha256, now, id, lease, now, packet.preflightId, id, id, packet.preflightId,
         job.channel === 'BULK' ? now - bulkPreflightFreshMs : 0)
     const [permit] = await this.db.batch([
       ready,
@@ -652,7 +680,7 @@ export class ReplenishmentQueue {
     ])
   }
 
-  async reconcile(rowId: string, input: InventoryObservation, now: number) {
+  async reconcile(rowId: string, input: InventoryObservation, now: number, stockTargets?: AutomaticStockTargets) {
     const row = await this.db
       .prepare('SELECT * FROM inventory_replenishment_rows WHERE id=?')
       .bind(rowId)
@@ -681,7 +709,7 @@ export class ReplenishmentQueue {
     await this.scan(
       'reconcile-' + rowId + '-' + reading.observedAt,
       [reading],
-      { complete: true, source: 'execution-reconcile', kind: 'reconcile' },
+      { complete: true, source: 'execution-reconcile', kind: 'reconcile', stockTargets },
       now,
     )
     await this.db
@@ -693,7 +721,7 @@ export class ReplenishmentQueue {
     return true
   }
 
-  async reconcileBulk(id: string, readings: InventoryObservation[], now: number) {
+  async reconcileBulk(id: string, readings: InventoryObservation[], now: number, stockTargets?: AutomaticStockTargets) {
     if (!readings.length) return 0
     const byKey = new Map(readings.map((r) => [inventoryKey(r), r]))
     const { results } = await this.db.prepare(`SELECT r.*,j.submitted_at
@@ -711,7 +739,7 @@ export class ReplenishmentQueue {
     if (!cleared.length) return 0
     await this.scan('reconcile-bulk-' + crypto.randomUUID(),
       cleared.map((row) => byKey.get(row.inventory_key)!),
-      { complete: true, source: 'execution-reconcile', kind: 'reconcile' }, now)
+      { complete: true, source: 'execution-reconcile', kind: 'reconcile', stockTargets }, now)
     const updated = await this.db.prepare(`UPDATE inventory_replenishment_rows AS r SET active=0
       WHERE job_id=? AND active=1 AND outcome IN ('SUCCEEDED','UNKNOWN')
         AND EXISTS(SELECT 1 FROM json_each(?) p WHERE p.value->>'$.id'=r.id

@@ -65,6 +65,31 @@ it('polls ERP API labels until all groups are ready without uploading PDF bytes'
   expect((await h.connector.resume({ rows }, 'two')).pending).toBe(false)
   expect(h.calls.every(call => !call.path.endsWith('/labels'))).toBe(true)
 })
+it('requests C-group fulfillment and stops polling when ERP confirms the order archive', async () => {
+  const h = harness()
+  const pending = await h.connector.enqueue(source, 'one')
+  expect(pending.pending).toBe(true)
+  h.returned({ ...batch, fulfillmentMode: 'C_GROUP' })
+  await h.connector.synchronize()
+  await h.connector.synchronize()
+  const result = await h.connector.resume({ rows }, 'two')
+  expect(result.pending).toBe(false)
+  expect(result.batch.fulfillmentMode).toBe('C_GROUP')
+  expect(h.calls.map(call => call.path)).toEqual(['pack-orders/import?workflow=fulfillment', 'pack-orders/batch-1?workflow=fulfillment'])
+  expect(h.calls[0].body).toEqual({ requestId: source.requestId, filename: source.filename, base64: source.base64, warehouse: 'A1C5' })
+})
+it('validates a tagged archive against exact order identities even when the replay has reordered or duplicate worksheet rows', async () => {
+  const h = harness()
+  const second = { ...rows[0], transferId: 'TR2', units: 3 }
+  const replay = { ...batch, fulfillmentMode: 'C_GROUP', totalRows: 2, newRows: 2, labels: [
+    { ...batch.labels[0], ...second }, { ...batch.labels[0], rowIndex: 1 },
+  ] }
+  h.returned(replay)
+  expect((await h.connector.enqueue({ ...source, rows: [rows[0], second, rows[0]] }, 'one')).batch.id).toBe('batch-1')
+  const invalid = harness()
+  invalid.returned({ ...replay, labels: [{ ...replay.labels[0], units: 4 }, replay.labels[1]] })
+  expect((await invalid.connector.enqueue({ ...source, rows: [rows[0], second] }, 'one')).batch).toBeNull()
+})
 it('requires an ERP upgrade when labelSource is absent, even when legacy labels are received', async () => {
   const h = harness()
   const legacy: any = { ...batch, state: 'READY', labels: [{ ...batch.labels[0], received: true }] }
@@ -107,7 +132,7 @@ it('purges all legacy queued PDFs, including other scopes, without replaying or 
   delete record.batch.labelSource
   h.records.set('other', { ...structuredClone(record), requestId: 'other', identity: { ...record.identity, sellerAccountId: 'other' } })
   await h.connector.synchronize()
-  expect(h.calls.map(call => call.path)).toEqual(['pack-orders/import', 'pack-orders/batch-1'])
+  expect(h.calls.map(call => call.path)).toEqual(['pack-orders/import?workflow=fulfillment', 'pack-orders/batch-1?workflow=fulfillment'])
   expect([...h.records.values()].every(item => item.pdfs === undefined)).toBe(true)
   expect(h.records.get(source.requestId).base64).toBe(source.base64)
   expect(JSON.stringify([...h.records.values()])).not.toContain(Buffer.from('%PDF-OLD').toString('base64'))
@@ -159,22 +184,23 @@ it('keeps Pack import and batch requests alive beyond 12 seconds but aborts at 1
         options.signal.addEventListener('abort', () => reject(new Error('Request aborted')))
       }),
     })
-    const paths = ['pack-orders/import', 'pack-orders/batch-1', 'heartbeat', 'automatic/prepare', 'pack-orders/batch-1/labels']
-    const pending = paths.map(path => request({ baseUrl: 'https://htcerp.app', token: 'current-token' }, path, path === 'pack-orders/import' ? { requestId: source.requestId, base64: source.base64 } : undefined).catch((error: any) => error.safeCode))
+    const importPath = 'pack-orders/import?workflow=fulfillment', batchPath = 'pack-orders/batch-1?workflow=fulfillment'
+    const paths = [importPath, batchPath, 'heartbeat', 'automatic/prepare', 'pack-orders/batch-1/labels']
+    const pending = paths.map(path => request({ baseUrl: 'https://htcerp.app', token: 'current-token' }, path, path === importPath ? { requestId: source.requestId, base64: source.base64 } : undefined).catch((error: any) => error.safeCode))
     await vi.advanceTimersByTimeAsync(12_000)
     expect(signals.get('heartbeat')?.aborted).toBe(true)
     expect(signals.get('pack-orders/batch-1/labels')?.aborted).toBe(true)
-    expect(signals.get('pack-orders/import')?.aborted).toBe(false)
-    expect(signals.get('pack-orders/batch-1')?.aborted).toBe(false)
+    expect(signals.get(importPath)?.aborted).toBe(false)
+    expect(signals.get(batchPath)?.aborted).toBe(false)
     expect(signals.get('automatic/prepare')?.aborted).toBe(false)
     await vi.advanceTimersByTimeAsync(48_000)
     expect(signals.get('automatic/prepare')?.aborted).toBe(true)
     await vi.advanceTimersByTimeAsync(119_999)
-    expect(signals.get('pack-orders/import')?.aborted).toBe(false)
-    expect(signals.get('pack-orders/batch-1')?.aborted).toBe(false)
+    expect(signals.get(importPath)?.aborted).toBe(false)
+    expect(signals.get(batchPath)?.aborted).toBe(false)
     await vi.advanceTimersByTimeAsync(1)
-    expect(signals.get('pack-orders/import')?.aborted).toBe(true)
-    expect(signals.get('pack-orders/batch-1')?.aborted).toBe(true)
+    expect(signals.get(importPath)?.aborted).toBe(true)
+    expect(signals.get(batchPath)?.aborted).toBe(true)
     expect(await Promise.all(pending)).toEqual(paths.map(() => 'offline'))
   } finally { vi.useRealTimers() }
 })

@@ -26,7 +26,7 @@ export function returnPath(value: string | null) {
   if (
     url.origin !== window.location.origin ||
     (url.pathname !== '/' &&
-      !/^\/(?:products\/[^/]+|home|performance|potential|research|candidates|daily|tasks|settings)\/?$/.test(
+      !/^\/(?:products\/[^/]+|home|performance|potential|research|candidates|daily|tasks|settings|order-sorting)\/?$/.test(
         url.pathname,
       ))
   )

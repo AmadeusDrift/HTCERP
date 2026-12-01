@@ -1,3 +1,5 @@
+import type { WorkflowStep } from 'cloudflare:workers'
+import { resumeStockWindow, stockWindowBusy } from '../../packages/inventory-sync/stock-window'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { expect, it } from 'vitest'
@@ -5,6 +7,7 @@ import * as automatic from '../../packages/inventory-sync/automatic'
 import { inventorySourceCandidates, sourceConnection } from '../../packages/inventory-sync/source'
 import { launchInventoryPatrol } from '../../packages/inventory-sync/source-jobs'
 import { lowCostStockChanges, recordInventoryDelta } from '../../packages/inventory-sync/inventory-delta'
+import { rollingSalesTargets } from '../../packages/inventory-sync/stock-targets'
 
 const now = Date.parse('2026-11-16T12:00:00Z')
 const scope = JSON.stringify({
@@ -13,7 +16,7 @@ const scope = JSON.stringify({
   warehouseCode: 'A1C5',
 })
 const device = { id: 'a'.repeat(64), scope_json: scope }
-function fixture() {
+function fixture(installHighSales = true) {
   const sqlite = new DatabaseSync(':memory:')
   sqlite.exec('PRAGMA foreign_keys=ON')
   for (const file of [
@@ -30,10 +33,18 @@ function fixture() {
     '0045_inventory_device_handoff.sql',
     '0046_inventory_automatic.sql',
     '0047_inventory_order_history.sql',
+    '0050_performance_facts.sql',
+    '0051_performance_sync.sql',
+    '0057_infringement_team_mentions.sql',
     '0058_inventory_new_listing_pause.sql',
     '0060_inventory_bulk_receive.sql',
+    '0063_c_team_product_ownership.sql',
+    '0064_inventory_source_priority.sql',
+    '0065_inventory_item_versions.sql',
+    '0090_inventory_rolling_sales_stock.sql',
   ])
     sqlite.exec(readFileSync('migrations/' + file, 'utf8'))
+  if (installHighSales) sqlite.exec(readFileSync('migrations/0072_inventory_high_sales_skus.sql', 'utf8'))
   sqlite.exec(
     "CREATE TABLE title_audit_store(singleton INTEGER PRIMARY KEY,seller TEXT); INSERT INTO title_audit_store VALUES(1,'SELLER'); CREATE TABLE connection_credentials(provider TEXT,version INTEGER,nonce TEXT,ciphertext TEXT)",
   )
@@ -76,6 +87,7 @@ function fixture() {
   const archives: string[] = []
   const stocks = new Map<string, number>()
   const broken = new Set<string>()
+  const suppressed = new Set<string>()
   const env = {
     DB,
     SP_CLIENT_ID: 'client',
@@ -98,7 +110,7 @@ function fixture() {
         inventoryType: 'GOOD',
         sku,
         sellable: stocks.get(sku) ?? 3,
-        listingStatus: 'active' as const,
+        listingStatus: suppressed.has(sku) ? 'suppressed' as const : 'active' as const,
         hasOrdered: null,
         createdAt: now - 30 * 86400000,
         observedAt: at,
@@ -126,10 +138,359 @@ function fixture() {
       )
       .run(generation, at)
   }
-  return { sqlite, DB, env, service, archives, stocks, broken, seed, statementCount: () => statements }
+  return { sqlite, DB, env, service, archives, stocks, broken, suppressed, seed, statementCount: () => statements }
 }
+
+it('writes an existing eligibility record only when new evidence is first learned', async () => {
+  const f = fixture()
+  try {
+    await f.seed(1)
+    await f.service.configure('admin',{enabled:true,intervalMinutes:60},now-1)
+    await f.service.plan(now)
+    f.sqlite.exec('CREATE TABLE ledger_writes(sku); CREATE TRIGGER count_ledger_writes AFTER UPDATE ON inventory_replenishment_eligibility BEGIN INSERT INTO ledger_writes VALUES(NEW.sku_key); END')
+    const observation = JSON.parse(String(f.sqlite.prepare('SELECT observation_json FROM inventory_replenishment_demands LIMIT 1').get()?.observation_json))
+    const { ReplenishmentQueue } = await import('../../packages/inventory-sync/queue')
+    const queue = new ReplenishmentQueue(f.DB)
+    const scan = (at: number,createdAt: number | null) => queue.scan('ledger-'+at,[{...observation,createdAt,observedAt:at}],{complete:true,source:'fixture'},at)
+    await scan(now+1,null)
+    expect(f.sqlite.prepare('SELECT count(*) n FROM ledger_writes').get()?.n).toBe(0)
+    await scan(now+2,now)
+    await scan(now+3,now)
+    expect(f.sqlite.prepare('SELECT count(*) n FROM ledger_writes').get()?.n).toBe(1)
+  } finally { f.sqlite.close() }
+})
+
+it('backs off repeated automatic reviews, retains an early transient retry and resumes a verified SKU', async () => {
+  for (const restricted of [false, true]) {
+    const f = fixture()
+    try {
+      await f.seed(1)
+      await f.service.configure('admin',{enabled:true,intervalMinutes:60},now-1)
+      await f.service.plan(now)
+      const sku = String(f.sqlite.prepare('SELECT sku FROM inventory_source_rows LIMIT 1').get()!.sku)
+      const unavailable = restricted ? f.suppressed : f.broken
+      unavailable.add(sku)
+      let time = now + 1
+      for (const minutes of restricted ? [360] : [2,10,30,60,60]) {
+        const job = (await f.service.claim(device,time)).job!
+        const checkedAt = time + 1
+        const result = await f.service.prepare(device,{jobId:job.id,leaseId:job.leaseId},checkedAt)
+        expect(result.job.state).toBe('SKIPPED')
+        time = checkedAt + minutes * 60_000
+        expect(f.sqlite.prepare('SELECT retry_at FROM inventory_replenishment_demands').get()?.retry_at).toBe(time)
+        expect((await f.service.claim(device,time-1)).job).toBeNull()
+      }
+      unavailable.clear()
+      const job = (await f.service.claim(device,time)).job!
+      expect((await f.service.prepare(device,{jobId:job.id,leaseId:job.leaseId},time+1)).job.state).toBe('SUBMITTING')
+    } finally { f.sqlite.close() }
+  }
+})
+it('continues the interrupted stock window with its saved token, cutoff and a single live owner',async()=>{
+  const f=fixture()
+  f.sqlite.exec(readFileSync('migrations/0061_inventory_deltas.sql','utf8'))
+  f.sqlite.exec(readFileSync('migrations/0083_inventory_work_recovery.sql','utf8'))
+  await f.seed(1)
+  f.sqlite.exec("UPDATE inventory_delta_settings SET enabled=1; INSERT INTO inventory_delta_cursors(seller,revision,lane,watermark,lease_id,lease_until) VALUES('SELLER','r','stock',100,'one',0)")
+  const step={do:(_name:string,_retry:unknown,fn:()=>Promise<unknown>)=>fn()} as WorkflowStep
+  f.sqlite.exec("UPDATE inventory_source_runs SET connection_revision='r' WHERE id='g1'; UPDATE inventory_delta_cursors SET lease_until=200")
+  expect(await stockWindowBusy(f.DB,'SELLER',150)).toBe(true)
+  expect(await stockWindowBusy(f.DB,'SELLER',200)).toBe(false)
+  const inputs:string[]=[]
+  const observed:number[]=[]
+  const consume=async(_rows:string[],cutoff:number)=>{observed.push(cutoff);return {matches:1,added:0}}
+  const run=(owner:string,end:number,fetch:(start:number,token?:string)=>Promise<{rows:string[];nextToken:string|null}>)=>
+    resumeStockWindow(f.DB,step,'SELLER','r','g1',owner,50,end,fetch,consume)
+  await expect(run('one',200,async(_from,token)=>{
+    inputs.push(token??'start')
+    if(token) throw Error('network timeout')
+    return {rows:['a'],nextToken:'p2'}
+  })).rejects.toThrow('timeout')
+  const state=()=>f.sqlite.prepare('SELECT watermark,page_token,page_count,lease_until FROM inventory_delta_cursors').get()
+  expect(state()).toMatchObject({watermark:100,page_token:'p2',page_count:1,lease_until:0})
+  f.sqlite.exec("UPDATE inventory_delta_cursors SET lease_id='two'")
+  await run('one',200,async()=>{throw Error('previous owner scanned')})
+  await run('two',400,async(_from,token)=>{inputs.push(token??'start');return {rows:['b'],nextToken:null}})
+  expect(inputs).toEqual(['start','p2','p2'])
+  expect(observed).toEqual([200,200])
+  expect(state()).toMatchObject({watermark:200,page_token:null,page_count:0})
+  f.sqlite.exec("UPDATE inventory_delta_cursors SET lease_id='three',page_generation='g1',page_through=400,page_token='expired',page_count=2")
+  await expect(run('three',400,async()=>{throw Error('SOURCE_AMAZON_REQUEST_FAILED_SP_HTTP_400')})).rejects.toThrow('PAGINATION_RESTART')
+  expect(state()).toMatchObject({watermark:200,page_count:0,page_token:null})
+  expect(Number(state()!.lease_until)).toBeGreaterThan(Date.now())
+})
+
+it('pauses an idle bulk device, recovers its open job, then probes with only one SKU', async () => {
+  const f = fixture()
+  await f.seed(12)
+  await f.service.configure('admin',{enabled:true,intervalMinutes:60},now-1)
+  await f.service.plan(now)
+  const claim = (at:number) => f.service.claim(device,at,{bulk:true})
+  const first = (await claim(now+1)).job!
+  expect(first.rows).toHaveLength(12)
+  expect((await claim(now+1000)).job?.id).toBe(first.id)
+  const lease = Number(f.sqlite.prepare('SELECT lease_until FROM inventory_replenishment_jobs WHERE id=?').get(first.id)!.lease_until)
+  for (let at=lease;at<lease+30*60_000;at+=60_000) expect((await claim(at)).job).toBeNull()
+  expect(f.sqlite.prepare('SELECT COUNT(*) n FROM inventory_automatic_jobs').get()).toEqual({n:1})
+  const probe=(await claim(lease+30*60_000)).job!
+  expect(probe.rows).toHaveLength(1)
+  expect((await claim(lease+30*60_000+1)).job?.id).toBe(probe.id)
+})
+
+it('retries an expired partial preflight with just one inventory read group',async()=>{
+  const f=fixture()
+  await f.seed(95)
+  await f.service.configure('admin',{enabled:true,intervalMinutes:60},now-1)
+  await f.service.plan(now)
+  const first=(await f.service.claim(device,now+1,{bulk:true})).job!
+  expect(first.rows).toHaveLength(95)
+  const result=await f.service.prepare(device,{jobId:first.id,leaseId:first.leaseId},now+2)
+  expect(result).toMatchObject({pending:true})
+  const expiry=Number(f.sqlite.prepare('SELECT lease_until FROM inventory_replenishment_jobs WHERE id=?').get(first.id)!.lease_until)
+  const next=(await f.service.claim(device,expiry+1,{bulk:true})).job!
+  expect(next.id).not.toBe(first.id)
+  expect(next.rows).toHaveLength(40)
+})
+
+it('registers ten non-cancelled units once and replenishes eligible stock to twenty across verified receipts', async () => {
+  const f = fixture(false)
+  const sku = 'SKU-000-JIT'
+  const insert = f.sqlite.prepare(`INSERT INTO performance_order_lines
+    (seller,connection_revision,order_id,item_id,purchased_at,updated_at,sku,title,quantity,cancelled,raw_json,observed_at)
+    VALUES('SELLER',?,?,'item','2026-11-15','2026-11-15',?,'',?,?,'{}','2026-11-15')`)
+  insert.run('r1', 'order-1', sku, 6, 0)
+  insert.run('r2', 'order-1', sku, 6, 0)
+  insert.run('r2', 'order-2', sku, 4, 0)
+  insert.run('r2', 'order-3', 'SKU-001-JIT', 9, 0)
+  insert.run('r2', 'order-4', 'SKU-001-JIT', 10, 1)
+  f.sqlite.exec(readFileSync('migrations/0072_inventory_high_sales_skus.sql', 'utf8'))
+  expect(f.sqlite.prepare('SELECT sku,qualified_units FROM inventory_high_sales_skus').all()).toEqual([{ sku, qualified_units: 10 }])
+  await f.seed(2)
+  f.sqlite.exec("UPDATE inventory_source_rows SET sellable=14,listing_status='active',ordered=NULL")
+  await f.service.configure('admin', { enabled: true, intervalMinutes: 60, newListingsEnabled: false }, now - 1)
+  await f.service.plan(now)
+  const job = (await f.service.claim(device, now + 1, { bulk: true })).job!
+  expect(job.rows.map(row => row.sku)).toEqual([sku])
+  const command = { jobId: job.id, leaseId: job.leaseId }
+  f.stocks.set(sku, 12)
+  await f.service.prepare(device, command, now + 2)
+  const { job: first } = await f.service.prepare(device, command, now + 3)
+  expect(first.rows[0].quantity).toBe(5)
+  await f.service.results(device, { ...command, eventId: 'high-sales-first-receipt', filename: first.filename,
+    sha256: first.sha256, warehouseCode: 'A1C5', status: 'COMPLETED', errorCount: 0,
+    evidence: { rowText: 'Completed None', observedAt: now + 4 } }, now + 4)
+  expect((await f.service.claim(device, now + 5, { bulk: true })).job).toBeNull()
+  f.stocks.set(sku, 16)
+  await f.service.reconcile(now + 180_000)
+  expect((await f.service.claim(device, now + 180_001, { bulk: true })).job).toBeNull()
+  f.stocks.set(sku, 17)
+  await f.service.reconcile(now + 360_000)
+  const next = (await f.service.claim(device, now + 360_001, { bulk: true })).job!
+  const nextCommand = { jobId: next.id, leaseId: next.leaseId }
+  await f.service.prepare(device, nextCommand, now + 360_002)
+  const { job: second } = await f.service.prepare(device, nextCommand, now + 360_003)
+  expect(second.rows[0].quantity).toBe(3)
+  await f.service.results(device, { ...nextCommand, eventId: 'high-sales-final-receipt', filename: second.filename,
+    sha256: second.sha256, warehouseCode: 'A1C5', status: 'COMPLETED', errorCount: 0,
+    evidence: { rowText: 'Completed None', observedAt: now + 360_004 } }, now + 360_004)
+  f.stocks.set(sku, 20)
+  await f.service.reconcile(now + 540_000)
+  expect((await f.service.claim(device, now + 540_001, { bulk: true })).job).toBeNull()
+
+  insert.run('r2', 'order-5', 'SKU-001-JIT', 1, 0)
+  f.sqlite.exec("INSERT INTO performance_sync_state VALUES('SELLER','r2','2026-11-01',NULL,'2026-11-16'); UPDATE performance_sync_state SET through_at='2026-11-17',updated_at='2026-11-17'")
+  expect(f.sqlite.prepare('SELECT sku FROM inventory_high_sales_skus ORDER BY sku').all()).toEqual([{ sku }, { sku: 'SKU-001-JIT' }])
+  const stockAt = now + 540_004
+  expect(await recordInventoryDelta(f.env, 'g1', 'SELLER', 'stock', stockAt, [{ sku: 'SKU-001-JIT', sellable: 19 }])).toBe(1)
+  expect(f.sqlite.prepare(`SELECT quantity FROM inventory_replenishment_demands
+    WHERE json_extract(observation_json,'$.sku')='SKU-001-JIT'`).get()).toMatchObject({ quantity: 1 })
+  f.sqlite.close()
+})
+it('rechecks live stock after a successful receipt even when the previous target was never observed', async () => {
+  const f = fixture()
+  f.sqlite.exec(readFileSync('migrations/0089_inventory_release_archived_success.sql', 'utf8'))
+  await f.seed(1)
+  await f.service.configure('admin', { enabled: true, intervalMinutes: 60 }, now - 1)
+  await f.service.plan(now)
+  const { job: first } = await f.service.claim(device, now + 1)
+  const command = { jobId: first!.id, leaseId: first!.leaseId }
+  const { job: permit } = await f.service.prepare(device, command, now + 2)
+  const receiptAt = now + 3
+  const receipt = { ...command, eventId: 'archived-success', filename: permit.filename,
+    sha256: permit.sha256, warehouseCode: 'A1C5', status: 'COMPLETED', errorCount: 0,
+    evidence: { rowText: 'Completed None', observedAt: receiptAt } }
+  await f.service.results(device, receipt, receiptAt)
+  expect((await f.service.claim(device, receiptAt + 1)).job).toBeNull()
+  f.stocks.set('SKU-000-JIT', 4)
+  const { job: next } = await f.service.claim(device, receiptAt + 120_001)
+  expect(next?.id).toBeTruthy()
+  const { job: nextPermit } = await f.service.prepare(
+    device, { jobId: next!.id, leaseId: next!.leaseId }, receiptAt + 120_002,
+  )
+  expect(nextPermit.rows[0].quantity).toBe(1)
+  await f.service.results(device, {
+    jobId: next!.id, leaseId: next!.leaseId, eventId: 'archived-unknown',
+    filename: nextPermit.filename, sha256: nextPermit.sha256, warehouseCode: 'A1C5',
+    status: 'UNKNOWN', errorCount: null,
+    evidence: { rowText: 'Unknown', observedAt: receiptAt + 120_003 },
+  }, receiptAt + 120_003)
+  expect((await f.service.claim(device, receiptAt + 240_010)).job).toBeNull()
+  expect(f.sqlite.prepare("SELECT outcome FROM inventory_replenishment_rows WHERE active=1").all())
+    .toEqual([{ outcome: 'UNKNOWN' }])
+  f.sqlite.close()
+})
+it('unlocks only archived automatic successes already present when the migration runs', async () => {
+  const f = fixture()
+  await f.seed(1)
+  await f.service.configure('admin', { enabled: true, intervalMinutes: 60 }, now - 1)
+  await f.service.plan(now)
+  const { job: first } = await f.service.claim(device, now + 1)
+  const command = { jobId: first!.id, leaseId: first!.leaseId }
+  const { job: permit } = await f.service.prepare(device, command, now + 2)
+  await f.service.results(device, { ...command, eventId: 'backfilled-success',
+    filename: permit.filename, sha256: permit.sha256, warehouseCode: 'A1C5',
+    status: 'COMPLETED', errorCount: 0,
+    evidence: { rowText: 'Completed None', observedAt: now + 3 } }, now + 3)
+  const migration = readFileSync('migrations/0089_inventory_release_archived_success.sql', 'utf8')
+  f.sqlite.exec("UPDATE inventory_automatic_events SET applied=0,archive_key=NULL")
+  f.sqlite.exec(migration)
+  expect((await f.service.claim(device, now + 180_001)).job).toBeNull()
+  f.sqlite.exec("UPDATE inventory_automatic_events SET archive_key='legacy-archive',applied=1")
+  // Simulate a legacy row whose receipt was archived before the trigger existed.
+  f.sqlite.exec("UPDATE inventory_replenishment_rows SET active=1; UPDATE inventory_replenishment_demands SET retry_at=0")
+  f.sqlite.exec(migration)
+  expect(f.sqlite.prepare("SELECT outcome,active FROM inventory_replenishment_rows").get())
+    .toEqual({ outcome: 'SUCCEEDED', active: 0 })
+  expect((await f.service.claim(device, now + 180_002)).job?.id).toBeTruthy()
+  f.sqlite.close()
+})
+async function recordRollingTestSales(
+  f: ReturnType<typeof fixture>,
+  rows: Array<{ sku: string; units: number; purchasedAt: number; cancelled?: boolean }>,
+) {
+  const { identity } = await sourceConnection(f.env)
+  const insert = f.sqlite.prepare(`INSERT INTO performance_order_lines
+    (seller,connection_revision,order_id,item_id,purchased_at,updated_at,sku,title,quantity,cancelled,raw_json,observed_at)
+    VALUES('SELLER',?,?,'item',?,?,?,'',?,?,'{}',?)`)
+  for (const [index, row] of rows.entries()) {
+    const timestamp = new Date(row.purchasedAt).toISOString()
+    insert.run(identity.revision, 'rolling-order-' + index, timestamp, timestamp, row.sku,
+      row.units, Number(row.cancelled ?? false), timestamp)
+  }
+}
+
+it('uses rolling sales bands for source planning and the live upload quantity', async () => {
+  const f = fixture()
+  const at = Date.parse('2026-12-01T12:00:00Z')
+  const skus = [5, 6, 10, 11, 4].map((_, index) => `SKU-00${index}-JIT`)
+  await f.seed(5, 'g1', at)
+  f.sqlite.exec("UPDATE inventory_source_rows SET sellable=4,listing_status='active'")
+  await recordRollingTestSales(f, [
+    ...[5, 6, 10, 11, 4].map((units, index) => ({ units, sku: skus[index], purchasedAt: at - 60_000 })),
+    { sku: skus[0], units: 50, purchasedAt: at - 60_000, cancelled: true },
+    { sku: skus[4], units: 50, purchasedAt: at - 72 * 60 * 60_000 - 1 },
+  ])
+  f.sqlite.prepare("INSERT INTO inventory_high_sales_skus VALUES('SELLER',?,10,'2026-11-28')").run(skus[0])
+  await f.service.configure('admin', { enabled: true, intervalMinutes: 60, newListingsEnabled: false }, at - 1)
+  f.sqlite.exec('UPDATE inventory_automatic_settings SET rolling_sales_enabled=1')
+  await f.service.plan(at)
+  for (const [index, stock] of [4, 8, 8, 13, 7].entries()) f.stocks.set(skus[index], stock)
+  const { job } = await f.service.claim(device, at + 1, { bulk: true })
+  const command = { jobId: job!.id, leaseId: job!.leaseId }
+  await f.service.prepare(device, command, at + 2)
+  const { job: permit } = await f.service.prepare(device, command, at + 3)
+  expect(permit.rows.map(row => [row.sku, row.quantity])).toEqual([
+    [skus[0], 1], [skus[1], 2], [skus[2], 2], [skus[3], 2],
+  ])
+  f.sqlite.close()
+})
+
+it('checks rolling high-selling SKUs outside the peak window and expires the higher target', async () => {
+  const f = fixture()
+  const at = Date.parse('2026-12-01T12:00:00Z')
+  const sku = 'SKU-000-JIT'
+  await f.seed(1, 'g1', at)
+  f.sqlite.exec("UPDATE inventory_source_rows SET sellable=7,listing_status='active'")
+  await recordRollingTestSales(f, [{ sku, units: 6, purchasedAt: at - 72 * 60 * 60_000 }])
+  await f.service.configure('admin', { enabled: true, intervalMinutes: 60, newListingsEnabled: false }, at - 1)
+  await f.service.plan(at)
+  f.sqlite.exec('UPDATE inventory_automatic_settings SET rolling_sales_enabled=1')
+  f.stocks.set(sku, 7)
+  expect(await f.service.refreshPriorityStock(at + 1)).toMatchObject({ checked: 1, queued: 1 })
+  const { job } = await f.service.claim(device, at + 300_000)
+  const { job: prepared } = await f.service.prepare(
+    device, { jobId: job!.id, leaseId: job!.leaseId }, at + 300_001,
+  )
+  expect(prepared.state).toBe('SKIPPED')
+  f.sqlite.close()
+})
+
+it('reuses the rolling sales cache within the slot and picks up corrected sales on the next one', async () => {
+  const f = fixture()
+  const at = Date.parse('2026-12-01T12:00:00Z')
+  const sku = 'SKU-000-J1T'
+  const { identity } = await sourceConnection(f.env)
+  await recordRollingTestSales(f, [{ sku, units: 6, purchasedAt: at - 60_000 }])
+  const readTargets = (time: number) => rollingSalesTargets(f.DB, identity.seller, identity.revision, time)
+  expect((await readTargets(at)).get(sku)).toBe(10)
+  f.sqlite.exec('UPDATE performance_order_lines SET quantity=11')
+  expect((await readTargets(at + 1)).get(sku)).toBe(10)
+  expect((await readTargets(at + 300_000)).get(sku)).toBe(15)
+  expect(await rollingSalesTargets(f.DB, identity.seller, 'earlier-credentials', at + 300_000)).toEqual(new Map())
+  f.sqlite.close()
+})
+
+it('fences upload permits from jobs claimed before the rolling policy was activated', async () => {
+  const f = fixture()
+  await f.seed(1)
+  await f.service.configure('admin', { enabled: true, intervalMinutes: 60 }, now - 1)
+  await f.service.plan(now)
+  const before = (await f.service.claim(device, now + 1)).job!
+  f.sqlite.exec('UPDATE inventory_automatic_settings SET rolling_sales_enabled=1')
+  const permit = f.sqlite.prepare("UPDATE inventory_replenishment_jobs SET state='SUBMITTING' WHERE id=?")
+  expect(permit.run(before.id).changes).toBe(0)
+  const after = (await f.service.claim(device, now + 2)).job!
+  expect(after.id).not.toEqual(before.id)
+  expect(f.sqlite.prepare('SELECT state FROM inventory_replenishment_jobs WHERE id=?').get(before.id))
+    .toMatchObject({ state: 'EXPIRED' })
+  expect(f.sqlite.prepare('SELECT rolling_sales_enabled FROM inventory_automatic_jobs WHERE job_id=?').get(after.id))
+    .toMatchObject({ rolling_sales_enabled: 1 })
+  f.sqlite.close()
+})
+
 it('exports the separate automatic service', () =>
   expect(automatic.InventoryAutomatic).toBeTypeOf('function'))
+it('refreshes targeted stock during the peak window and protects unverified receipts', async () => {
+  const f = fixture()
+  const at = Date.parse('2026-11-29T12:00:00Z')
+  const seasonal = 'HUAB-BD-JIT-3613'
+  const registered = 'SKU-001-JIT'
+  await f.seed(3, 'g1', at)
+  f.sqlite.prepare("UPDATE inventory_source_rows SET sku=? WHERE sku='SKU-000-JIT'").run(seasonal)
+  f.sqlite.exec("UPDATE inventory_source_rows SET sellable=10,listing_status='active'")
+  f.sqlite.prepare("INSERT INTO inventory_high_sales_skus VALUES('SELLER',?,10,'2026-11-28')").run(registered)
+  await f.service.configure('admin', { enabled: true, intervalMinutes: 60, newListingsEnabled: false }, at - 1)
+  await f.service.plan(at)
+  f.stocks.set(seasonal, 12)
+  f.stocks.set(registered, 17)
+  await f.service.refreshPriorityStock(at + 1)
+  const job = (await f.service.claim(device, at + 2, { bulk: true })).job!
+  expect(job.rows.map(r => r.sku).sort()).toEqual([seasonal, registered])
+  const command = { jobId: job.id, leaseId: job.leaseId }
+  await f.service.prepare(device, command, at + 3)
+  const { job: permit } = await f.service.prepare(device, command, at + 4)
+  expect(permit.rows.map(r => r.quantity)).toEqual([3, 3])
+  await f.service.results(device, { ...command, eventId: 'peak-receipt', filename: permit.filename,
+    sha256: permit.sha256, warehouseCode: 'A1C5', status: 'COMPLETED', errorCount: 0,
+    evidence: { rowText: 'Completed None', observedAt: at + 5 } }, at + 5)
+  f.stocks.set(seasonal, 14)
+  f.stocks.set(registered, 20)
+  await f.service.refreshPriorityStock(at + 300_000)
+  expect((await f.service.claim(device, at + 300_001, { bulk: true })).job).toBeNull()
+  expect(f.sqlite.prepare(`SELECT json_extract(observation_json,'$.sku') sku FROM inventory_replenishment_rows WHERE active=1`).all()).toEqual([{ sku: seasonal }])
+  await expect(f.service.refreshPriorityStock(Date.parse('2026-12-01T00:00:00Z'))).resolves.toMatchObject({ checked: 0 })
+  f.sqlite.close()
+})
 it('adds newly sold and newly low-stock SKUs to the active queue without a new full snapshot', async () => {
   const f = fixture()
   await f.seed(2)
@@ -178,6 +539,7 @@ it('uploads 2,900 ordered SKUs in a single file, records every row and retains t
   const { job: permitted } = prepared
   expect(permitted.state).toBe('SUBMITTING')
   expect(permitted.rows).toHaveLength(2_900)
+  expect(permitted.filename).toBe(`receive-2900SKU-5800PCS-040000-${job.id.slice(0, 8)}.csv`)
   expect(permitted).toHaveProperty('csv', expect.stringContaining('SKU-000-J1T'))
   expect((await f.service.prepare(device, command, time++)).job).not.toHaveProperty('csv')
   const result = { ...command, eventId: 'bulk-receipt', filename: permitted.filename,
@@ -189,6 +551,37 @@ it('uploads 2,900 ordered SKUs in a single file, records every row and retains t
   expect((await f.service.claim(device, time, { bulk: true })).job?.rows).toHaveLength(1)
   f.sqlite.close()
 }, 40_000)
+it('keeps identical patrol updates and rechecks only changed stock before issuing one bulk upload', async () => {
+  const f = fixture()
+  await f.seed(3)
+  await f.service.configure('admin', { enabled: true, intervalMinutes: 60, newListingsEnabled: false }, now - 1)
+  await f.service.plan(now)
+  const job = (await f.service.claim(device, now + 1, { bulk: true })).job!
+  const command = { jobId: job.id, leaseId: job.leaseId }
+  expect(await f.service.prepare(device, command, now + 2)).toMatchObject({ pending: true })
+
+  const patrol = f.sqlite.prepare(`UPDATE inventory_replenishment_demands SET
+    observation_json=json_set(observation_json,'$.observedAt',?,'$.sellable',?),
+    observed_at=?,quantity=?,action=? WHERE json_extract(observation_json,'$.sku')=?`)
+  patrol.run(now + 3, 3, now + 3, 2, 'receive', 'SKU-000-JIT')
+  patrol.run(now + 3, 4, now + 3, 1, 'receive', 'SKU-001-JIT')
+  patrol.run(now + 3, 5, now + 3, 0, 'skip', 'SKU-002-JIT')
+  f.stocks.set('SKU-001-JIT', 4)
+  f.stocks.set('SKU-002-JIT', 5)
+
+  let prepared = await f.service.prepare(device, command, now + 4)
+  if ('pending' in prepared) prepared = await f.service.prepare(device, command, now + 5)
+  expect(prepared.job.state).toBe('SUBMITTING')
+  expect(prepared.job.rows.map(({ sku, quantity }) => [sku, quantity])).toEqual([
+    ['SKU-000-JIT', 2], ['SKU-001-JIT', 1],
+  ])
+  expect(f.sqlite.prepare(`SELECT preflight_at AS at FROM inventory_replenishment_rows
+    WHERE job_id=? ORDER BY inventory_key`).all(job.id)).toEqual([
+    { at: now + 2 }, { at: now + 4 }, { at: now + 4 },
+  ])
+  expect((await f.service.prepare(device, command, now + 6)).job).not.toHaveProperty('csv')
+  f.sqlite.close()
+})
 it('plans only ordered stock below five and new-only stock below two, preserving ordered priority', async () => {
   const f = fixture()
   await f.seed(8)
@@ -422,7 +815,8 @@ it('stages over 100,000 candidates in one generation using bounded bulk writes a
   expect(result).toMatchObject({ complete: true, rows: 5 })
   expect((await f.service.status()).counts!.candidates).toBe(100005)
   expect((await f.service.claim(device, later)).job?.rows).toHaveLength(10)
-  expect(await launchInventoryPatrol({ DB: f.DB, RUNNER }, later)).toMatch(/^inventory-patrol-/)
+  expect(await launchInventoryPatrol({ DB: f.DB, RUNNER }, later)).toBeNull()
+  expect(await launchInventoryPatrol({ DB: f.DB, RUNNER }, now + 86400000)).toMatch(/^inventory-patrol-/)
   expect(started).toHaveLength(1)
   f.sqlite.close()
 }, 60000)

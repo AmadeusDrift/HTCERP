@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { PublicError } from '../contracts/errors'
+import { packOrdersCapability } from './connection'
 import { type ReceiveRow, receiveFile } from './receive-file'
 
 const unauthorized = () => new PublicError('UNAUTHORIZED', '设备凭据无效或已失效。', 401)
@@ -13,7 +14,8 @@ async function digest(value: string) {
   ).join('')
 }
 type Scope = { sellerAccountId: string; marketplaceId: string; warehouseCode: string }
-type Device = { id: string; scope_json: string }
+type Device = { id: string; scope_json: string; capability?: typeof packOrdersCapability }
+type DeviceUse = 'inventory' | 'heartbeat' | typeof packOrdersCapability
 type TestJob = { id: string; nonce: string; rows_json: string; expected_hash: string; state: string }
 const jobView = (job: TestJob) => ({
   id: job.id,
@@ -79,13 +81,25 @@ export class InventoryDevices {
     }
   }
 
-  async authenticate(token: string, now: number) {
+  async authenticate(token: string, now: number, purpose: DeviceUse = 'inventory'): Promise<Device> {
     if (!/^[a-f0-9]{64}$/.test(token)) throw unauthorized()
+    const hash = await digest(token)
     const device = await this.db
       .prepare('SELECT id,scope_json FROM inventory_devices WHERE token_hash=? AND revoked_at IS NULL')
-      .bind(await digest(token))
+      .bind(hash)
       .first<Device>()
-    if (!device || device.scope_json !== JSON.stringify(await this.scope())) throw unauthorized()
+    if (!device) {
+      if (purpose === 'inventory') throw unauthorized()
+      const packDevice = await this.db.prepare(`UPDATE inventory_pack_devices SET last_seen=?
+        WHERE token_hash=? AND scope_json=? AND revoked_at IS NULL
+        AND EXISTS(SELECT 1 FROM accounts a JOIN inventory_pack_access g ON g.account_id=a.id
+          WHERE a.id=inventory_pack_devices.owner_id AND a.active=1 AND a.auth_version=inventory_pack_devices.owner_auth_version
+          AND g.capability='pack_orders') RETURNING id,scope_json`)
+        .bind(now, hash, JSON.stringify(await this.scope())).first<Device>()
+      if (!packDevice) throw unauthorized()
+      return { ...packDevice, capability: packOrdersCapability }
+    }
+    if (device.scope_json !== JSON.stringify(await this.scope())) throw unauthorized()
     await this.db
       .prepare('UPDATE inventory_devices SET last_seen=? WHERE id=? AND revoked_at IS NULL')
       .bind(now, device.id)

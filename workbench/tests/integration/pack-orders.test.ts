@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import ExcelJS from 'exceljs'
+import JSZip from 'jszip'
 import { PDFDocument } from 'pdf-lib'
 import { afterEach, expect, it } from 'vitest'
+import { FulfillmentDispatch } from '../../packages/order-sorting/fulfillment-dispatch'
 import { PackOrders } from '../../packages/order-sorting/pack-service'
 import type { OrderRow } from '../../packages/order-sorting/rules'
 import { OrderSorting } from '../../packages/order-sorting/service'
@@ -46,11 +48,13 @@ async function source(rows: OrderRow[], overrides: Record<string, string | undef
     warehouse: 'A1C5',
   }
 }
-async function fixture() {
+async function fixture(upgrade = true) {
   const db = new DatabaseSync(':memory:')
   databases.push(db)
   db.exec(readFileSync('migrations/0049_order_sorting.sql', 'utf8'))
   db.exec(readFileSync('migrations/0052_pack_orders.sql', 'utf8'))
+  db.exec("CREATE TABLE title_audit_store(singleton INTEGER PRIMARY KEY,seller TEXT); INSERT INTO title_audit_store VALUES(1,'seller')")
+  if (upgrade) db.exec(readFileSync('migrations/0075_pack_order_days.sql', 'utf8'))
   function prepare(sql: string, values: SQLInputValue[] = []) {
     const s = db.prepare(sql)
     return {
@@ -58,7 +62,7 @@ async function fixture() {
       first: async () => s.get(...values) ?? null,
       all: async () => ({ results: s.all(...values) }),
       run: async () => ({ meta: s.run(...values) }),
-      sync: () => s.run(...values),
+      sync: () => ({ meta: s.run(...values) }),
     }
   }
   const hooks: { beforeBatch?: () => Promise<void> } = {}
@@ -110,7 +114,7 @@ async function fixture() {
     { revision: 0, rows: [], attributeFile: file, templateFile: file },
     'admin',
   )
-  return { db, objects, hooks, sorting, service }
+  return { db, DB, ARCHIVE, objects, hooks, sorting, service }
 }
 it('archives complete original bytes, sorts server rows, and preserves original row indexes', async () => {
   const f = await fixture(),
@@ -133,6 +137,23 @@ it('archives complete original bytes, sorts server rows, and preserves original 
   expect(await f.service.view(batch.id)).toEqual(batch)
   expect((await f.service.list()).batches.map((b) => b.id)).toContain(batch.id)
 })
+it('archives 20,000 orders for one day in ten batches and replays without duplicates', async () => {
+  const { db, service } = await fixture()
+  for (let batchIndex = 0; batchIndex < 10; batchIndex++) {
+    const orders = Array.from({ length: 2000 }, (_, rowIndex) =>
+      row(`HUAB-X-${rowIndex % 100}`, `T${batchIndex * 2000 + rowIndex}`, 1),
+    )
+    const input = { ...(await source(orders)), filename: 'transshipment-order-list-2026-11-16.xlsx' }
+    const batch = await service.import(device, input)
+    expect(batch).toMatchObject({ totalRows: 2000, newRows: 2000, skippedRows: 0, batchNumber: batchIndex + 1 })
+    if (batchIndex === 9) {
+      const replay = await service.import(device, { ...input, requestId: crypto.randomUUID() })
+      expect(replay).toMatchObject({ id: batch.id, batchNumber: 10, replayed: true })
+    }
+  }
+  expect(db.prepare('SELECT COUNT(*) AS batches FROM pack_order_batches WHERE order_date=?').get('2026-11-16')).toMatchObject({ batches: 10 })
+  expect(db.prepare('SELECT COUNT(*) AS orders FROM pack_order_rows').get()).toMatchObject({ orders: 20000 })
+}, 30_000)
 it('replays requests and semantic exports across devices without changing attributes', async () => {
   const f = await fixture(),
     input = await source([row()]),
@@ -175,6 +196,12 @@ it.each([
   const f = await fixture()
   await expect(f.service.import(device, await source([row()], overrides))).rejects.toThrow()
   expect((await f.sorting.state()).config?.revision).toBe(1)
+})
+it('keeps trailing operator notes outside the order ledger', async () => {
+  const f = await fixture()
+  const file = await source([row()], { A10: '从 Flex 下载订单列表', A11: '核对商品图' })
+  expect((await f.service.import(device, file)).newRows).toBe(1)
+  await expect(f.service.import(device, await source([row()], { A10: 'Incomplete order', B10: 'HUAB-X' }))).rejects.toThrow('订单文件无法校验')
 })
 it('uses authenticated seller scope and never accepts seller overrides', async () => {
   const f = await fixture(),
@@ -348,8 +375,8 @@ it('concurrent overlapping exports classify the loser against the winning row le
   const winner = await f.service.import(device, await source([shared, b]))
   release()
   const loser = await pending
-  expect(winner.newRows).toBe(2)
-  expect(loser).toMatchObject({ newRows: 1, skippedRows: 1 })
+  expect(winner).toMatchObject({ batchNumber: 1, newRows: 2 })
+  expect(loser).toMatchObject({ batchNumber: 2, newRows: 1, skippedRows: 1 })
   expect(loser.labels).toMatchObject([{ rowIndex: 1, sku: 'HUAB-ALPHA' }])
   expect(f.db.prepare('SELECT COUNT(*) AS n FROM pack_order_rows').get()?.n).toBe(3)
   expect((await f.sorting.state()).config?.rows).toHaveLength(3)
@@ -389,4 +416,149 @@ it('rejects oversized label groups before reserving deduplication identities', a
  expect(f.db.prepare('SELECT COUNT(*) AS n FROM pack_order_rows').get()?.n).toBe(0)
  const batch=await f.service.import(device,await source([row('HUJM-X','T1',2)]))
  expect(batch.newRows).toBe(1)
+})
+
+const dated = async (rows: OrderRow[], filename = 'transshipment-order-list-2026-11-17.xlsx') => ({
+  ...(await source(rows)),
+  filename,
+})
+const manual = ({ requestId, base64, filename }: Awaited<ReturnType<typeof dated>>) => ({
+  requestId,
+  base64,
+  filename,
+})
+
+it('uses the order date in the filename and shares the ledger across manual and plugin uploads', async () => {
+  const f = await fixture()
+  const a = row('HUC-GL-A', 'TR-100')
+  const b = row('HUAB-B', 'TR-100')
+  const c = row('HUC-WZ-C', 'TR-101')
+  const firstInput = await dated([a, b])
+  const first = await f.service.import(device, firstInput)
+  expect(first).toMatchObject({ date: '2026-11-17', batchNumber: 1, newRows: 2 })
+  const reordered = await dated([b, ['Updated title', ...a.slice(1)] as OrderRow], 'transshipment-order-list-2026-11-17 (1).xlsx')
+  expect(await f.service.importManual('operator', manual(reordered))).toMatchObject({ id: first.id, replayed: true })
+  expect(await f.service.import(device, reordered)).toMatchObject({ id: first.id, replayed: true })
+  expect((await f.service.view(first.id)).replayed).toBeUndefined()
+
+  const repeatSubset = await f.service.importManual('operator', manual(await dated([a])))
+  expect(repeatSubset).toMatchObject({ state: 'NO_NEW', newRows: 0 })
+  expect(repeatSubset.batchNumber).toBeUndefined()
+  const second = await f.service.importManual('operator', manual(await dated([a, c])))
+  expect(second).toMatchObject({ batchNumber: 2, newRows: 1, skippedRows: 1 })
+  expect(second.replayed).toBeUndefined()
+  const day = await f.service.day('2026-11-17')
+  expect(day.batches.map((batch) => batch.id)).toEqual([first.id, second.id])
+  expect(day.batches.flatMap((batch) => batch.labels.map((label) => label.sku))).toEqual([a[1], b[1], c[1]])
+  expect(day.orderRows.map((r) => r[1]).sort()).toEqual([a[1], b[1], c[1]].sort())
+  expect((await f.service.day('2026-11-16')).batches).toEqual([])
+  await expect(f.service.importManual('operator', manual(await source([c])))).rejects.toThrow('文件名')
+  await expect(f.service.importManual('operator', manual(await dated([c], 'transshipment-order-list-2026-02-30.xlsx')))).rejects.toThrow('文件名')
+  await expect(f.service.importManual('operator', manual({ ...firstInput, filename: 'transshipment-order-list-2026-11-18.xlsx' }))).rejects.toThrow('请求')
+
+  f.db.exec("UPDATE title_audit_store SET seller='other'")
+  expect((await f.service.day('2026-11-17')).batches).toEqual([])
+  await expect(f.service.orderRowsForBatch(first.id)).rejects.toThrow()
+})
+
+const actualWeekendArchive = process.env.SELLER_FLEX_WEEKEND_SAMPLE
+it.skipIf(!actualWeekendArchive)('replays a mixed weekend batch through both import paths and exports it under one Flex date', async () => {
+  const archive = await JSZip.loadAsync(readFileSync(actualWeekendArchive!))
+  const manifest = JSON.parse(await archive.file('批次说明.json')!.async('string')) as {
+    date: string
+    batches: { rows: { sku: string; fnsku: string; transferId: string; units: number }[] }[]
+  }
+  const orders = manifest.batches.flatMap(batch => batch.rows)
+  const date = manifest.date
+  const f = await fixture()
+  for (const file of ['0076_order_fulfillment_rules', '0080_fulfillment_dispatch', '0081_pack_factory_order_days', '0086_fulfillment_pieces_per_sale'])
+    f.db.exec(readFileSync('migrations/' + file + '.sql', 'utf8'))
+  f.db.exec('CREATE TABLE sku_team_prefixes(seller TEXT, marketplace TEXT, prefix TEXT, team TEXT)')
+  const xlsx = await source(orders.map(order => ['', order.sku, order.fnsku, order.transferId, order.units]), {
+    A4: 'Shipout: ' + date + ' 10:00:00',
+  })
+  const request = { ...xlsx, filename: 'transshipment-order-list-' + date + '.xlsx' }
+  const imported = await f.service.import(device, request)
+  const repeat = await f.service.importManual('operator', manual({ ...request, requestId: crypto.randomUUID() }))
+  expect(repeat).toMatchObject({ id: imported.id, replayed: true })
+  expect(imported).toMatchObject({ date, newRows: 136 })
+
+  const runner = { create: async () => ({}) } as unknown as Workflow
+  const dispatch = new FulfillmentDispatch({ DB: f.DB, ARCHIVE: f.ARCHIVE, RUNNER: runner })
+  const preview = (await dispatch.list(date)).lines
+  expect(preview).toHaveLength(136)
+  expect(preview.every(order => order.state === 'pending')).toBe(true)
+  expect(preview.reduce((units, order) => units + order.units, 0)).toBe(140)
+  const ids = [...new Set(preview.map(order => order.transferId))]
+  await expect(dispatch.start(date, { ids }, 'operator')).resolves.toMatchObject({ date, count: ids.length, state: 'queued' })
+  expect((await dispatch.list(date)).lines.every(order => order.state === 'reserved')).toBe(true)
+  expect((await dispatch.history(date))[0].factoryOrderDate).toBeUndefined()
+  expect((await f.service.day(date)).batches).toHaveLength(1)
+})
+
+it('retains all rows for a shared Transfer ID, including rows that cannot enter the ledger', async () => {
+  const f = await fixture()
+  const first = await f.service.import(device, await dated([row('HUC-GL-A', 'TR-100')]))
+  const conflicting = await f.service.import(device, await dated([
+    row('HUAB-B', 'TR-100'), row('HUAB-B', 'TR-100', 5),
+  ]))
+  expect(conflicting).toMatchObject({ state: 'NO_NEW', newRows: 0 })
+  expect(conflicting.conflicts).toHaveLength(2)
+  const second = await f.service.import(device, await dated([row('HUC-WZ-C', 'TR-101')]))
+  expect(second.batchNumber).toBe(2)
+  expect((await f.service.orderRowsForBatch(first.id)).map((r) => r[1]).sort()).toEqual(['HUAB-B', 'HUC-GL-A'])
+  expect((await f.service.day('2026-11-17')).orderRows.map((r) => r[1]).sort()).toEqual(['HUAB-B', 'HUC-GL-A', 'HUC-WZ-C'])
+})
+
+it('discovers only numbered import days in the active store and resolves dated links without archive reads', async () => {
+  const f = await fixture()
+  const first = await f.service.import(device, await dated([row('HUC-GL-A', 'TR-100')], 'transshipment-order-list-2026-11-30.xlsx'))
+  const second = await f.service.import(device, await dated([row('HUC-WZ-C', 'TR-101')], 'transshipment-order-list-2026-11-30.xlsx'))
+  const later = await f.service.import(device, await dated([row('HUC-GL-B', 'TR-102')], 'transshipment-order-list-2026-11-29.xlsx'))
+  const noNew = await f.service.import(device, await dated([row('HUC-GL-A', 'TR-100')], 'transshipment-order-list-2026-12-01.xlsx'))
+  expect(noNew.newRows).toBe(0)
+  f.db.prepare('UPDATE pack_order_batches SET created_at=? WHERE id=?').run(1, first.id)
+  f.db.prepare('UPDATE pack_order_batches SET created_at=? WHERE id=?').run(2, second.id)
+  f.db.prepare('UPDATE pack_order_batches SET created_at=? WHERE id=?').run(3, later.id)
+  f.objects.clear()
+  expect(await f.service.recentDates()).toEqual([
+    { date: '2026-11-29', batchCount: 1 },
+    { date: '2026-11-30', batchCount: 2 },
+  ])
+  expect(await f.service.orderDateForBatch(second.id)).toEqual({ date: '2026-11-30' })
+  f.db.exec("UPDATE title_audit_store SET seller='other'")
+  expect(await f.service.recentDates()).toEqual([])
+  await expect(f.service.orderDateForBatch(first.id)).rejects.toMatchObject({ status: 404 })
+})
+
+it('preserves an excluded frame when the existing attribute file gives it ambiguous groups', async () => {
+  const f = await fixture()
+  const excluded = row('HUC.FGGXHK-JIT-980', 'TR-100')
+  const other = row('HUC-GL-X', 'TR-100')
+  const attributes = ['HUC-WZ', 'HUC-GL'].map((group) => [group, null, 'HUC.FGGXHK', excluded[1], null, null, null, null, null, null, null])
+  // Existing deployments can have attribute data predating validation at the settings entry point.
+  f.db.prepare('UPDATE order_sorting_config SET rows_json=?').run(JSON.stringify(attributes))
+  const batch = await f.service.import(device, await dated([excluded, other]))
+  expect(batch.newRows).toBe(2)
+  expect(batch.plan?.groups.flatMap((group) => group.raw)).toContainEqual(excluded)
+  expect(batch.plan?.attributes.slice(0, 2)).toEqual(attributes)
+})
+
+it('backfills numbered historical batches and keeps their original ledger and context', async () => {
+  const f = await fixture(false)
+  f.db.exec(`
+    INSERT INTO pack_order_batches (id,scope_key,export_hash,source_hash,source_key,result_key,filename,created_at,guard)
+    VALUES ('historical','scope','export','source','xlsx','result','transshipment-order-list-2026-11-17 (1).xlsx',1,1),
+      ('duplicate','scope','duplicate','source','xlsx','result','transshipment-order-list-2026-11-17 (2).xlsx',2,1),
+      ('second','scope','second','source','xlsx','result','transshipment-order-list-2026-11-17 (3).xlsx',3,1);
+    INSERT INTO pack_order_rows VALUES('scope','["T1","A","F-A"]',2,'historical',0),
+      ('scope','["T2","B","F-B"]',1,'second',0);
+  `)
+  f.db.exec(readFileSync('migrations/0075_pack_order_days.sql', 'utf8'))
+  expect(f.db.prepare('SELECT id, order_date, batch_number FROM pack_order_batches ORDER BY created_at').all()).toEqual([
+    { id: 'historical', order_date: '2026-11-17', batch_number: 1 },
+    { id: 'duplicate', order_date: '2026-11-17', batch_number: null },
+    { id: 'second', order_date: '2026-11-17', batch_number: 2 },
+  ])
+  expect(f.db.prepare('SELECT units FROM pack_order_rows ORDER BY units').all()).toEqual([{ units: 1 }, { units: 2 }])
 })

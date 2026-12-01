@@ -179,6 +179,55 @@ export interface Connections {
   amazon: { sellerId?: string | null; configured: boolean; status: string; lastTestedAt?: string | null }
   haul: { configured: boolean }
 }
+export interface CaptainStore {
+  id: number
+  title: string
+  seller: string
+  country: string
+  currency: string
+  active: boolean
+  overlap: boolean
+  automatic: boolean
+  lastAutoDay?: string | null
+  autoError?: string | null
+}
+export interface CaptainStatus {
+  configured: boolean
+  credentialEditing: boolean
+  lastAuthAt: string | null
+  usedToday: number
+  dailyLimit: number
+  stores: CaptainStore[]
+  lastDiscoveredAt: string | null
+}
+export interface CaptainReport {
+  date: string
+  report: {
+    orders: number
+    lines: number
+    units: number
+    itemCents: number | null
+    missingAmounts: number
+    asOf: string
+  } | null
+  progress: { nextPage: number } | null
+  comparison: {
+    amazonLines: number
+    matchedLines: number
+    amazonOnlyLines: number
+    captainOnlyLines: number
+    differentLines: number
+    missingAmountLines: number
+    matchedOrders?: number
+    matchedAmazonUnits?: number
+    matchedCaptainUnits?: number
+    skuDifferenceLines?: number
+    quantityDifferenceLines?: number
+    amountDifferenceLines?: number
+    amazonComplete: boolean
+    samples: { orderId: string; itemId: string; reason: string }[]
+  } | null
+}
 export interface Settings {
   platform: string
   market: string

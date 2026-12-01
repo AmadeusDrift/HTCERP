@@ -1,0 +1,118 @@
+.captain-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 16px;
+}
+.captain-settings-grid p,
+.captain-check h3 {
+  margin: 0;
+}
+.captain-check,
+.captain-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.captain-check {
+  justify-content: space-between;
+}
+.captain-check h3 {
+  font-size: 14px;
+}
+.captain-check p,
+.captain-store-table small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.captain-store-table th[scope="row"] {
+  overflow-wrap: anywhere;
+  min-width: 9em;
+  white-space: normal;
+  background: transparent;
+  color: var(--ink);
+}
+.captain-automatic {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  gap: 8px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.captain-filters > a {
+  margin-left: auto;
+}
+.captain-counts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin: 0;
+}
+.captain-counts dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.captain-counts dd {
+  margin: 3px 0 0;
+  font-size: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 800px) {
+  .captain-settings-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 600px) {
+  .captain-filters > a {
+    margin-left: 0;
+  }
+  .captain-counts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .captain-store-table,
+  .captain-store-table tbody {
+    display: block;
+  }
+  .captain-store-table thead {
+    position: absolute;
+    height: 1px;
+    width: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .captain-store-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 14px;
+    gap: 10px 16px;
+    border-top: 1px solid var(--line);
+  }
+  .captain-store-table tbody th,
+  .captain-store-table tbody td {
+    padding: 0;
+    border: 0;
+    white-space: normal;
+  }
+  .captain-store-table th[scope="row"] {
+    grid-column: 1 / -1;
+  }
+  .captain-store-table td::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 3px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .captain-store-table td a,
+  .captain-automatic {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}

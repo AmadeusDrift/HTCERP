@@ -6,6 +6,12 @@ import './infringement-notifications.css'
 
 const path = '/group-notifications'
 const service = 'infringement'
+const salesPanels = {
+  'daily-sales': { robot: '销量日报机器人', preview: '日报预览', input: 'dailySales' },
+  'daily-sales-c': { robot: 'C 组专项销量机器人', preview: 'C 组专项预览', input: 'cTeamSales' },
+  'daily-sales-ab': { robot: 'AB 组专项销量机器人', preview: 'AB 组专项预览', input: 'abTeamSales' },
+} as const
+type SalesService = keyof typeof salesPanels
 
 type Group = {
   id: string
@@ -27,10 +33,10 @@ function finished(delivery?: Delivery) {
   return !!delivery && delivery.status !== 'queued' && delivery.status !== 'sending'
 }
 
-function AddGroup({ onClose, onAdded, dailySales = false }: {
+function AddGroup({ onClose, onAdded, salesService }: {
   onClose: () => void
   onAdded: (id: string) => void
-  dailySales?: boolean
+  salesService?: SalesService
 }) {
   const [name, setName] = useState('')
   const [webhookUrl, setWebhookUrl] = useState('')
@@ -43,7 +49,10 @@ function AddGroup({ onClose, onAdded, dailySales = false }: {
         if (valid && !save.isPending) {
           save.mutate({
             path: `${path}/groups`,
-            body: { name: name.trim(), webhookUrl: webhookUrl.trim(), enabled: true, ...(dailySales ? { dailySales } : {}) },
+            body: {
+              name: name.trim(), webhookUrl: webhookUrl.trim(), enabled: true,
+              ...(salesService ? { [salesPanels[salesService].input]: true } : {}),
+            },
           })
         }
       }}>
@@ -74,7 +83,16 @@ function AddGroup({ onClose, onAdded, dailySales = false }: {
 }
 
 export function DailySalesNotifications() {
-  const statusPath = path + '/daily-sales'
+  return <div className="stack">
+    <SalesNotifications salesService="daily-sales" />
+    <SalesNotifications salesService="daily-sales-c" />
+    <SalesNotifications salesService="daily-sales-ab" />
+  </div>
+}
+
+function SalesNotifications({ salesService }: { salesService: SalesService }) {
+  const panel = salesPanels[salesService]
+  const statusPath = path + '/' + salesService
   const [adding, setAdding] = useState(false)
   const status = useData<{
     run: { status: 'running' | 'ready' | 'failed'; error: string | null } | null
@@ -91,9 +109,11 @@ export function DailySalesNotifications() {
   const trialPending = lastTrial?.status === 'queued' || lastTrial?.status === 'sending'
   return (
     <div className="stack infringement-notification-settings">
-      <Panel title="销量日报机器人">
+      <Panel title={panel.robot}>
         <div className="panel-body stack">
-          <p>北京时间每天 08:00、17:00、23:00 汇总上一时段销量。17:00 同时附上美西上一完整自然日的日报。群消息会 @所有人。</p>
+          <p>{salesService === 'daily-sales-ab'
+            ? '北京时间 08:00、16:00 推送从前一天下午 16:00 起的 AB 组 JIT 排行榜。群消息会 @所有人。'
+            : '北京时间 07:00、11:30、16:00、23:00 推送从 16:00 起的累计销量。群消息会 @所有人。'}</p>
           {target ? (
             <div className="infringement-notification-current">
               <strong>{target.name}</strong>
@@ -108,13 +128,13 @@ export function DailySalesNotifications() {
             {target && (
               <>
                 <button type="button" disabled={!status.data.preview || trial.isPending || trialPending || run?.status === 'running'}
-                  onClick={() => trial.mutate({ path: `${path}/groups/${target.id}/trial`, body: { service: 'daily-sales' } })}>
+                  onClick={() => trial.mutate({ path: `${path}/groups/${target.id}/trial`, body: { service: salesService } })}>
                   {trialPending ? '正在试发…' : '试发到群'}
                 </button>
                 <button type="button" className={target.scheduled ? undefined : 'primary'}
                   disabled={schedule.isPending || (!target.scheduled && lastTrial?.status !== 'sent')}
                   onClick={() => schedule.mutate({
-                    path: `${path}/services/daily-sales`, body: { groupId: target.scheduled ? null : target.id },
+                    path: `${path}/services/${salesService}`, body: { groupId: target.scheduled ? null : target.id },
                   })}>
                   {target.scheduled ? '暂停自动推送' : '启用每日推送'}
                 </button>
@@ -125,9 +145,9 @@ export function DailySalesNotifications() {
           {lastTrial?.status === 'sent' && <Notice success>企微已接收试发，请核对群消息。</Notice>}
         </div>
       </Panel>
-      <Panel title="日报预览" extra={
+      <Panel title={panel.preview} extra={
         <button type="button" disabled={preview.isPending || run?.status === 'running'}
-          onClick={() => preview.mutate({ path: `${statusPath}/preview`, body: {} })}>
+          onClick={() => preview.mutate({ path: `${path}/daily-sales/preview`, body: {} })}>
           {run?.status === 'running' ? '正在读取订单…' : '生成预览'}
         </button>
       }>
@@ -138,7 +158,7 @@ export function DailySalesNotifications() {
             : <Notice>生成预览后可查看 Amazon 实际销量并试发。</Notice>}
         </div>
       </Panel>
-      {adding && <AddGroup dailySales onClose={() => setAdding(false)} onAdded={() => setAdding(false)} />}
+      {adding && <AddGroup salesService={salesService} onClose={() => setAdding(false)} onAdded={() => setAdding(false)} />}
     </div>
   )
 }

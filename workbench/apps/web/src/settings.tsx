@@ -12,6 +12,8 @@ import {
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Accounts } from './accounts'
+import { AmazonPriceSettings } from './amazon-price-settings'
+import { CaptainSettings, captainSettingsUrl } from './captainbi'
 import { ConnectionCredentials, type CredentialProvider } from './connection-credentials'
 import { Facts } from './detail'
 import { DailySalesNotifications, InfringementNotifications } from './infringement-notifications'
@@ -239,6 +241,8 @@ function StrategyForm({ s, onSave }: { s: Strategy; onSave: () => void }) {
 const employeeTabs = { schedule: '调度与预算', personal: '个人设置' }
 const adminTabs = {
   connections: '数据连接',
+  captainbi: '船长 BI',
+  'amazon-prices': 'Amazon 报价',
   models: 'AI 模型',
   notifications: '侵权提醒',
   'daily-sales': '销量日报',
@@ -361,7 +365,7 @@ export function Settings() {
   function credentialFields(names: string): [string, React.ReactNode][] {
     return admin ? [['凭据字段', <code key="fields">{names}</code>]] : []
   }
-  function credentialControl(provider: Exclude<CredentialProvider, 'wecom'>) {
+  function credentialControl(provider: Exclude<CredentialProvider, 'wecom' | 'captainbi'>) {
     if (!admin || !c) return null
     return (
       <ConnectionCredentials
@@ -408,6 +412,8 @@ export function Settings() {
       {admin && tab === 'daily-sales' && <DailySalesNotifications />}
       {admin && tab === 'inventory' && <InventorySync />}
       {admin && tab === 'partner-api' && <PartnerApiSettings />}
+      {admin && tab === 'captainbi' && <CaptainSettings />}
+      {admin && tab === 'amazon-prices' && <AmazonPriceSettings requestId={params.get('request')} />}
       {admin && tab === 'connections' && (
         <div className="workspace-two">
           <div className="stack">
@@ -507,6 +513,14 @@ export function Settings() {
                   <ErrorBox error={orders.error} />
                   <ListingFieldCheck key={listingVersion + ':' + (c!.amazon.sellerId ?? '')} configured={c!.amazon.configured} saved={c!.amazon.sellerId ?? ''} />
                 </Connector>
+                <Panel title="船长 BI 开放平台">
+                  <div className="panel-end">
+                    <span className="muted">接入授权的 Amazon 店铺，按店查看订单并核对 Haul 业绩。</span>
+                    <PageLink className="btn" href={captainSettingsUrl}>
+                      管理船长 BI 连接 <ChevronRight />
+                    </PageLink>
+                  </div>
+                </Panel>
                 <Connector
                   name="OpenRouter"
                   desc="研究模型与结构化决策"

@@ -17,8 +17,10 @@
       });
       if (!response.ok) return { ok: false, status: [401, 403, 409].includes(response.status) ? response.status : 0 };
       const value = await response.json();
+      if (value.capability !== undefined && value.capability !== 'pack_orders') return { ok: false, status: 0 };
       const scope = { sellerAccountId: value.scope?.sellerAccountId, marketplaceId: value.scope?.marketplaceId, warehouseCode: value.scope?.warehouseCode };
-      return { ok: true, value: authorize ? { grantId: value.grantId, expiresAt: value.expiresAt, scope } : { actor: { id: value.actor?.id, displayName: value.actor?.displayName, role: value.actor?.role }, scope } };
+      const capability = value.capability ? { capability: value.capability } : {};
+      return { ok: true, value: authorize ? { grantId: value.grantId, expiresAt: value.expiresAt, scope, ...capability } : { actor: { id: value.actor?.id, displayName: value.actor?.displayName, role: value.actor?.role }, scope, ...capability } };
     })().then(respond, () => respond({ ok: false, status: 0 }));
     return true;
   });

@@ -167,18 +167,6 @@ export class PartnerStore {
     if (!grant) throw forbidden()
   }
 
-  async quota(id: string, bucket: 'requests' | 'writes', limit: number) {
-    const now = Math.floor(Date.now() / 60000)
-    const row = await this.db
-      .prepare(`INSERT INTO partner_quota VALUES(?,?,?,1)
-      ON CONFLICT(client_id,bucket) DO UPDATE SET window=excluded.window,
-      used=CASE WHEN partner_quota.window=excluded.window THEN partner_quota.used+1 ELSE 1 END
-      WHERE partner_quota.window<>excluded.window OR partner_quota.used<? RETURNING used`)
-      .bind(id, bucket, now, limit)
-      .first()
-    if (!row) throw new PublicError('RATE_LIMIT', '此接入方请求过于频繁。', 429, 'workbench', true)
-  }
-
   async audit(
     id: string,
     clientId: string | null,

@@ -1,6 +1,9 @@
 import type { WorkflowStep } from 'cloudflare:workers'
+import { Hono } from 'hono'
 import { afterEach, expect, it, vi } from 'vitest'
+import type { AppEnv } from '../../apps/api/src/bindings'
 import { AmazonUS } from '../../packages/amazon/adapter'
+import { PublicError } from '../../packages/contracts/errors'
 import { batchInfringementMessages, drainGroupNotifications, enqueueDelivery, infringementMessage, infringementText, queueWeeklyGroup } from '../../packages/group-notifications/delivery'
 import { archiveInfringementHistory, previewInfringement, queueInfringements, recordInfringements, scanInfringements } from '../../packages/group-notifications/infringement'
 import { groupNotificationRoutes } from '../../packages/group-notifications/routes'
@@ -9,6 +12,66 @@ import { weeklyProductNames } from '../../packages/weekly-feedback/product-names
 import { investigationFixture } from './assistant-run-fixture'
 
 afterEach(() => vi.unstubAllGlobals())
+
+it('keeps the C sales route separate and sends its report using the encrypted webhook', async () => {
+  const { db, env } = investigationFixture()
+  const bindings = {
+    ...env,
+    CONNECTIONS_KEY: '12'.repeat(32),
+    RUNNER: { create: vi.fn() } as unknown as AppEnv['Bindings']['RUNNER'],
+  }
+  const app = new Hono<AppEnv>()
+  app.onError((error, c) => {
+    if (error instanceof PublicError && error.status === 409) return c.text(error.message, 409)
+    throw error
+  })
+  app.route('/', groupNotificationRoutes)
+  const request = (path: string, body: unknown) => app.request(path, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }, bindings)
+  const hook = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test-c-team'
+  try {
+    const salesGroup = '00000000-0000-4000-8000-000000000001'
+    db.prepare("INSERT INTO notification_groups(id,name,webhook_key,enabled) VALUES(?,'销量日报','legacy',1)")
+      .run(salesGroup)
+    db.prepare("INSERT INTO notification_routes VALUES('daily-sales',?,'now')").run(salesGroup)
+    const created = await request('/groups', { name: 'C 组专项销量', webhookUrl: hook, cTeamSales: true })
+    expect(created.status).toBe(201)
+    const { id } = await created.json() as { id: string }
+    const group = db.prepare('SELECT webhook_ciphertext FROM notification_groups WHERE id=?').get(id)
+    expect(group?.webhook_ciphertext).toEqual(expect.any(String))
+    expect(group?.webhook_ciphertext).not.toContain('test-c-team')
+    expect((await request('/services/daily-sales-c', { groupId: id })).status).toBe(409)
+
+    db.prepare("INSERT INTO daily_sales_runs(id,report_date,status,report_json,updated_at) VALUES('fixture','2026-11-19','ready',?,'now')")
+      .run(JSON.stringify({ date: '2026-11-19', c: { units: 3 }, cSkuUnits: [['HUC.FXTC-JIT-00190', 3]], previousCSpecialtyUnits: 2 }))
+    const response = await app.request('/daily-sales-c', {}, bindings)
+    expect(response.status).toBe(200)
+    const { preview } = await response.json() as { preview: string }
+    expect(preview).toContain('累计销量：3 件（比昨天同期增加 50.0%）')
+    expect(preview).toContain('凯歌｜3 件｜100.00%')
+    expect(preview).toContain('方形陶瓷挂件｜3 件｜100.00%')
+    const send = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => Response.json({ errcode: 0 }))
+    vi.stubGlobal('fetch', send)
+    expect((await request(`/groups/${id}/trial`, { service: 'daily-sales-c' })).status).toBe(202)
+    await drainGroupNotifications(bindings)
+    expect(send).toHaveBeenCalledTimes(1)
+    const [[url, init]] = send.mock.calls
+    expect(String(url)).toBe(hook)
+    expect(JSON.parse(String(init?.body)).text).toMatchObject({
+      content: '【测试】' + preview,
+      mentioned_list: ['@all'],
+    })
+    expect((await request('/services/daily-sales-c', { groupId: id })).ok).toBe(true)
+    expect(db.prepare('SELECT service,group_id FROM notification_routes ORDER BY service').all()).toEqual([
+      { service: 'daily-sales', group_id: salesGroup }, { service: 'daily-sales-c', group_id: id },
+    ])
+    expect((await request('/services/daily-sales-c', { groupId: null })).ok).toBe(true)
+    expect(db.prepare('SELECT service FROM notification_routes').all()).toEqual([{ service: 'daily-sales' }])
+  } finally {
+    db.close()
+  }
+})
 
 it('translates an unfamiliar product title once and reuses its Chinese name in previews', async () => {
   const { db, env, fetch } = investigationFixture()
@@ -82,6 +145,63 @@ it('keeps the infringement scan inside the configured start date even with an ol
     expect(api).toHaveBeenLastCalledWith('SELLERA', earliest, earliest + 1680000, undefined)
     await scanInfringements(bindings, step, earliest + 3600000, 'next')
     expect(api).toHaveBeenLastCalledWith('SELLERA', earliest + 1380000, earliest + 3480000, undefined)
+  } finally {
+    api.mockRestore()
+    db.close()
+  }
+})
+
+it('recovers an overloaded infringement scan with both severity filters and advances from the saved cursor', async () => {
+  const { db, env } = investigationFixture()
+  const tick = Date.parse('2026-11-30T00:30:00Z')
+  const through = tick - 120000
+  const stuck = Date.parse('2026-11-23T14:28:21Z')
+  db.exec("INSERT INTO title_audit_store VALUES(1,'SELLERA',0); INSERT INTO notification_groups(id,name,webhook_key,enabled) VALUES('test','测试群','trial',1)")
+  db.prepare('INSERT INTO notification_infringement_scan(seller,through_ms) VALUES(?,?)').run('SELLERA', stuck)
+  const step = { do: async (_name: string, task: () => Promise<unknown>) => task() } as unknown as WorkflowStep
+  const item = { sku: 'HUC.STEEL', issues: [{ code: '18146', message: 'Trademark misuse' }] }
+  const api = vi.spyOn(AmazonUS.prototype, 'recentlyUpdatedListings').mockImplementation(async (_seller, _start, _end, token, severity) => {
+    if (!severity) return { numberOfResults: 1014, items: [] }
+    if (severity === 'WARNING') return { numberOfResults: 1, items: [item] }
+    return token
+      ? { numberOfResults: 2, items: [item] }
+      : { numberOfResults: 2, items: [item], pagination: { nextToken: 'errors-2' } }
+  })
+  try {
+    const result = await scanInfringements(env, step, tick, 'recovery')
+    expect(api.mock.calls.map(([, , , token, severity]) => [severity, token]))
+      .toEqual([[undefined, undefined], ['ERROR', undefined], ['ERROR', 'errors-2'], ['WARNING', undefined]])
+    expect(result?.throughMs).toBeGreaterThan(stuck + 3600000)
+    expect(result?.throughMs).toBeLessThanOrEqual(through)
+    expect(db.prepare('SELECT through_ms,lease,error FROM notification_infringement_scan').get())
+      .toEqual({ through_ms: result?.throughMs, lease: null, error: null })
+    expect(db.prepare('SELECT sku FROM notification_infringement_events').all()).toEqual([{ sku: 'HUC.STEEL' }])
+  } finally {
+    api.mockRestore()
+    db.close()
+  }
+})
+
+it('records an irreducible scan gap and keeps the listings Amazon returned', async () => {
+  const { db, env } = investigationFixture()
+  const start = Date.parse('2026-11-23T15:17:58.947Z')
+  const end = start + 951
+  const bindings = { ...env, INFRINGEMENT_SCAN_START: new Date(start).toISOString() }
+  db.exec("INSERT INTO title_audit_store VALUES(1,'SELLERA',0); INSERT INTO notification_groups(id,name,webhook_key,enabled) VALUES('test','测试群','trial',1)")
+  const step = { do: async (_name: string, task: () => Promise<unknown>) => task() } as unknown as WorkflowStep
+  const api = vi.spyOn(AmazonUS.prototype, 'recentlyUpdatedListings').mockImplementation(async (_seller, _start, _end, token, severity) => {
+    if (!severity) return { numberOfResults: 1014, items: [] }
+    if (severity === 'WARNING') return { numberOfResults: 0, items: [] }
+    const item = { sku: token ? 'HUC.B' : 'HUC.A', issues: [{ code: '18146', message: 'Trademark misuse' }] }
+    return { numberOfResults: 1014, items: [item], pagination: { nextToken: 'repeated' } }
+  })
+  try {
+    await expect(scanInfringements(bindings, step, end + 120000, 'recovery'))
+      .resolves.toEqual({ throughMs: end, incompleteWindows: 1 })
+    expect(db.prepare('SELECT start_ms,end_ms,severity,reported,received FROM notification_infringement_scan_gaps').all())
+      .toEqual([{ start_ms: start, end_ms: end, severity: 'ERROR', reported: 1014, received: 2 }])
+    expect(db.prepare('SELECT sku FROM notification_infringement_events ORDER BY sku').all())
+      .toEqual([{ sku: 'HUC.A' }, { sku: 'HUC.B' }])
   } finally {
     api.mockRestore()
     db.close()
@@ -417,9 +537,12 @@ it('sends official infringements without an available mention, including Jimei l
     })
     db.exec(`UPDATE notification_group_members SET enabled=1 WHERE account_id='bob';
       INSERT INTO notification_infringement_team_mentions VALUES('集美','bob');
+      INSERT INTO notification_infringement_team_mentions VALUES('C组','bob');
+      INSERT INTO sku_team_prefixes(seller,marketplace,prefix,team) VALUES('SELLERA','ATVPDKIKX0DER','HUC.','c');
       INSERT INTO weekly_feedback_owners VALUES('SELLERA','ATVPDKIKX0DER','HUJM.AFTER','alice','manual','bob','now');`)
     const later = '2026-11-13T08:30:00.000Z'
     await recordInfringements(env.DB, 'SELLERA', ['HUJM.LATER', 'HUJM.LEGACY', 'HUJM.AFTER'].map(listing), later)
+    await recordInfringements(env.DB, 'SELLERA', [listing('HUC.TEAM-OWNED')], later)
     const legacy = db.prepare("SELECT id FROM notification_infringement_events WHERE sku='HUJM.LEGACY'").get()
     await enqueueDelivery(env.DB, {
       id: 'infringement:' + legacy?.id,
@@ -434,10 +557,13 @@ it('sends official infringements without an available mention, including Jimei l
     expect(followups.find(({ content }) => content.includes('HUJM.LATER'))?.content).toContain('HUJM.AFTER')
     expect(followups.map(({ mentioned_list }) => mentioned_list)).toEqual([['wecom_bob'], ['wecom_bob']])
     expect(followups.some(({ content }) => content.includes('HUJM.LEGACY'))).toBe(false)
+    expect(messages().find(({ content }) => content.includes('HUC.TEAM-OWNED'))).toEqual({
+      content: expect.stringContaining('涉及运营：C组'), mentioned_list: ['wecom_bob'],
+    })
     await queueInfringements(bindings)
     await drainGroupNotifications(bindings, 'infringement')
-    expect(send).toHaveBeenCalledTimes(7)
-    expect(db.prepare('SELECT count(*) n FROM notification_infringement_deliveries').get()?.n).toBe(10)
+    expect(send).toHaveBeenCalledTimes(8)
+    expect(db.prepare('SELECT count(*) n FROM notification_infringement_deliveries').get()?.n).toBe(11)
   } finally {
     db.close()
   }

@@ -430,7 +430,7 @@ export async function inventory(db: D1Database, client: InventoryScope, code: st
   const source = await inventorySource(db, client)
   if (!source) throw unavailable()
   const row = await db
-    .prepare(`SELECT sku,channel,sellable,listing_status,stock_source FROM inventory_source_rows
+    .prepare(`SELECT sku,channel,sellable,listing_status,stock_source,physical_generation FROM inventory_published_rows
     WHERE generation=? AND sku=? COLLATE BINARY AND inventory_chunk IS NOT NULL`)
     .bind(source.generation, code)
     .first<{
@@ -439,18 +439,20 @@ export async function inventory(db: D1Database, client: InventoryScope, code: st
       sellable: number | null
       listing_status: string
       stock_source: string
+      physical_generation: string
     }>()
   const labels = row
     ? (
         await db
           .prepare(`SELECT fnsku FROM inventory_source_fnskus
     WHERE generation=? AND sku=? COLLATE BINARY ORDER BY fnsku`)
-          .bind(source.generation, code)
+          .bind(row.physical_generation, code)
           .all<{ fnsku: string }>()
       ).results.map((item) => item.fnsku)
     : []
   return {
-    item: row ? { ...row, fnsku: labels.length === 1 ? labels[0] : null, fnskus: labels } : null,
+    item: row ? { sku:row.sku,channel:row.channel,sellable:row.sellable,listing_status:row.listing_status,
+      stock_source:row.stock_source,fnsku: labels.length === 1 ? labels[0] : null, fnskus: labels } : null,
     publishedAt: source.published_at,
     sourceAt: source.inventory_source_at,
     scope: 'HAUL_FBA_REPORT',

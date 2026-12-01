@@ -1,0 +1,151 @@
+.fulfillment-workbench {
+  gap: 10px;
+}
+.fulfillment-import {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px;
+}
+.fulfillment-workbench .fulfillment-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  padding: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.fulfillment-workbench .fulfillment-file-trigger {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  min-height: 36px;
+  padding: 6px 10px;
+  gap: 8px;
+  text-align: left;
+  min-width: 0;
+  border: 1px dashed #aab9c9;
+  background: #f8fafc;
+}
+.fulfillment-workbench .fulfillment-file-trigger:hover {
+  background: var(--blue-light);
+  border-color: var(--accent);
+}
+.dispatch-product > div,
+.dispatch-history-item > div { display: grid; min-width: 0; gap: 3px; }
+.fulfillment-file-name,
+.dispatch-product small:first-of-type { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.fulfillment-workbench small { color: var(--muted); font-size: 12px; }
+.fulfillment-file-cta { color: var(--accent-dark); margin-inline-start: auto; }
+.fulfillment-import-action { min-height: 36px; }
+.dispatch-panel > .panel-body { padding: 10px 12px 12px; gap: 9px; }
+.dispatch-next,
+.dispatch-job {
+  border: 1px solid #cbd9e8;
+  border-radius: var(--radius);
+  background: var(--blue-light);
+  color: var(--accent-dark);
+  padding: 10px 12px;
+}
+.dispatch-next, .dispatch-selection, .dispatch-history-item, .dispatch-job > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.dispatch-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 10px;
+}
+.dispatch-filters label {
+  display: grid;
+  align-content: start;
+  gap: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.dispatch-panel .dispatch-filters :is(select, input),
+.dispatch-panel .dispatch-selection button {
+  min-height: 34px;
+  padding: 5px 8px;
+}
+.dispatch-selection, .dispatch-history-item, .dispatch-job > div {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.dispatch-selection {
+  gap: 10px 16px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.dispatch-selection-main,
+.dispatch-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.dispatch-export-actions small strong { color: var(--accent-dark); }
+.dispatch-filters .dispatch-date { color: var(--accent-dark); font-weight: 600; }
+.dispatch-job > div span { font-size: 12px; }
+.dispatch-ready { background: #eef5f0; border-color: #c7dfcd; color: #215640; }
+.dispatch-ready > div span { flex: 1; }
+.dispatch-job progress {
+  display: block;
+  width: 100%;
+  height: 7px;
+  margin-top: 9px;
+  accent-color: var(--accent);
+}
+.dispatch-order-table tr[data-selected='true'] td { background: var(--blue-light); }
+.dispatch-order-table td:first-child input { margin: 0; }
+.dispatch-product {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 165px;
+  max-width: 365px;
+}
+.dispatch-product strong { overflow-wrap: anywhere; }
+.dispatch-thumbnail {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  flex: none;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #f7f9fb;
+  color: var(--muted);
+  overflow: hidden;
+}
+.dispatch-thumbnail img { width: 100%; height: 100%; object-fit: contain; }
+.dispatch-state {
+  display: inline-block;
+  width: max-content;
+  border-radius: 4px;
+  padding: 3px 8px;
+  background: var(--light);
+  color: var(--muted);
+  font-size: 12px;
+}
+.dispatch-state[data-state='pending'],
+.dispatch-state[data-state='reserved'] { color: var(--accent-dark); background: var(--blue-light); }
+.dispatch-state[data-state='shipped'] { color: #215640; background: #e7f3ed; }
+.dispatch-review { display: block; margin-top: 4px; }
+.dispatch-more { align-self: center; }
+.dispatch-history { display: grid; }
+.dispatch-history-item + .dispatch-history-item { border-top: 1px solid var(--line); }
+.dispatch-history-item { padding: 10px 0; }
+.dispatch-history-item small { overflow-wrap: anywhere; }
+@media (max-width: 680px) {
+  .dispatch-filters label { flex: 1 1 125px; }
+  .dispatch-export-actions { flex-basis: 100%; justify-content: space-between; }
+  .dispatch-selection .actions { justify-content: flex-start; }
+}
+@media (max-width: 390px) {
+  .fulfillment-import { grid-template-columns: minmax(0, 1fr); }
+}

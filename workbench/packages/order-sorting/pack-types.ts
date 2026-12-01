@@ -1,4 +1,4 @@
-import type { SortPlan } from './rules'
+import type { OrderRow, SortPlan } from './rules'
 
 export type PackConflict = {
   rowIndex: number
@@ -23,6 +23,8 @@ export type PackBatch = {
   createdAt: number
   filename: string
   date: string
+  batchNumber?: number
+  replayed?: boolean
   state: 'LABELS_PENDING' | 'READY' | 'NO_NEW'
   totalRows: number
   newRows: number
@@ -44,5 +46,6 @@ export type OrderOutputBatch = Pick<
 > & { origin?: 'MANUAL_EXCEL' }
 export type PackDevice = { id: string; scope_json: string }
 export type PackBatchPage = { batches: PackBatch[]; next: { time: number; id: string } | null }
+export type PackOrderDay = { date: string; batches: PackBatch[]; orderRows: OrderRow[] }
 export type PackImportInput = { requestId: string; filename: string; base64: string; warehouse: 'A1C5' }
 export type PackLabelInput = { rowIndex: number; filename: string; base64: string }

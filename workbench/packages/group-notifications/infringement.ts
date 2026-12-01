@@ -4,6 +4,7 @@ import { AmazonUS } from '../amazon/adapter'
 import { providerCredentials, type ConnectionBindings } from '../connections/credentials'
 import { PublicError } from '../contracts/errors'
 import type { OpsBindings } from '../operations/model'
+import { matchSkuTeam, salesSkuTeamPrefixes, skuTeamNames, type SkuTeamPrefix } from '../store-sales/team-rules'
 import { customTerms } from '../title-audit/catalog'
 import { type auditPage, market } from '../title-audit/listings'
 import { buildInspector } from '../title-audit/rules'
@@ -188,41 +189,46 @@ export async function scanInfringements(
       .first<{ through_ms: number }>()
     if (!current) return null
     const through = Math.max(current.through_ms, earliest === null ? current.through_ms : earliest - 1)
+    const windowMs = end - through > 2 * 3600000 ? 24 * 3600000 : 3600000
     return {
       seller: store.seller,
       start: Math.max(through - 300000, earliest ?? -Infinity),
-      end: Math.min(end, through + 3600000),
+      end: Math.min(end, through + windowMs),
     }
   })
   if (!scan) return
   const { seller } = scan
   const observed = new Date(tick).toISOString()
-  const ranges = [{ start: scan.start, end: scan.end, retried: false }]
+  const ranges: { start: number; end: number; retried: boolean; severity?: 'ERROR' | 'WARNING' }[] = [
+    { start: scan.start, end: scan.end, retried: false },
+  ]
   let incompleteWindows = 0
   try {
     while (ranges.length) {
-      const { start, end, retried } = ranges.pop()!
+      const { start, end, retried, severity } = ranges.pop()!
+      const scope = `${severity ?? 'ALL'}-${start}-${end}`
+      const canSplit = end - start >= 1000
+      const readLimitedPages = !!severity && !canSplit
       let cursor: string | undefined
       let seen = 0
       let page = 0
       let expected = 0
+      let paginationStopped = false
       const usedTokens = new Set<string>()
       do {
         const token = cursor
-        const result = await step.do(`infringement-${start}-${end}-${page++}`, async () => {
+        const result = await step.do(`infringement-v2-${scope}-${page++}`, async () => {
           const granted = await env.DB.prepare(`UPDATE notification_infringement_scan SET lease_until=?
             WHERE seller=? AND lease=? RETURNING seller`)
             .bind(Date.now() + 20 * 60000, seller, lease)
             .first()
           if (!granted) throw new Error('scan lease lost')
           const { credentials } = await providerCredentials(env, 'amazon')
-          const data = await new AmazonUS(credentials, undefined, env.DB).recentlyUpdatedListings(
-            seller,
-            start,
-            end,
-            token,
-          )
-          if (data.numberOfResults <= listingSearchLimit)
+          const api = new AmazonUS(credentials, undefined, env.DB)
+          const data = severity
+            ? await api.recentlyUpdatedListings(seller, start, end, token, severity)
+            : await api.recentlyUpdatedListings(seller, start, end, token)
+          if (data.numberOfResults <= listingSearchLimit || readLimitedPages)
             await recordInfringements(env.DB, seller, data.items, observed, lease)
           return {
             total: data.numberOfResults,
@@ -232,30 +238,43 @@ export async function scanInfringements(
         })
         expected = Math.max(expected, result.total)
         seen += result.count
-        if (expected > listingSearchLimit) break
+        if (expected > listingSearchLimit && !readLimitedPages) break
         if (result.next) {
-          if (usedTokens.has(result.next) || page >= 100) throw new Error('invalid pagination')
+          if (usedTokens.has(result.next) || page >= 100 || (readLimitedPages && seen >= listingSearchLimit)) {
+            paginationStopped = true
+            break
+          }
           usedTokens.add(result.next)
         }
         cursor = result.next || undefined
       } while (cursor)
       const overLimit = expected > listingSearchLimit
-      if (overLimit && end - start < 1000) throw new Error('Amazon listing window exceeds search limit')
-      // A terminal page can disagree with the reported total. Retry in smaller ranges once,
-      // then keep the items actually returned and surface the remaining coverage gap.
-      if (overLimit || (seen < expected && !retried && end - start >= 1000)) {
+      const short = seen < expected || paginationStopped
+      if (overLimit && !severity) {
+        // Issue filters avoid paging through unaffected listings during bulk Amazon updates.
+        ranges.push({ start, end, severity: 'WARNING', retried: false }, { start, end, severity: 'ERROR', retried: false })
+      } else if (canSplit && (overLimit || (short && !retried))) {
         const middle = Math.floor((start + end) / 2)
         ranges.push(
-          { start: middle + 1, end, retried: retried || !overLimit },
-          { start, end: middle, retried: retried || !overLimit },
+          { start: middle + 1, end, severity, retried: retried || !overLimit },
+          { start, end: middle, severity, retried: retried || !overLimit },
         )
-      } else if (seen < expected) {
+      } else if (overLimit || short) {
+        await step.do(`infringement-gap-${scope}`, async () => {
+          await env.DB.prepare(`INSERT INTO notification_infringement_scan_gaps
+            (seller,start_ms,end_ms,severity,reported,received,observed_at)
+            SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM notification_infringement_scan WHERE seller=? AND lease=?)
+            ON CONFLICT(seller,start_ms,end_ms,severity) DO UPDATE SET
+              reported=excluded.reported,received=excluded.received,observed_at=excluded.observed_at`)
+            .bind(seller, start, end, severity ?? 'ALL', expected, seen, observed, seller, lease)
+            .run()
+        })
         incompleteWindows++
       }
     }
     return await step.do('finish-infringement-scan', async () => {
       const warning = incompleteWindows
-        ? `Amazon 有 ${incompleteWindows} 个时间段返回条数少于声明总数，已保存返回结果并推进扫描进度。`
+        ? `Amazon 有 ${incompleteWindows} 个时间段未返回完整结果，已保存返回结果和缺口记录并推进扫描进度。`
         : null
       const saved = await env.DB.prepare(`UPDATE notification_infringement_scan SET through_ms=?,lease=NULL,lease_until=NULL,error=?
         WHERE seller=? AND lease=? RETURNING through_ms`)
@@ -324,8 +343,10 @@ async function prepareInfringementMessage(
   return { asin, title, image, lookupErrors, row: { ...row, asin, title, image, name } }
 }
 
-function infringementTeam(sku: string) {
-  return /^HUJM/i.test(sku) ? '集美' : null
+function infringementTeam(sku: string, prefixes: readonly SkuTeamPrefix[]) {
+  if (/^HUJM/i.test(sku)) return '集美'
+  const team = matchSkuTeam(sku, prefixes)
+  return team ? skuTeamNames[team] : null
 }
 
 export async function previewInfringement(env: ConnectionBindings, sku: string) {
@@ -336,13 +357,15 @@ export async function previewInfringement(env: ConnectionBindings, sku: string) 
     WHERE i.sku=? AND i.fingerprint<>'[]' AND i.seller=(SELECT seller FROM title_audit_store WHERE singleton=1)`)
     .bind(market, sku).first<InfringementRecord & { seller: string }>()
   if (!row) return null
-  const [rules, terms] = await Promise.all([feedbackOwnerRules(db, row.seller), customTerms(db)])
+  const [rules, terms, teamPrefixes] = await Promise.all([
+    feedbackOwnerRules(db, row.seller), customTerms(db), salesSkuTeamPrefixes(db, row.seller),
+  ])
   const accountId = row.assigned_owner ?? matchFeedbackOwner(row.sku, rules)?.account_id
   const owner = accountId
     ? await db.prepare("SELECT username FROM accounts WHERE id=? AND active=1 AND role IN ('admin','operator')")
       .bind(accountId).first<string>('username')
     : null
-  const name = infringementTeam(sku) ?? owner ?? '未匹配'
+  const name = infringementTeam(sku, teamPrefixes) ?? owner ?? '未匹配'
   const { row: enriched, ...message } = await prepareInfringementMessage(row, row.seller, name, amazonForInfringement(env))
   return { sku, owner: name === '未匹配' ? null : name, ...message, content: infringementText(enriched, buildInspector(terms)) }
 }
@@ -355,12 +378,13 @@ export async function queueInfringements(env: ConnectionBindings & GroupNotifica
   ])
   if (!group?.enabled || !store) return
   const { seller } = store
-  const [rules, members, terms, teamMentions] = await Promise.all([
+  const [rules, members, terms, teamMentions, teamPrefixes] = await Promise.all([
     feedbackOwnerRules(db, seller),
     groupMembers(db, group.id),
     customTerms(db),
     db.prepare('SELECT team,account_id FROM notification_infringement_team_mentions')
       .all<{ team: string; account_id: string }>(),
+    salesSkuTeamPrefixes(db, seller),
   ])
   const owners = new Map(members.results.map((member) => [member.accountId, member.name]))
   const mentionAccounts = new Map(teamMentions.results.map(({ team, account_id }) => [team, account_id]))
@@ -386,7 +410,7 @@ export async function queueInfringements(env: ConnectionBindings & GroupNotifica
     .all<InfringementRecord & { id: string }>()
   const byOwner = new Map<string, { row: InfringementRecord & { id: string }; name: string; accountId: string | null }[]>()
   for (const row of results) {
-    const team = infringementTeam(row.sku)
+    const team = infringementTeam(row.sku, teamPrefixes)
     const mentionAccount = team ? mentionAccounts.get(team) : undefined
     const accountId = mentionAccount ?? row.assigned_owner ?? matchFeedbackOwner(row.sku, rules)?.account_id ?? null
     const owner = accountId ? owners.get(accountId) : null

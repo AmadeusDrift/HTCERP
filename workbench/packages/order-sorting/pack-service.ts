@@ -1,8 +1,9 @@
 import { z } from 'zod'
 import { PublicError } from '../contracts/errors'
-import { parsePackSource } from './pack-source'
+import { inventoryDeviceScope } from '../inventory-sync/connection'
+import { isPackOrderDate, packDateFromFilename, parsePackSource } from './pack-source'
 import { checkPackLabelQuantity } from './pack-label-limits'
-import type { PackBatch, PackBatchPage, PackDevice, PackLabel } from './pack-types'
+import type { PackBatch, PackBatchPage, PackDevice, PackLabel, PackOrderDay } from './pack-types'
 import { type AttributeRow, type OrderRow, type SortPlan, sortOrders } from './rules'
 
 const invalid = () =>
@@ -30,6 +31,7 @@ const base64 = z
 const importSchema = z
   .object({ requestId: z.uuid(), filename: filename('.xlsx'), base64, warehouse: z.literal('A1C5') })
   .strict()
+const manualSchema = importSchema.extend({ warehouse: z.literal('A1C5').default('A1C5') })
 const labelSchema = z
   .object({ rowIndex: z.number().int().min(0).max(9999), filename: filename('.pdf'), base64 })
   .strict()
@@ -53,6 +55,8 @@ async function hash(value: string | Uint8Array) {
     v.toString(16).padStart(2, '0'),
   ).join('')
 }
+const scopeDigest = (scope: { sellerAccountId: string; marketplaceId: string; warehouseCode: string }) =>
+  hash(JSON.stringify([scope.sellerAccountId, scope.marketplaceId, scope.warehouseCode]))
 async function scopeKey(device: PackDevice) {
   let scope: { sellerAccountId: string; marketplaceId: string; warehouseCode: string }
   try {
@@ -69,9 +73,15 @@ async function scopeKey(device: PackDevice) {
   } catch {
     throw new PublicError('FORBIDDEN', '设备没有此仓库的 Pack 权限。', 403)
   }
-  return hash(JSON.stringify([scope.sellerAccountId, scope.marketplaceId, scope.warehouseCode]))
+  return scopeDigest(scope)
 }
 const identity = (row: OrderRow) => JSON.stringify([row[3], row[1], row[2]])
+const excludedFrame = (sku: string) => /^HUC\.FGGXHK(?:[.-]|$)/i.test(sku)
+const observedRow = (row: OrderRow) => [row[3], row[1], row[2], row[4]] as const
+const exportIdentity = (date: string, rows: OrderRow[]) =>
+  hash(JSON.stringify([date, [...new Set(rows.map((row) => JSON.stringify(observedRow(row))))].sort()]))
+type ImportSource = z.output<typeof importSchema>
+type ExportIdentity = { date: string; canonical: string; snapshot: string }
 type Env = { DB: D1Database; ARCHIVE: R2Bucket }
 type BatchRecord = {
   id: string
@@ -81,9 +91,13 @@ type BatchRecord = {
   result_key: string
   filename: string
   created_at: number
+  order_date: string | null
+  batch_number: number | null
+  source_indexed: number
 }
 type Config = { revision: number; rows_json: string; attribute_key: string; template_key: string }
-type RequestRecord = { source_hash: string; batch_id: string }
+type RequestRecord = { source_hash: string; batch_id: string; order_date: string | null }
+type ObservedRow = { sku: string; fnsku: string; transfer_id: string; units: number }
 type LabelRecord = {
   row_index: number
   sha256: string | null
@@ -108,22 +122,31 @@ export class PackOrders {
     if (!record || (scope !== undefined && record.scope_key !== scope)) throw missing()
     return record
   }
-  private async request(scope: string, id: string, sourceHash: string) {
+  private async currentScope() {
+    return scopeDigest(await inventoryDeviceScope(this.env.DB))
+  }
+  private async request(scope: string, id: string, sourceHash: string, date?: string) {
     const record = await this.env.DB.prepare(
-      'SELECT source_hash,batch_id FROM pack_order_requests WHERE scope_key=? AND request_id=?',
+      `SELECT r.source_hash,r.batch_id,b.order_date FROM pack_order_requests r
+       JOIN pack_order_batches b ON b.id=r.batch_id WHERE r.scope_key=? AND r.request_id=?`,
     )
       .bind(scope, id)
       .first<RequestRecord>()
-    if (record && record.source_hash !== sourceHash) throw conflict('同一请求编号不能对应不同订单文件。')
+    if (
+      record &&
+      (record.source_hash !== sourceHash || (date && record.order_date && date !== record.order_date))
+    )
+      throw conflict('同一请求编号不能对应不同订单文件或日期。')
     return record
   }
-  private async replay(scope: string, requestId: string, sourceHash: string, exportHash: string) {
-    const request = await this.request(scope, requestId, sourceHash)
+  private async replay(scope: string, requestId: string, sourceHash: string, keys: ExportIdentity) {
+    const request = await this.request(scope, requestId, sourceHash, keys.date)
     if (request) return this.view(request.batch_id)
     const batch = await this.env.DB.prepare(
-      'SELECT id FROM pack_order_batches WHERE scope_key=? AND export_hash=?',
+      `SELECT id FROM pack_order_batches WHERE scope_key=? AND
+        (export_hash=? OR (export_hash=? AND source_indexed=0 AND (order_date=? OR order_date IS NULL)))`,
     )
-      .bind(scope, exportHash)
+      .bind(scope, keys.canonical, keys.snapshot, keys.date)
       .first<{ id: string }>()
     if (!batch) return null
     // Each replay request gets its own immutable mapping, including other devices.
@@ -132,21 +155,41 @@ export class PackOrders {
     )
       .bind(scope, requestId, sourceHash, batch.id)
       .run()
-    const saved = await this.request(scope, requestId, sourceHash)
+    const saved = await this.request(scope, requestId, sourceHash, keys.date)
     return this.view(saved!.batch_id)
   }
   async import(device: PackDevice, input: unknown): Promise<PackBatch> {
-    const data = parse(importSchema, input),
-      scope = await scopeKey(device),
-      bytes = decode(data.base64)
+    const data = parse(importSchema, input)
+    return this.importSource(
+      data,
+      await scopeKey(device),
+      `pack-device:${device.id}`,
+      packDateFromFilename(data.filename),
+    )
+  }
+  async importManual(actor: string, input: unknown): Promise<PackBatch> {
+    const data = parse(manualSchema, input)
+    const date = packDateFromFilename(data.filename, true)
+    return this.importSource(data, await this.currentScope(), `pack-session:${actor}`, date)
+  }
+  private async importSource(
+    data: ImportSource,
+    scope: string,
+    actor: string,
+    filenameDate?: string,
+  ): Promise<PackBatch> {
+    const replayView = (batch: PackBatch) => (filenameDate ? { ...batch, replayed: true } : batch)
+    const bytes = decode(data.base64)
     if (bytes[0] !== 80 || bytes[1] !== 75 || bytes[2] !== 3 || bytes[3] !== 4) throw invalid()
     const sourceHash = await hash(bytes)
-    const known = await this.request(scope, data.requestId, sourceHash)
-    if (known) return this.view(known.batch_id)
-    const { order, snapshot } = await parsePackSource(bytes, data.warehouse),
-      exportHash = await hash(snapshot)
-    const replay = await this.replay(scope, data.requestId, sourceHash, exportHash)
-    if (replay) return replay
+    const known = await this.request(scope, data.requestId, sourceHash, filenameDate)
+    if (known) return replayView(await this.view(known.batch_id))
+    const { order, snapshot } = await parsePackSource(bytes, data.warehouse, filenameDate)
+    const snapshotHash = await hash(snapshot)
+    const exportHash = filenameDate ? await exportIdentity(order.date, order.rows) : snapshotHash
+    const exportKeys = { date: order.date, canonical: exportHash, snapshot: snapshotHash }
+    const replay = await this.replay(scope, data.requestId, sourceHash, exportKeys)
+    if (replay) return replayView(replay)
     const sourceKey = `order-sorting/pack/sources/${scope}/${sourceHash}.xlsx`
     await this.put(sourceKey, bytes, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     await this.put(
@@ -157,8 +200,8 @@ export class PackOrders {
     // A losing transaction retries from the current attributes AND row ledger.
     // D1.batch is atomic: CHECK/unique failures roll back the entire attempt.
     for (let attempt = 0; attempt < 6; attempt++) {
-      const replayed = await this.replay(scope, data.requestId, sourceHash, exportHash)
-      if (replayed) return replayed
+      const replayed = await this.replay(scope, data.requestId, sourceHash, exportKeys)
+      if (replayed) return replayView(replayed)
       const config = await this.env.DB.prepare(
         'SELECT * FROM order_sorting_config WHERE singleton=1',
       ).first<Config>()
@@ -208,6 +251,7 @@ export class PackOrders {
           plan = sortOrders(
             { date: order.date, rows: fresh.map((r) => r.row) },
             JSON.parse(config.rows_json) as AttributeRow[],
+            filenameDate ? excludedFrame : undefined,
           )
       } catch {
         throw new PublicError(
@@ -253,7 +297,9 @@ export class PackOrders {
       await this.put(resultKey, JSON.stringify(result), 'application/json')
       const statements = [
         this.env.DB.prepare(
-          `INSERT INTO pack_order_batches(id,scope_key,export_hash,source_hash,source_key,result_key,filename,created_at,guard) VALUES(?,?,?,?,?,?,?,?,CASE WHEN (SELECT revision FROM order_sorting_config WHERE singleton=1)=? THEN 1 ELSE 0 END)`,
+          `INSERT INTO pack_order_batches(id,scope_key,export_hash,source_hash,source_key,result_key,filename,created_at,guard,order_date,batch_number,source_indexed)
+           VALUES(?,?,?,?,?,?,?,?,CASE WHEN (SELECT revision FROM order_sorting_config WHERE singleton=1)=? THEN 1 ELSE 0 END,?,
+             CASE WHEN ? THEN (SELECT COALESCE(MAX(batch_number),0)+1 FROM pack_order_batches WHERE scope_key=? AND order_date=?) END,1)`,
         ).bind(
           id,
           scope,
@@ -264,6 +310,10 @@ export class PackOrders {
           data.filename,
           now,
           config.revision,
+          order.date,
+          fresh.length ? 1 : 0,
+          scope,
+          order.date,
         ),
       ]
       if (plan) {
@@ -275,7 +325,7 @@ export class PackOrders {
             rowsJson,
             config.attribute_key,
             config.template_key,
-            `pack-device:${device.id}`,
+            actor,
             now,
             config.revision,
           ),
@@ -291,26 +341,45 @@ export class PackOrders {
           'INSERT INTO pack_order_requests(scope_key,request_id,source_hash,batch_id) VALUES(?,?,?,?)',
         ).bind(scope, data.requestId, sourceHash, id),
       )
-      for (const { row, rowIndex } of fresh) {
+      for (let offset = 0; offset < fresh.length; offset += 100) {
+        const part = fresh.slice(offset, offset + 100)
         statements.push(
           this.env.DB.prepare(
-            'INSERT INTO pack_order_rows(scope_key,identity_key,units,batch_id,row_index) VALUES(?,?,?,?,?)',
-          ).bind(scope, identity(row), row[4], id, rowIndex),
+            `INSERT INTO pack_order_rows(scope_key,identity_key,units,batch_id,row_index)
+             SELECT ?,json_extract(value,'$[0]'),json_extract(value,'$[1]'),?,json_extract(value,'$[2]') FROM json_each(?)`,
+          ).bind(
+            scope,
+            id,
+            JSON.stringify(part.map(({ row, rowIndex }) => [identity(row), row[4], rowIndex])),
+          ),
         )
         statements.push(
           this.env.DB.prepare(
-            'INSERT INTO pack_order_labels(batch_id,row_index,filename) VALUES(?,?,?)',
-          ).bind(id, rowIndex, `row-${rowIndex + 1}.pdf`),
+            `INSERT INTO pack_order_labels(batch_id,row_index,filename)
+             SELECT ?,value,'row-' || (value+1) || '.pdf' FROM json_each(?)`,
+          ).bind(id, JSON.stringify(part.map(({ rowIndex }) => rowIndex))),
+        )
+      }
+      for (let offset = 0; offset < order.rows.length; offset += 100) {
+        statements.push(
+          this.env.DB.prepare(
+            `INSERT INTO pack_order_observed_rows(scope_key,transfer_id,sku,fnsku,units)
+           SELECT ?,json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),json_extract(value,'$[3]')
+           FROM json_each(?) WHERE 1 ON CONFLICT(scope_key,transfer_id,sku,fnsku) DO NOTHING`,
+          ).bind(scope, JSON.stringify(order.rows.slice(offset, offset + 100).map(observedRow))),
         )
       }
       try {
         await this.env.DB.batch(statements)
-        return result
       } catch {
         // A replay may have won while this import was preparing its archive.
-        const saved = await this.replay(scope, data.requestId, sourceHash, exportHash)
-        if (saved) return saved
+        const saved = await this.replay(scope, data.requestId, sourceHash, exportKeys)
+        if (saved) return replayView(saved)
+        continue
       }
+      const saved = await this.record(id)
+      if (saved.batch_number != null) result.batchNumber = saved.batch_number
+      return result
     }
     throw conflict('订单或属性清单正在更新，本次尚未提交，请重试同一请求。')
   }
@@ -326,6 +395,8 @@ export class PackOrders {
     } catch {
       throw unavailable()
     }
+    if (record.order_date) result.date = record.order_date
+    if (record.batch_number != null) result.batchNumber = record.batch_number
     const received = await this.env.DB.prepare(
       'SELECT row_index,sha256,filename FROM pack_order_labels WHERE batch_id=?',
     )
@@ -347,6 +418,84 @@ export class PackOrders {
   }
   async view(id: string): Promise<PackBatch> {
     return this.read(await this.record(id))
+  }
+  private async orderContext(scope: string, date: string, batches: PackBatch[]) {
+    const ids = [...new Set(batches.flatMap((batch) => batch.labels.map((label) => label.transferId)))]
+    if (!ids.length) return []
+    const targets = new Set(ids)
+    const rows = new Map<string, OrderRow>()
+    const legacyRecords = new Map<string, BatchRecord>()
+    const sameDay = await this.env.DB.prepare(
+      'SELECT * FROM pack_order_batches WHERE scope_key=? AND order_date=? AND source_indexed=0',
+    )
+      .bind(scope, date)
+      .all<BatchRecord>()
+    for (const record of sameDay.results) legacyRecords.set(record.id, record)
+    for (let offset = 0; offset < ids.length; offset += 500) {
+      const part = JSON.stringify(ids.slice(offset, offset + 500))
+      const [observed, old] = await Promise.all([
+        this.env.DB.prepare(
+          `SELECT transfer_id,sku,fnsku,units FROM pack_order_observed_rows
+           WHERE scope_key=? AND transfer_id IN (SELECT value FROM json_each(?))`,
+        )
+          .bind(scope, part)
+          .all<ObservedRow>(),
+        this.env.DB.prepare(
+          `SELECT * FROM pack_order_batches WHERE scope_key=? AND source_indexed=0 AND id IN
+           (SELECT batch_id FROM pack_order_rows WHERE scope_key=? AND json_extract(identity_key,'$[0]') IN (SELECT value FROM json_each(?)))`,
+        )
+          .bind(scope, scope, part)
+          .all<BatchRecord>(),
+      ])
+      for (const record of old.results) legacyRecords.set(record.id, record)
+      for (const { transfer_id, sku, fnsku, units } of observed.results) {
+        const row: OrderRow = [null, sku, fnsku, transfer_id, units]
+        rows.set(identity(row), row)
+      }
+    }
+    for (const record of legacyRecords.values()) {
+      const { object } = await this.source(record.id)
+      const bytes = new Uint8Array(await object.arrayBuffer())
+      if ((await hash(bytes)) !== record.source_hash) throw unavailable()
+      const { order } = await parsePackSource(bytes, 'A1C5')
+      for (const row of order.rows) if (targets.has(row[3])) rows.set(identity(row), row)
+    }
+    // Accepted rows carry the original units/title even if a later observation disagrees.
+    for (const batch of batches)
+      for (const group of batch.plan?.groups ?? [])
+        for (const row of group.raw) rows.set(identity(row), row)
+    return [...rows.values()]
+  }
+  async orderRowsForBatch(id: string): Promise<OrderRow[]> {
+    const scope = await this.currentScope()
+    const batch = await this.read(await this.record(id, scope))
+    return this.orderContext(scope, batch.date, [batch])
+  }
+  async recentDates() {
+    const scope = await this.currentScope()
+    const { results } = await this.env.DB.prepare(
+      `SELECT order_date AS date, COUNT(*) AS batchCount FROM pack_order_batches
+       WHERE scope_key=? AND order_date IS NOT NULL AND batch_number IS NOT NULL
+       GROUP BY order_date ORDER BY MAX(created_at) DESC, order_date DESC LIMIT 12`,
+    )
+      .bind(scope)
+      .all<{ date: string; batchCount: number }>()
+    return results
+  }
+  async orderDateForBatch(id: string) {
+    const record = await this.record(id, await this.currentScope())
+    return { date: record.order_date ?? (await this.read(record)).date }
+  }
+  async day(date: string): Promise<PackOrderDay> {
+    if (!isPackOrderDate(date)) throw invalid()
+    const scope = await this.currentScope()
+    const records = await this.env.DB.prepare(
+      'SELECT * FROM pack_order_batches WHERE scope_key=? AND order_date=? AND batch_number IS NOT NULL ORDER BY batch_number',
+    )
+      .bind(scope, date)
+      .all<BatchRecord>()
+    const batches = await Promise.all(records.results.map((record) => this.read(record)))
+    return { date, batches, orderRows: await this.orderContext(scope, date, batches) }
   }
   async list(input: unknown = null): Promise<PackBatchPage> {
     const cursor = parse(

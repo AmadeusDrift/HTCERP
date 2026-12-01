@@ -31,6 +31,8 @@ export const observationSchema = z
   })
   .strict()
 export type InventoryObservation = z.infer<typeof observationSchema>
+export const highSalesStockTarget = 20
+export type OrderedStockTarget = 5 | 10 | 15 | typeof highSalesStockTarget
 export type Decision = {
   channel: 'JIT' | 'J1T' | null
   action: 'receive' | 'skip' | 'review'
@@ -66,6 +68,7 @@ export function decide(
     hasOrdered?: boolean
     newListing?: boolean
     newListingTarget?: 2 | 5
+    orderedTarget?: OrderedStockTarget
   } = {},
 ): Decision {
   const row = observationSchema.parse(input)
@@ -85,12 +88,13 @@ export function decide(
   if (row.createdAt !== null && row.createdAt > row.observedAt)
     return result('review', 'future_creation_time')
   if (row.sellable === null) return result('review', 'stock_unknown')
-  if (row.sellable >= 5) return result('skip', 'target_met')
+  const orderedTarget = known.orderedTarget ?? 5
+  if (row.sellable >= orderedTarget) return result('skip', 'target_met')
   if (row.hasOrdered === true || known.hasOrdered)
     return result(
       'receive',
       row.sellable === 0 ? 'ordered_zero_stock' : 'below_target',
-      5 - row.sellable,
+      Math.min(5, orderedTarget - row.sellable),
     )
   if (known.newListing || (row.createdAt !== null && row.createdAt >= enabledAt - 7 * 86_400_000)) {
     const target = known.newListingTarget ?? 2

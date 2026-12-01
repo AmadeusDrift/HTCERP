@@ -20,7 +20,7 @@ export function investigationFixture() {
       },
       all: () => ({ results: statement.all(...values) }),
       run: () =>
-        /^\s*SELECT/i.test(sql)
+        statement.columns().length > 0
           ? { results: statement.all(...values), meta: { changes: 0 } }
           : { meta: statement.run(...values) },
     }

@@ -1,10 +1,15 @@
+import { resumeStockWindow, stockWindowBusy } from './stock-window'
+import { recoverStockReport, stockReportReady } from './stock-report-recovery'
+import { deltaScanId } from './delta-scan-id'
 import type { WorkflowStep } from 'cloudflare:workers'
 import { AmazonUS } from '../amazon/adapter'
 import type { OpsBindings } from '../operations/model'
 import { fiveUnitNewListings } from './new-listing-targets'
 import { ReplenishmentQueue } from './queue'
-import { type InventoryObservation, inventoryKey } from './rules'
+import { highSalesStockTarget, type InventoryObservation, inventoryKey } from './rules'
 import { AmazonSourceClient, sourceChannel, sourceConnection, sourceMarket } from './source'
+import { cacheSellableStock, recentSellableStock, u2InventorySeller, type SellableObservation } from './stock-cache'
+import { type AutomaticStockTargets, rollingSalesTargets } from './stock-targets'
 
 type Lane = 'stock' | 'orders'
 type Change = { sku: string; sellable: number | null }
@@ -13,8 +18,8 @@ const maxWindow = 60 * 60_000
 const lag = 3 * 60_000
 const retry = { retries: { limit: 2, delay: '10 seconds' as const, backoff: 'exponential' as const } }
 
-export function lowCostStockChanges(rows: Record<string, unknown>[], through: number): Change[] {
-  const unique = new Map<string, number | null>()
+function lowCostStockObservations(rows: Record<string, unknown>[], through: number): SellableObservation[] {
+  const unique = new Map<string, SellableObservation | null>()
   for (const row of rows) {
     const sku = row.sellerSku
     if (typeof sku !== 'string' || !sourceChannel(sku) || sku.trim() !== sku
@@ -24,9 +29,13 @@ export function lowCostStockChanges(rows: Record<string, unknown>[], through: nu
     if (!Number.isFinite(updated) || updated > through) continue
     const stock = (row.inventoryDetails as { fulfillableQuantity?: unknown } | null)?.fulfillableQuantity
     if (typeof stock !== 'number' || !Number.isSafeInteger(stock) || stock < 0) continue
-    unique.set(sku, unique.has(sku) ? null : stock)
+    unique.set(sku, unique.has(sku) ? null : { sku, sellable: stock, sourceAt: updated })
   }
-  return [...unique].flatMap(([sku, sellable]) => sellable === null ? [] : [{ sku, sellable }])
+  return [...unique.values()].flatMap(row => row ? [row] : [])
+}
+
+export function lowCostStockChanges(rows: Record<string, unknown>[], through: number): Change[] {
+  return lowCostStockObservations(rows, through).map(({ sku, sellable }) => ({ sku, sellable }))
 }
 
 export async function recordInventoryDelta(
@@ -36,56 +45,80 @@ export async function recordInventoryDelta(
   lane: Lane,
   observedAt: number,
   changes: Change[],
+  policyAt = Date.now(),
 ) {
   if (!changes.length) return 0
-  const guard = `SELECT s.new_listings_enabled
+  const guard = `SELECT s.new_listings_enabled,s.rolling_sales_enabled,run.connection_revision
     FROM inventory_source_current c JOIN inventory_source_runs run ON run.id=c.generation
     JOIN inventory_automatic_generations g ON g.generation=c.generation AND g.state='COMPLETE'
     JOIN inventory_automatic_settings s ON s.singleton=1 AND s.enabled=1
     WHERE c.seller=? AND c.generation=? AND run.state='COMPLETE' AND run.started_at>s.activated_after`
-  const valid = await env.DB.prepare(guard).bind(seller, generation).first<{ new_listings_enabled: number }>()
+  const valid = await env.DB.prepare(guard).bind(seller, generation)
+    .first<{ new_listings_enabled: number; rolling_sales_enabled: number; connection_revision: string }>()
   if (!valid) return 0
   const skuMap = new Map(changes.filter(({ sku }) => Boolean(sourceChannel(sku))).map(row => [row.sku, row]))
+  if (!skuMap.size) return 0
   const data = await env.DB.prepare(`SELECT p.value AS sku,r.listing_status,r.created_at,
-      (q.ordered_generation IS NOT NULL OR r.ordered IS 1 OR e.ordered_scan_id IS NOT NULL
+      (high.sku IS NOT NULL OR q.ordered_generation IS NOT NULL OR r.ordered IS 1 OR e.ordered_scan_id IS NOT NULL
         OR history.id IS NOT NULL) AS ordered,
+      high.sku IS NOT NULL AS high_sales,
       (q.new_generation IS NOT NULL OR r.new_listing IS 1) AS new_listing,
       c.inventory_key IS NOT NULL AS queued
     FROM json_each(?) p
-    LEFT JOIN inventory_source_rows r ON r.generation=? AND r.sku=p.value
+    LEFT JOIN inventory_catalog_runs snap ON snap.generation=?
+    LEFT JOIN inventory_source_rows r ON r.sku=p.value AND r.catalog_deleted=0
+      AND r.generation=CASE WHEN snap.seq IS NULL THEN ? WHEN snap.retained=1 THEN (
+        SELECT v.generation FROM inventory_source_rows v
+        JOIN inventory_source_runs origin ON origin.id=v.generation AND origin.state='COMPLETE'
+        WHERE v.catalog_scope=snap.scope AND v.sku=p.value AND v.catalog_seq<=snap.seq
+        ORDER BY v.catalog_seq DESC LIMIT 1) END
     LEFT JOIN inventory_source_qualifications q ON q.seller=? AND q.sku=p.value
     LEFT JOIN inventory_replenishment_eligibility e ON e.sku_key=json_array(?,?,'A1C5',p.value)
     LEFT JOIN inventory_automatic_candidates c ON c.generation=?
       AND c.inventory_key=json_array(?,?,'A1C5','Default','GOOD',p.value)
     LEFT JOIN inventory_order_history_qualifications h ON h.seller=? AND h.sku=p.value
-    LEFT JOIN inventory_order_history_runs history ON history.id=h.evidence_run AND history.seller=h.seller AND history.state='COMPLETE'`)
-    .bind(JSON.stringify([...skuMap.keys()]), generation, seller, seller, sourceMarket,
-      generation, seller, sourceMarket, seller)
+    LEFT JOIN inventory_order_history_runs history ON history.id=h.evidence_run AND history.seller=h.seller AND history.state='COMPLETE'
+    LEFT JOIN inventory_high_sales_skus high ON high.seller=? AND high.sku=p.value`)
+    .bind(JSON.stringify([...skuMap.keys()]), generation, generation, seller, seller, sourceMarket,
+      generation, seller, sourceMarket, seller, seller)
     .all<{ sku: string; listing_status: InventoryObservation['listingStatus'] | null
-      created_at: number | null; ordered: number; new_listing: number; queued: number }>()
+      created_at: number | null; ordered: number; high_sales: number; new_listing: number; queued: number }>()
+  const rolling = valid.rolling_sales_enabled === 1
+  const recent = rolling ? await rollingSalesTargets(env.DB, seller, valid.connection_revision, policyAt) : undefined
+  const stockTargets: AutomaticStockTargets = {
+    rolling,
+    bySku: recent
+      ? new Map([...skuMap.keys()].flatMap((sku) => {
+        const target = recent.get(sku)
+        return target === undefined ? [] : [[sku, target] as const]
+      }))
+      : new Map(data.results.filter((r) => r.high_sales).map((r) => [r.sku, highSalesStockTarget])),
+  }
   const rows: InventoryObservation[] = data.results
-    .filter(r => lane === 'orders' ? !r.ordered || !r.queued : r.ordered || (valid.new_listings_enabled && r.new_listing))
+    .filter(r => lane === 'orders'
+      ? !r.ordered || !r.queued
+      : r.ordered || stockTargets.bySku.has(r.sku) || (valid.new_listings_enabled && r.new_listing))
     .map(r => ({
       sellerAccountId: seller, marketplaceId: sourceMarket, warehouseCode: 'A1C5',
       binCode: 'Default', inventoryType: 'GOOD', sku: r.sku,
       sellable: skuMap.get(r.sku)!.sellable, listingStatus: r.listing_status ?? 'unknown',
-      createdAt: r.created_at, hasOrdered: lane === 'orders' || r.ordered ? true : null,
+      createdAt: r.created_at, hasOrdered: lane === 'orders' || r.ordered || stockTargets.bySku.has(r.sku) ? true : null,
       observedAt,
     }))
   if (!rows.length) return 0
   const targets = valid.new_listings_enabled
     ? await fiveUnitNewListings(env.DB, seller, rows.filter(r => r.hasOrdered !== true).map(r => r.sku))
     : undefined
-  const scanId = 'inventory-delta-' + crypto.randomUUID()
+  const scanId = await deltaScanId(generation,lane,rows,targets,stockTargets)
   await new ReplenishmentQueue(env.DB).scan(scanId, rows,
-    { complete: true, kind: 'patrol', source: 'warehouse-delta-' + lane, fiveUnitNewListings: targets },
+    { complete: true, kind: 'patrol', source: 'warehouse-delta-' + lane, fiveUnitNewListings: targets, stockTargets },
     observedAt)
-  const keys = rows.filter(r => r.sellable === null || r.sellable < (r.hasOrdered || targets?.has(r.sku) ? 5 : 2))
+  const keys = rows.filter(r => r.sellable === null || r.sellable < (stockTargets.bySku.get(r.sku) ?? (r.hasOrdered || targets?.has(r.sku) ? 5 : 2)))
     .map(inventoryKey)
   const saved = await env.DB.prepare(`INSERT INTO inventory_automatic_candidates
-    SELECT ?,value FROM json_each(?) WHERE EXISTS(${guard})
+    SELECT ?,value FROM json_each(?) WHERE EXISTS(${guard} AND s.rolling_sales_enabled=?)
     ON CONFLICT(generation,inventory_key) DO NOTHING`)
-    .bind(generation, JSON.stringify(keys), seller, generation).run()
+    .bind(generation, JSON.stringify(keys), seller, generation, Number(rolling)).run()
   return saved.meta.changes
 }
 
@@ -103,8 +136,11 @@ async function baseline(env: Pick<OpsBindings, 'DB'>) {
 export async function scheduleInventoryDelta(env: OpsBindings, now: number) {
   const enabled = await env.DB.prepare('SELECT enabled FROM inventory_delta_settings WHERE singleton=1')
     .first<{ enabled: number }>()
-  if (!enabled?.enabled || !(await baseline(env))) return
+  if (!enabled?.enabled) return
+  const base = await baseline(env)
+  if (!base) return
   for (const lane of ['orders', 'stock'] as const) {
+    if (lane === 'stock' && await stockWindowBusy(env.DB,base.seller,now)) continue
     const id = 'inventory-delta-' + lane + '-' + Math.floor(now / overlap)
     await env.RUNNER.create({ id, params: { runId: id } }).catch(async (error) => {
       const existing = await env.RUNNER.get(id).then(instance => instance.status()).catch(() => null)
@@ -144,6 +180,28 @@ export async function inventoryDeltaWorkflow(env: OpsBindings, id: string, step:
   const { base, identity, from, through } = acquired
   const key = [base.seller, identity.revision, lane, id]
   const stock = new AmazonSourceClient(env, undefined, identity)
+  if (lane === 'stock') {
+    if (base.seller === u2InventorySeller) {
+      const recovered = await recoverStockReport(env.DB,env.ARCHIVE,step,{
+        seller:base.seller,revision:identity.revision,generation:base.id,owner:id,market:sourceMarket,
+        watermark:from+overlap,end,maxTarget:highSalesStockTarget,
+      },sourceChannel,(rows,at)=>recordInventoryDelta(env,base.id,base.seller,'stock',at,rows),
+      ()=>sourceConnection(env,identity))
+      if (recovered) return recovered
+    }
+    return resumeStockWindow(env.DB,step,base.seller,identity.revision,base.id,id,from,end,
+      (start,token)=>stock.inventoryChanges(start,token), async (items,cutoff)=>{
+        const observed=lowCostStockObservations(items,cutoff)
+        let added=0
+        for(let offset=0;offset<observed.length;offset+=100){
+          const batch=observed.slice(offset,offset+100)
+          await cacheSellableStock(env.DB,base.seller,identity.revision,batch)
+          added+=await recordInventoryDelta(env,base.id,base.seller,'stock',cutoff,batch)
+        }
+        return {matches:observed.length,added}
+      }, base.seller === u2InventorySeller ? () => stockReportReady(env.DB, env.ARCHIVE, base.seller,
+        identity.revision, from + overlap, Math.floor(Date.now() / overlap) * overlap - lag).catch(() => false) : undefined)
+  }
   let next: string | null = null
   const tokens = new Set<string>()
   let matches = 0
@@ -154,20 +212,28 @@ export async function inventoryDeltaWorkflow(env: OpsBindings, id: string, step:
       const page = await step.do('inventory-delta-page-' + index, retry, async () => {
         const { credentials } = await sourceConnection(env, identity)
         let changes: Change[], nextToken: string | null
-        if (lane === 'stock') {
-          const result = await stock.inventoryChanges(from, token)
-          changes = lowCostStockChanges(result.rows, through)
-          nextToken = result.nextToken
-        } else {
+        {
           const api = new AmazonUS(credentials, undefined, env.DB)
           const result = await api.haulSalesPage(new Date(from).toISOString(), new Date(through).toISOString(), token)
           changes = result.orders.flatMap(order => order.items.flatMap(item =>
             item.sku && item.units > 0 ? [{ sku: item.sku, sellable: null }] : []))
+          changes = [...new Map(changes.map(row => [row.sku, row])).values()]
           nextToken = result.nextToken
         }
         let added = 0
-        for (let offset = 0; offset < changes.length; offset += 100)
-          added += await recordInventoryDelta(env, base.id, base.seller, lane, through, changes.slice(offset, offset + 100))
+        for (let offset = 0; offset < changes.length; offset += 100) {
+          const batch = changes.slice(offset, offset + 100)
+          // A recent low-stock observation can inform a candidate. Keep the candidate
+          // eligible for preflight when a recent order could have consumed a higher reading.
+          if (lane === 'orders') {
+            const cached = await recentSellableStock(env.DB, identity.seller, identity.revision, batch.map(r => r.sku), through)
+            for (const row of batch) {
+              const sellable = cached.get(row.sku)
+              if (sellable !== undefined && sellable < 2) row.sellable = sellable
+            }
+          }
+          added += await recordInventoryDelta(env, base.id, base.seller, lane, through, batch)
+        }
         return { nextToken, matches: changes.length, added }
       })
       matches += page.matches

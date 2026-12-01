@@ -1,5 +1,6 @@
 import { PDFDocument, PrintScaling } from 'pdf-lib'
 import { PublicError } from '../contracts/errors'
+import { acquireSlot, observeLimit, pacedOperation } from '../amazon/request-pacing'
 import { connectionDigest } from '../inventory-sync/connection'
 import { pdfHash } from '../product-labels/cache'
 import { downloadMergedProductLabels, type ProductLabelEnvironment } from '../product-labels/download'
@@ -16,7 +17,16 @@ const unavailable = () =>
 export class PackApiLabels {
   constructor(
     private readonly env: Env,
-    private readonly generate = downloadMergedProductLabels,
+    private readonly generate = (env: Env, input: Parameters<typeof downloadMergedProductLabels>[1]) =>
+      downloadMergedProductLabels(env, input, async (url, init) => {
+        const address = url instanceof Request ? url.url : url
+        const operation = pacedOperation(address)
+        if (operation !== 'product-labels') return fetch(url, init)
+        await acquireSlot(env.DB, operation, 10_000)
+        const response = await fetch(url, init)
+        await observeLimit(env.DB, operation, response.headers, response.status === 429)
+        return response
+      }),
   ) {}
 
   private async revision() {

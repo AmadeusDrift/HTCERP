@@ -1,6 +1,7 @@
 export { AssistantWorkflow } from './assistant-workflow'
 
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers'
+import { shirtPriceBatchPrefix, shirtPriceBatchWorkflow } from '../../../packages/connections/amazon-price-batches'
 import { drainGroupNotifications, sendGroupDelivery } from '../../../packages/group-notifications/delivery'
 import { archiveInfringementHistory, previewInfringement, queueInfringements, scanInfringements } from '../../../packages/group-notifications/infringement'
 import { runAmazonComparison } from '../../../packages/operations/amazon-comparison'
@@ -16,14 +17,20 @@ import {
   storedResult,
 } from '../../../packages/operations/execution'
 import { runSchedule } from '../../../packages/operations/jobs'
+import { dispatchWorkflowPrefix, fulfillmentDispatchWorkflow } from '../../../packages/order-sorting/fulfillment-dispatch'
 import { dailySalesWorkflow, scheduleDailySales } from '../../../packages/store-sales/jobs'
+import { shirtFeeTick } from '../../../packages/store-sales/c-shirt-fees'
 import { launchPerformanceSync, performanceSyncWorkflow } from '../../../packages/store-sales/sync'
+import { prepareCachedInventory } from '../../../packages/store-sales/cached-files'
+import { inventoryReportWorkflow, isU2InventoryReportWorkflow, prepareCachedRollingInventory, scheduleRollingInventory } from '../../../packages/store-sales/inventory-refresh'
 import { schedulePartnerSales } from '../../../packages/partner-api/scheduled'
 import { InventoryAutomatic } from '../../../packages/inventory-sync/automatic'
 import { inventoryOrderHistoryWorkflow,launchInventoryOrderHistory } from '../../../packages/inventory-sync/order-history'
+import { sourceErrorCode } from '../../../packages/inventory-sync/source'
 import { inventoryPatrolWorkflow, scheduleInventoryPatrol, seedInventoryAutomatic } from '../../../packages/inventory-sync/source-jobs'
-import { assessInventoryDelta, hasFreshInventoryDeltas, inventoryDeltaWorkflow, scheduleInventoryDelta } from '../../../packages/inventory-sync/inventory-delta'
-import { lastSalesDay } from '../../../packages/store-sales/daily'
+import { assessInventoryDelta, inventoryDeltaWorkflow, scheduleInventoryDelta } from '../../../packages/inventory-sync/inventory-delta'
+import { lastSalesDay, scheduledSalesWindow } from '../../../packages/store-sales/daily'
+import { scheduleCaptainPage } from '../../../packages/captainbi/scheduled'
 import { auditWorkflow, launchAudit } from '../../../packages/title-audit/jobs'
 import { probeWeeklyReviewCounts, scheduleWeeklyFeedback, weeklyFeedbackWorkflow } from '../../../packages/weekly-feedback/jobs'
 import { previewWeeklyLowRatings } from '../../../packages/weekly-feedback/low-ratings'
@@ -48,6 +55,10 @@ type WorkflowInput = {
 export class ResearchWorkflow extends WorkflowEntrypoint<OpsBindings, WorkflowInput> {
   async run(event: WorkflowEvent<WorkflowInput>, step: WorkflowStep) {
     const id = event.payload.runId
+    if (id.startsWith(dispatchWorkflowPrefix))
+      return fulfillmentDispatchWorkflow(this.env, step, id.slice(dispatchWorkflowPrefix.length))
+    if (isU2InventoryReportWorkflow(id)) return inventoryReportWorkflow(this.env, step, id)
+    if (id.startsWith(shirtPriceBatchPrefix)) return shirtPriceBatchWorkflow(this.env, step, id)
     if (id.startsWith('inventory-delta-assess-')) return assessInventoryDelta(this.env, step)
     if (id.startsWith('inventory-delta-')) return inventoryDeltaWorkflow(this.env, id, step)
     if (id.startsWith('inventory-plan-')) return seedInventoryAutomatic(this.env, id.slice('inventory-plan-'.length), step)
@@ -58,14 +69,29 @@ export class ResearchWorkflow extends WorkflowEntrypoint<OpsBindings, WorkflowIn
       return probeWeeklyReviewCounts(this.env, step, event.payload.reviewCountQueryId)
     if (id.startsWith('weekly-feedback-') && event.payload.previewLowRatings)
       return previewWeeklyLowRatings(this.env, step, id)
+    const cSalesResend = /^group-notification-resend-c-(\d{13})$/.exec(id)
+    if (cSalesResend) {
+      await step.do('send-c-sales-resend', async () => {
+        const deliveryId = `daily-sales-c/daily-sales-slot-${cSalesResend[1]}/confirmed-name-resend`
+        const queued = await this.env.DB.prepare(`SELECT 1 FROM notification_deliveries
+          WHERE id=? AND service='daily-sales-c' AND trial=0 AND status='queued'`).bind(deliveryId).first()
+        if (queued) await sendGroupDelivery(this.env, deliveryId)
+      })
+      return
+    }
     if (id.startsWith('group-notification-trial-')) {
-      await step.do('send-group-trial', () => sendGroupDelivery(this.env, id))
+      await step.do('send-group-trial', async () => {
+        const { results } = await this.env.DB.prepare(
+          'SELECT id FROM notification_deliveries WHERE trial=1 AND (id=? OR id GLOB ?) ORDER BY id',
+        ).bind(id, id + '/*').all<{ id: string }>()
+        for (const delivery of results) await sendGroupDelivery(this.env, delivery.id)
+      })
       return
     }
     const dailySale = /^daily-sales-(auto|preview|backfill)-(\d{4}-\d{2}-\d{2})(?:-([\da-f-]{36}))?$/.exec(id)
     if (dailySale)
       return dailySalesWorkflow(this.env, step, id, dailySale[2], dailySale[1] !== 'preview', event.payload.salesTick)
-    const salesSlot = /^daily-sales-slot-(\d{13})$/.exec(id)
+    const salesSlot = /^daily-sales-slot-(?:ab-)?(\d{13})$/.exec(id)
     if (salesSlot) {
       const tick = Number(salesSlot[1])
       return dailySalesWorkflow(this.env, step, id, lastSalesDay(tick), true, tick)
@@ -230,12 +256,21 @@ export class ResearchWorkflow extends WorkflowEntrypoint<OpsBindings, WorkflowIn
   }
 }
 export default {
-  async scheduled(event: ScheduledController, env: OpsBindings) {
+  async scheduled(event: ScheduledController, env: OpsBindings, ctx: ExecutionContext) {
     if (event.cron === '*/5 * * * *') {
-      await scheduleInventoryPatrol(env, event.scheduledTime,
-        await hasFreshInventoryDeltas(env, event.scheduledTime) ? 1440 : 0)
+      ctx.waitUntil(scheduleRollingInventory(env, event.scheduledTime))
+      ctx.waitUntil(prepareCachedRollingInventory(env))
+      ctx.waitUntil(prepareCachedInventory(env))
+      ctx.waitUntil(scheduleCaptainPage(env,event.scheduledTime))
+      ctx.waitUntil(shirtFeeTick(env,event.scheduledTime))
+      ctx.waitUntil(shirtFeeTick(env,event.scheduledTime,'frame'))
+      // The normal half-hour sync stops three minutes before its tick.
+      if (scheduledSalesWindow(event.scheduledTime - 5 * 60000))
+        ctx.waitUntil(launchPerformanceSync(env, event.scheduledTime))
+      await scheduleInventoryPatrol(env, event.scheduledTime)
       const automatic=new InventoryAutomatic(env)
       await automatic.plan(event.scheduledTime,500)
+      await automatic.refreshPriorityStock().catch((error: unknown) => console.warn(sourceErrorCode(error, 'PRIORITY_STOCK_REFRESH_FAILED')))
       await automatic.prune()
       await automatic.reconcile(event.scheduledTime)
       await scheduleInventoryDelta(env, event.scheduledTime)

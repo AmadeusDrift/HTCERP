@@ -112,7 +112,7 @@ export function PartnerApiSettings() {
       <Panel title="业务 API">
         <div className="panel-body stack">
           <p>
-            按接入方管理美国站权限。新接入默认开放销量、商品和库存读取。写入须开启总开关、授予对应权限，再逐笔审批。
+            按接入方管理权限。新接入默认开放 Amazon 销量、商品、库存，以及 ERP 运营对照与业务规则读取。其他 ERP 模块默认关闭。写入须开启总开关、授予对应权限，再逐笔审批。
           </p>
           <div>
             <strong>写入总开关 · {data.writesEnabled ? '已开启' : '已关闭'}</strong>{' '}
@@ -243,12 +243,16 @@ export function PartnerApiSettings() {
                     轮换令牌
                   </button>
                 </div>
-                {(['read', 'write'] as const).map((mode) => (
-                  <fieldset key={mode}>
-                    <legend>{mode === 'read' ? '读取权限' : '写入权限'}</legend>
+                {([
+                  { title: 'Amazon 读取权限', match: ([key, p]: typeof entries[number]) => p.mode === 'read' && !key.startsWith('erp.') },
+                  { title: 'ERP 模块读取权限', match: ([key]: typeof entries[number]) => key.startsWith('erp.') },
+                  { title: '写入权限', match: ([, p]: typeof entries[number]) => p.mode === 'write' },
+                ]).map(({ title, match }) => (
+                  <fieldset key={title}>
+                    <legend>{title}</legend>
                     <div className="fields-2">
                       {entries
-                        .filter(([, p]) => p.mode === mode)
+                        .filter(match)
                         .map(([key, permission]) => (
                           <label key={key}>
                             <input
@@ -259,7 +263,7 @@ export function PartnerApiSettings() {
                                 const enabled = e.target.checked
                                 const path = '/clients/' + client.id + '/permissions'
                                 const body = { permission: key, enabled }
-                                if (mode === 'write' && enabled)
+                                if (permission.mode === 'write' && enabled)
                                   setDecision({
                                     path,
                                     body,

@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import ExcelJS from 'exceljs'
 
-test('管理员导入清单模板，运营预览生成分拣并重新下载历史结果', async ({ page }) => {
+test('分拣设置维护母版和规则，旧分拣记录可以重新下载', async ({ page }) => {
   const attr = new ExcelJS.Workbook(),
     sheet = attr.addWorksheet('产品属性清单')
   sheet.addRow([
@@ -39,15 +39,9 @@ test('管理员导入清单模板，运营预览生成分拣并重新下载历�
   detail.getCell('A4').value = 1
   raw.addRow(['Product title', 'SKU', 'FNSKU', 'Transfer Id', 'Units'])
   raw.addRow(['template', 'SKU', 'FN', 'T', 1])
-  const order = new ExcelJS.Workbook(),
-    orders = order.addWorksheet('Order List')
-  orders.getCell('A4').value = '2026-11-16'
-  orders.getRow(6).values = ['Product title', 'SKU', 'FNSKU', 'Transfer Id', 'Units']
-  orders.addRow(['Mug', 'HUAB-MKB-JIT-001', 'FN1', 'T1', 2])
-  orders.addRow(['Mug', 'HUAB-MKB-JIT-001', 'FN1', 'T2', 3])
   await page.goto('/order-sorting')
   await expect(page.getByRole('heading', { name: '订单分拣', exact: true })).toBeVisible()
-  await page.getByRole('button', { name: '属性清单与模板', exact: true }).click()
+  await page.getByRole('button', { name: '分拣设置', exact: true }).click()
   await page.getByLabel('导入产品属性清单').setInputFiles({
     name: 'attributes.xlsx',
     mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -73,16 +67,23 @@ test('管理员导入清单模板，运营预览生成分拣并重新下载历�
   await page.getByRole('button', { name: '保存导入文件', exact: true }).click()
   await expect(page.getByRole('status')).toContainText('清单和模板已保存')
   await expect(page.getByLabel('第2行 名称', { exact: true })).toHaveValue('已维护陶瓷杯')
-  await page.getByRole('button', { name: '手动导入 Excel', exact: true }).click()
-  await page.getByLabel('Order List 文件').setInputFiles({
-    name: 'orders.xlsx',
-    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    buffer: Buffer.from(await order.xlsx.writeBuffer()),
+  await page.getByRole('button', { name: '新增分拣规则' }).click()
+  await page.getByLabel('产品代码或完整 SKU').fill('HUC.QA')
+  await page.getByRole('combobox', { name: '工厂', exact: true }).selectOption('高璐工厂')
+  await page.getByRole('combobox', { name: '工艺', exact: true }).selectOption('UV')
+  await page.getByRole('button', { name: '保存规则', exact: true }).click()
+  await expect(page.getByText('HUC.QA 已保存。', { exact: true })).toBeVisible()
+  const state = await (await page.request.get('/api/order-sorting/state')).json()
+  const legacy = await page.request.post('/api/order-sorting/run', {
+    headers: { origin: new URL(page.url()).origin, 'sec-fetch-site': 'same-origin' },
+    data: { id: crypto.randomUUID(), revision: state.config.revision, filename: 'legacy.xlsx', order: {
+      date: '2026-11-16', rows: [['Mug', 'HUAB-MKB-JIT-001', 'FN1', 'T1', 2], ['Mug', 'HUAB-MKB-JIT-001', 'FN1', 'T2', 3]],
+    } },
   })
-  await page.getByRole('button', { name: '预览分拣', exact: true }).click()
-  await expect(page.getByText('HUAB-GL-261116.xlsx', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: '生成并保存分拣结果', exact: true }).click()
-  await expect(page.getByRole('status')).toContainText('分拣结果已保存')
+  expect(legacy.ok()).toBeTruthy()
+  await page.reload()
+  await page.getByRole('button', { name: '旧版分拣记录', exact: true }).click()
+  await page.getByRole('button', { name: '查看分拣结果', exact: true }).first().click()
   const downloadPromise = page.waitForEvent('download')
   await page.getByRole('button', { name: '下载 HUAB-GL-261116.xlsx', exact: true }).click()
   const downloaded = await downloadPromise
@@ -92,6 +93,7 @@ test('管理员导入清单模板，运营预览生成分拣并重新下载历�
   expect(exported.worksheets[0].getCell('B4').value).toBe('已维护陶瓷杯')
   expect(exported.worksheets[1].rowCount).toBe(3)
   await page.reload()
+  await page.getByRole('button', { name: '旧版分拣记录', exact: true }).click()
   await page.getByRole('button', { name: '查看分拣结果', exact: true }).first().click()
   await expect(page.getByRole('button', { name: '下载 HUAB-GL-261116.xlsx', exact: true })).toBeVisible()
   await page.screenshot({ path: '.local/order-sorting/page-verified.png', fullPage: true })

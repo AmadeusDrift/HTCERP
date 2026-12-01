@@ -11,18 +11,22 @@ async function message(type, input) {
 }
 function render(state) {
   lastState = state;
+  const packOnly = state.mode === 'PACK_ORDERS';
   const items = [
     ['状态', state.connected ? '已配对' : '尚未配对'],
     ['仓库', state.scope?.warehouseCode || '配对后由 ERP 绑定'],
     ['卖家账户', state.scope?.sellerAccountId || '—'],
     ['站点', state.scope?.marketplaceId || '—'],
     ['最近连接', state.lastContact ? new Date(state.lastContact).toLocaleString() : '尚未连接'],
+    ['权限', packOnly ? 'Pack 订单同步' : state.connected ? '库存与 Pack 订单' : '—'],
+    ...(!packOnly ? [
     ['待确认回执', state.pending ? '已保留，正在等待重试' : '无'],
     ['已归档执行记录', String(state.archivedLiveCount || 0) + ' 份'],
     ['已保留异常', String(state.archivedReceiptCount || 0) + ' 份（未确认）'],
     ['最近模拟', state.lastResult ? state.lastResult.rowCount + ' 行 · ' + new Date(state.lastResult.at).toLocaleString() : '尚无'],
     ['执行模式', ({ SIMULATION: '模拟校验', REAL_TRIAL: '两行真实试跑', AUTO_REPLENISH: '自动补库（每批最多 2,900 行）' })[state.mode] || '等待任务'],
     ['库存任务', state.liveTrial ? state.liveTrial.stage + ' · ' + (state.liveTrial.filename || state.liveTrial.jobId) : '尚无任务'],
+    ] : []),
   ];
   byId('details').replaceChildren(...items.flatMap(([label, text]) => {
     const term = document.createElement('dt'); term.textContent = label;
@@ -66,13 +70,13 @@ async function detectErp() {
   const descriptions = {
     'no-tab': '未发现本浏览器的 ERP 标签页。请打开 ERP 并登录，然后重新检测。',
     login: 'ERP 尚未登录或登录已失效。请在 ERP 登录后重新检测。',
-    forbidden: '当前 ERP 账户不能授权设备，请使用管理员账户登录。',
+    forbidden: '当前 ERP 账户没有插件连接权限，请联系管理员。',
     relay: 'ERP 标签页尚未加载此版本连接脚本。请手动刷新已保存的页面，或打开新的 ERP 标签页。',
     scope: 'ERP 尚未配置店铺范围，请在 ERP 完成配置后重试。',
     'local-test': '本地隔离测试版本，请展开备用配对码连接。',
   };
   byId('erp-session').textContent = erpSession.status === 'ready'
-    ? '已检测到 ' + erpSession.actor.displayName + ' · ' + erpSession.scope.sellerAccountId + ' · ' + erpSession.scope.warehouseCode
+    ? '已检测到 ' + erpSession.actor.displayName + ' · ' + erpSession.scope.sellerAccountId + ' · ' + erpSession.scope.warehouseCode + (erpSession.capability === 'pack_orders' ? ' · Pack 订单同步' : '')
     : descriptions[erpSession.status] || '暂时无法读取 ERP 登录状态，请检查网络后重试。';
   if (erpSession.status === 'local-test') byId('pair-fallback').open = true;
 }

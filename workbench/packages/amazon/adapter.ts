@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { auditPage } from '../title-audit/listings'
 import { type DispatchIdentity, dispatch } from '../operations/service-queue'
-import { acquirePartnerOrders, acquireSlot, amazonRetrySeconds, observeLimit, observePartnerOrders, pacedOperation } from './request-pacing'
+import { acquirePartnerOrders, acquireSlot, amazonRetrySeconds, checkAmazonOrdersCooldown, observeLimit, observePartnerOrders, pacedOperation } from './request-pacing'
 import { listingPage } from '../weekly-feedback/model'
 
 type PublicQuote = { price: number | null; currency: string | null; shipping: number | null }
@@ -53,10 +53,12 @@ const catalogImageItem = z.object({
     images: z.array(z.object({ variant: z.string(), link: z.string(), height: z.number().optional() })),
   })).optional(),
 })
-function catalogMainImage(item: z.infer<typeof catalogImageItem>) {
+function catalogMainImage(item: z.infer<typeof catalogImageItem>, fullSize = false) {
   return item.images?.find((group) => group.marketplaceId === market)?.images
     .filter((entry) => entry.variant === 'MAIN')
-    .sort((a, b) => (a.height ?? Infinity) - (b.height ?? Infinity))[0]?.link ?? null
+    .sort((a, b) => fullSize
+      ? (b.height ?? 0) - (a.height ?? 0)
+      : (a.height ?? Infinity) - (b.height ?? Infinity))[0]?.link ?? null
 }
 const listingRelationship = z.object({
   type: z.string().nullish(),
@@ -105,9 +107,9 @@ const offerPage = z.object({
 })
 const invalid = () =>
   new PublicError('DATA_INCOMPLETE', 'Amazon 返回的数据缺少必要字段。', 502, 'amazon')
-function sourceError(status: number) {
+function sourceError(status: number, retryAfterSeconds?: number) {
   if (status === 429)
-    return new PublicError('SOURCE_RATE_LIMIT', 'Amazon 触发限流，请稍后再试。', 429, 'amazon', true)
+    return new PublicError('SOURCE_RATE_LIMIT', 'Amazon 触发限流，请稍后再试。', 429, 'amazon', true, retryAfterSeconds)
   if (status === 401 || status === 403 || status === 400)
     return new PublicError('SOURCE_AUTH', '请核对 SP-API 授权、角色及请求范围。', 403, 'amazon')
   return new PublicError('SOURCE_UNAVAILABLE', 'Amazon 请求未完成。', 502, 'amazon', status >= 500)
@@ -115,17 +117,19 @@ function sourceError(status: number) {
 
 export class AmazonUS {
   private token?: string
+  private authorization?: Promise<string>
   constructor(
     private readonly secrets: AmazonSecrets,
     private readonly send: typeof fetch = (input, init) => fetch(input, init),
     private readonly pacingDB?: D1Database,
     private readonly caller: DispatchIdentity = { owner: 'interactive' },
+    private readonly pacingWaitMs?: number,
   ) {}
   private async json(url: URL | string, init: RequestInit = {}, imageStage?: string): Promise<unknown> {
     const partner = this.caller.owner.startsWith('partner:')
     const ordersRead = new URL(url).pathname === '/orders/2026-01-01/orders'
-    const operation = pacedOperation(url, partner)
-    if (operation && this.pacingDB) await acquireSlot(this.pacingDB, operation, partner ? 2000 : undefined)
+    const operation = pacedOperation(url)
+    if (!partner && operation && this.pacingDB) await acquireSlot(this.pacingDB, operation, this.pacingWaitMs)
     if (operation && this.pacingDB && this.caller.attempt !== undefined) {
       const active = await this.pacingDB
         .prepare("SELECT 1 FROM job_runs WHERE id=? AND attempt=? AND status='running'")
@@ -136,8 +140,10 @@ export class AmazonUS {
     let response: Response
     if (this.caller.shouldContinue && !(await this.caller.shouldContinue()))
       throw new PublicError('CONFLICT', '任务授权已变化，未发送请求。', 409)
-    if (ordersRead && this.pacingDB)
-      await acquirePartnerOrders(this.pacingDB, this.caller.owner.startsWith('performance:'))
+    if (ordersRead && this.pacingDB) {
+      if (partner) await checkAmazonOrdersCooldown(this.pacingDB)
+      else await acquirePartnerOrders(this.pacingDB, this.caller.owner.startsWith('performance:'))
+    }
     await this.caller.beforeSend?.()
     try {
       response = await this.send(url, {
@@ -154,7 +160,7 @@ export class AmazonUS {
     if ((partner || ordersRead) && response.status === 429)
       throw new PublicError('SOURCE_THROTTLED','Amazon 配额暂时忙，请稍后重试。',429,'amazon',true,amazonRetrySeconds(response.headers,60))
     if (!response.ok) {
-      const error = sourceError(response.status)
+      const error = sourceError(response.status, response.status === 429 ? amazonRetrySeconds(response.headers, 60) : undefined)
       if (imageStage) {
         const requestId = response.headers.get('x-amzn-requestid')
         const trace = requestId && /^[a-z0-9-]{1,80}$/i.test(requestId) ? `，请求 ID ${requestId}` : ''
@@ -168,6 +174,14 @@ export class AmazonUS {
   }
   private async authorize() {
     if (this.token) return this.token
+    const pending = this.authorization ??= this.requestToken()
+    try { return await pending }
+    catch (error) {
+      if (this.authorization === pending) this.authorization = undefined
+      throw error
+    }
+  }
+  private async requestToken() {
     const { SP_CLIENT_ID, SP_CLIENT_SECRET, SP_REFRESH_TOKEN } = this.secrets
     if (!SP_CLIENT_ID || !SP_CLIENT_SECRET || !SP_REFRESH_TOKEN)
       throw new PublicError('NOT_CONFIGURED', '请先绑定 Amazon SP-API 服务端凭据。', 409, 'amazon')
@@ -214,6 +228,117 @@ export class AmazonUS {
       body: JSON.stringify({ query, paginationToken }),
     })
     return z.object({ queryId: z.string().min(1) }).parse(result).queryId
+  }
+
+  async haulPricesForFees(seller: string, skus: string[]) {
+    return this.listingPrices(seller, skus, 'BZR')
+  }
+
+  async listingPrices(seller: string, skus: string[], audience: 'ALL' | 'BZR') {
+    const raw = await this.searchPriceListings(seller, skus, 'offers,summaries')
+    const items = z.object({items:z.array(z.object({
+      sku:z.string(), offers:z.array(z.object({
+        marketplaceId:z.string(), audience:z.object({value:z.string()}).nullish(),
+        price:z.object({currency:z.string(),amount:z.union([z.number(),z.string()])}).nullish(),
+      })).nullish(), summaries:z.array(z.object({marketplaceId:z.string(),asin:z.string()})).nullish(),
+    }))}).parse(raw).items
+    return items.map(item => {
+      const prices = [...new Set((item.offers ?? []).filter(o=>o.marketplaceId===market && o.audience?.value===audience && o.price?.currency==='USD')
+        .map(o=>Number(o.price?.amount)).filter(p=>p>0 && Number.isFinite(p)))]
+      return {sku:item.sku,asin:item.summaries?.find(s=>s.marketplaceId===market)?.asin ?? null,price:prices.length===1?prices[0]:null}
+    })
+  }
+
+  private searchPriceListings(seller: string, skus: string[], includedData: string) {
+    return this.get('/listings/2021-08-01/items/' + encodeURIComponent(seller), {
+      marketplaceIds: market, identifiersType: 'SKU', identifiers: skus.join(','),
+      includedData, pageSize: '20',
+    })
+  }
+
+  async priceListingDetails(seller: string, skus: string[]) {
+    const data = await this.searchPriceListings(seller, skus, 'summaries,attributes,offers')
+    return z.object({ items: z.array(z.object({ sku: z.string() }).passthrough()) }).parse(data).items
+  }
+
+  private async feedRequest(path: string, body?: unknown) {
+    return this.json(new URL('/feeds/2021-06-30/' + path, origin), {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: {
+        'x-amz-access-token': await this.authorize(),
+        accept: 'application/json',
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  }
+
+  private feedDocumentUrl(value: string) {
+    const url = new URL(value)
+    if (url.protocol !== 'https:' || !url.hostname.endsWith('.amazonaws.com') || url.username || url.password)
+      throw new Error('UNEXPECTED_AMAZON_DOCUMENT_HOST')
+    return url
+  }
+
+  async uploadPriceFeed(body: string, contentType: string) {
+    const doc = z.object({ url: z.string(), feedDocumentId: z.string() })
+      .parse(await this.feedRequest('documents', { contentType }))
+    const res = await this.send(this.feedDocumentUrl(doc.url), {
+      method: 'PUT', body, headers: { 'content-type': contentType }, redirect: 'manual', signal: AbortSignal.timeout(45000),
+    })
+    if (!res.ok) throw new Error('AMAZON_FEED_UPLOAD_' + res.status)
+    return doc.feedDocumentId
+  }
+
+  async submitPriceFeed(document: string, feedType: string) {
+    return z.object({ feedId: z.string().regex(/^\d+$/) }).parse(await this.feedRequest('feeds', {
+      feedType, marketplaceIds: [market], inputFeedDocumentId: document,
+    })).feedId
+  }
+
+  async priceFeedStatus(id: string) {
+    return z.object({ processingStatus: z.enum(['IN_QUEUE', 'IN_PROGRESS', 'DONE', 'FATAL', 'CANCELLED']),
+      resultFeedDocumentId: z.string().optional(),
+    }).parse(await this.feedRequest('feeds/' + encodeURIComponent(id)))
+  }
+
+  async priceFeedReport(id: string) {
+    const doc = z.object({ url: z.string(), compressionAlgorithm: z.literal('GZIP').optional() })
+      .parse(await this.feedRequest('documents/' + encodeURIComponent(id)))
+    const res = await this.send(this.feedDocumentUrl(doc.url), { redirect: 'manual', signal: AbortSignal.timeout(45000) })
+    if (!res.ok || !res.body) throw new Error('AMAZON_FEED_REPORT_' + res.status)
+    const body = doc.compressionAlgorithm ? res.body.pipeThrough(new DecompressionStream('gzip')) : res.body
+    return new Response(body).json()
+  }
+
+  async fbaFeesForSkus(items: {sku:string;price:number}[]) {
+    if (!items.length || items.length>20) throw new Error('Invalid fee batch size')
+    const raw = await this.json(new URL('/products/fees/v0/feesEstimate', origin), {
+      method:'POST', headers:{'x-amz-access-token':await this.authorize(),'content-type':'application/json',accept:'application/json'},
+      body:JSON.stringify(items.map(({sku,price})=>({IdType:'SellerSKU',IdValue:sku,FeesEstimateRequest:{
+        MarketplaceId:market,IsAmazonFulfilled:true,Identifier:sku,
+        PriceToEstimateFees:{ListingPrice:{CurrencyCode:'USD',Amount:price},Shipping:{CurrencyCode:'USD',Amount:0}},
+      }}))),
+    })
+    const detail=z.object({FeeType:z.string(),FinalFee:money.nullish()})
+    const rows=z.array(z.object({
+      Status:z.string(),FeesEstimateIdentifier:z.object({MarketplaceId:z.string(),IdType:z.string(),IdValue:z.string(),
+        SellerInputIdentifier:z.string(),IsAmazonFulfilled:z.boolean(),PriceToEstimateFees:z.object({ListingPrice:money})}),
+      FeesEstimate:z.object({TimeOfFeesEstimation:z.string(),FeeDetailList:z.array(detail)}).nullish(),
+      Error:z.object({Code:z.string()}).nullish(),
+    })).parse(raw)
+    return items.map(({sku,price})=>{
+      const matches=rows.filter(row=>{const id=row.FeesEstimateIdentifier
+        return id.MarketplaceId===market && id.IdType==='SellerSKU' && id.IdValue===sku && id.SellerInputIdentifier===sku &&
+          id.IsAmazonFulfilled && id.PriceToEstimateFees.ListingPrice.CurrencyCode==='USD' && Math.abs(id.PriceToEstimateFees.ListingPrice.Amount-price)<0.0001})
+      const row=matches.length===1?matches[0]:undefined
+      const fees=row?.FeesEstimate?.FeeDetailList.filter(d=>d.FeeType==='FBAFees')
+      const fee=fees?.length===1?fees[0].FinalFee:null
+      const at=Date.parse(row?.FeesEstimate?.TimeOfFeesEstimation ?? '')
+      const valid=row?.Status==='Success' && fee?.CurrencyCode==='USD' && Number.isFinite(at)
+      return {sku,price,cents:valid?Math.round(fee!.Amount*100):null,at:valid?new Date(at).toISOString():null,
+        error:valid?null:row?.Error?.Code || 'FEE_UNAVAILABLE'}
+    })
   }
 
   async dataKioskQueryStatus(id: string) {
@@ -295,18 +420,22 @@ export class AmazonUS {
     }
   }
 
-  async partnerListing(seller: string, sku: string, includedData: 'summaries,issues' | 'summaries,attributes,fulfillmentAvailability,offers') {
+  async partnerListing(seller: string, sku: string, includedData: 'summaries,issues' |
+    'summaries,attributes,fulfillmentAvailability,offers' | 'summaries,attributes,fulfillmentAvailability,offers,issues') {
     return this.get('/listings/2021-08-01/items/' + encodeURIComponent(seller) + '/' + encodeURIComponent(sku), {
       marketplaceIds: market, includedData,
     })
   }
 
-  async partnerPatch(seller: string, sku: string, body: unknown, preview: boolean, beforeMutation?: () => void) {
+  async partnerPatch(seller: string, sku: string, body: unknown, preview: boolean, beforeMutation?: () => void,
+    onIssue?: (diagnostic: string) => void,
+  ) {
     const url = new URL('/listings/2021-08-01/items/' + encodeURIComponent(seller) + '/' + encodeURIComponent(sku), origin)
     url.searchParams.set('marketplaceIds', market)
     if (preview) url.searchParams.set('mode', 'VALIDATION_PREVIEW')
     const token = await this.authorize()
-    if (this.pacingDB) await acquireSlot(this.pacingDB, 'listing-write', 2000)
+    if (this.pacingDB && !this.caller.owner.startsWith('partner:'))
+      await acquireSlot(this.pacingDB, 'listing-write', 2000)
     if (this.caller.shouldContinue && !(await this.caller.shouldContinue()))
       throw new PublicError('CONFLICT', '写入授权已经变化。', 409)
     beforeMutation?.()
@@ -317,15 +446,24 @@ export class AmazonUS {
     })
     if (this.pacingDB) await observeLimit(this.pacingDB, 'listing-write', response.headers, response.status === 429)
     if (!response.ok) {
-      if ([400, 401, 403, 404, 409, 415, 422, 429].includes(response.status))
+      if ([400, 401, 403, 404, 409, 415, 422, 429].includes(response.status)) {
+        if (onIssue) {
+          const raw = await response.json().catch(() => null)
+          const errors = z.object({ errors: z.array(z.object({ code: z.string(), message: z.string() })) }).safeParse(raw)
+          const issue = errors.success ? errors.data.errors[0] : undefined
+          if (issue) onIssue((issue.code + ' · ' + issue.message).replace(/\s+/g, ' ').slice(0, 350))
+        }
         return { accepted: false, reference: null, outcome: 'AMAZON_HTTP_' + response.status }
+      }
       throw sourceError(response.status)
     }
     const result = z.object({
       sku: z.literal(sku), submissionId: z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/).optional(),
       status: z.enum(['ACCEPTED','VALID','INVALID']),
-      issues: z.array(z.object({ severity: z.string() })).optional(),
+      issues: z.array(z.object({ severity: z.string(), code: z.string().optional(), message: z.string().optional() })).optional(),
     }).parse(await response.json())
+    const issue = result.issues?.find((item) => item.severity === 'ERROR')
+    if (onIssue && issue?.message) onIssue([issue.code, issue.message].filter(Boolean).join(' · ').replace(/\s+/g, ' ').slice(0, 350))
     return {
       accepted: preview ? result.status === 'VALID' && !result.issues?.some((issue) => issue.severity === 'ERROR')
         : result.status === 'ACCEPTED',
@@ -562,6 +700,7 @@ export class AmazonUS {
     return listingPage.parse(raw)
   }
   async reviewTopics(asin: string, sortBy: 'MENTIONS' | 'STAR_RATING_IMPACT' = 'MENTIONS') {
+    const partner = this.caller.owner.startsWith('partner:')
     if (!/^[A-Z0-9]{10}$/.test(asin)) throw new PublicError('INVALID_INPUT', '子 ASIN 格式无效。', 400)
     const url = new URL('/customerFeedback/2024-06-01/items/' + asin + '/reviews/topics', origin)
     url.search = new URLSearchParams({ marketplaceId: market, sortBy }).toString()
@@ -569,7 +708,7 @@ export class AmazonUS {
     if (this.caller.shouldContinue && !(await this.caller.shouldContinue()))
       throw new PublicError('CONFLICT', '任务授权已变化，未发送请求。', 409)
     await this.caller.beforeSend?.()
-    if (this.pacingDB) await acquireSlot(this.pacingDB, 'feedback', this.caller.owner.startsWith('partner:') ? 2000 : undefined)
+    if (!partner && this.pacingDB) await acquireSlot(this.pacingDB, 'feedback')
     const response = await this.send(url, {
       redirect: 'manual',
       signal: AbortSignal.timeout(12000),
@@ -585,6 +724,8 @@ export class AmazonUS {
       )
     if (response.status === 404)
       throw new PublicError('FEEDBACK_NOT_FOUND', 'Amazon 未找到该子 ASIN 的反馈记录。', 404)
+    if (partner && response.status === 429)
+      throw new PublicError('SOURCE_THROTTLED', 'Amazon 评论接口触发限流，请稍后重试。', 429, 'amazon', true, amazonRetrySeconds(response.headers, 60))
     if (!response.ok) throw sourceError(response.status)
     const data = z
       .object({
@@ -655,12 +796,52 @@ export class AmazonUS {
       return url && asins.includes(item.asin) ? [{ asin: item.asin, url }] : []
     })
   }
-  async mainImageByAsin(asin: string) {
+  async mainImageByAsin(asin: string, fullSize = false) {
     const raw = await this.get('/catalog/2022-04-01/items/' + encodeURIComponent(asin), {
       marketplaceIds: market, includedData: 'images',
     })
     const item = catalogImageItem.parse(raw)
-    return item.asin === asin ? catalogMainImage(item) : null
+    return item.asin === asin ? catalogMainImage(item, fullSize) : null
+  }
+  async productMainImages(seller: string, skus: readonly string[]) {
+    const wanted = new Set(skus.filter(sku => sku && sku.length <= 512 && !sku.includes(',')))
+    const found = new Map<string, { asin: string; url: string }>()
+    if (!wanted.size) return found
+    if (wanted.size > 20) throw new RangeError('Catalog lookup accepts at most 20 SKUs')
+    const responseSchema = z.object({
+      items: z.array(catalogImageItem.extend({
+        identifiers: z.array(z.object({ marketplaceId: z.string(), identifiers: z.array(z.object({
+          identifierType: z.string(), identifier: z.string(),
+        })) })).optional(),
+      })),
+      pagination: z.object({ nextToken: z.string().optional() }).optional(),
+    })
+    const exactAsins = new Map<string, string>(), conflicted = new Set<string>(), tokens = new Set<string>()
+    let next: string | undefined
+    do {
+      const data = responseSchema.parse(await this.get('/catalog/2022-04-01/items', {
+        identifiers: [...wanted].join(','), identifiersType: 'SKU', sellerId: seller, marketplaceIds: market,
+        pageSize: '20', includedData: 'images,identifiers', ...(next ? { pageToken: next } : {}),
+      }))
+      for (const item of data.items) {
+        if (!/^[A-Z0-9]{10}$/.test(item.asin)) continue
+        const url = catalogMainImage(item, true)
+        for (const group of item.identifiers ?? []) {
+          if (group.marketplaceId !== market) continue
+          for (const { identifierType, identifier } of group.identifiers) {
+            if (identifierType !== 'SKU' || !wanted.has(identifier) || conflicted.has(identifier)) continue
+            const old = exactAsins.get(identifier)
+            if (old && old !== item.asin) { found.delete(identifier); conflicted.add(identifier); continue }
+            exactAsins.set(identifier, item.asin)
+            if (url) found.set(identifier, { asin: item.asin, url })
+          }
+        }
+      }
+      next = data.pagination?.nextToken
+      if (next && (tokens.has(next) || tokens.size >= 20)) throw invalid()
+      if (next) tokens.add(next)
+    } while (next)
+    return found
   }
   /** Exact seller SKU -> child ASIN -> largest MAIN. Existing thumbnail consumers stay unchanged. */
   async productMainImage(seller: string, sku: string) {

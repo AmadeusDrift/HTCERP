@@ -14,19 +14,6 @@ import { launchInventoryPatrol } from './source-jobs'
 export const inventoryRoutes = new Hono<AppEnv>()
 inventoryRoutes.route('/live', inventoryLiveAdminRoutes)
 inventoryRoutes.route('/automatic', inventoryAutomaticAdminRoutes)
-inventoryRoutes.use('*', async (c, next) => {
-  if (c.var.actor.role !== 'admin') throw new PublicError('FORBIDDEN', '仅管理员可以管理库存联调。', 403)
-  await next()
-})
-inventoryRoutes.get('/', async (c) =>
-  c.json({
-    ...(await inventorySourceStatus(c.env.DB)),
-    devices: await new InventoryDevices(c.env.DB).list(),
-    executor: await new InventoryExecutor(c.env.DB).status(),
-    ...(await new InventoryExecutor(c.env.DB).activeTrial()),
-    deviceMode: 'SIMULATION',
-  }),
-)
 inventoryRoutes.get('/connection/session', async (c) =>
   c.json(await new InventoryConnection(c.env.DB).session(c.var.actor)),
 )
@@ -46,6 +33,19 @@ inventoryRoutes.post('/connection/authorize', async (c) => {
     ),
   )
 })
+inventoryRoutes.use('*', async (c, next) => {
+  if (c.var.actor.role !== 'admin') throw new PublicError('FORBIDDEN', '仅管理员可以管理库存联调。', 403)
+  await next()
+})
+inventoryRoutes.get('/', async (c) =>
+  c.json({
+    ...(await inventorySourceStatus(c.env.DB)),
+    devices: await new InventoryDevices(c.env.DB).list(),
+    executor: await new InventoryExecutor(c.env.DB).status(),
+    ...(await new InventoryExecutor(c.env.DB).activeTrial()),
+    deviceMode: 'SIMULATION',
+  }),
+)
 inventoryRoutes.post('/executor', async (c) =>
   c.json(await new InventoryExecutor(c.env.DB).select(c.var.actor.id, await c.req.json(), Date.now())),
 )

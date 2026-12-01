@@ -7,9 +7,31 @@ import type { PackBatch, PackDevice } from './pack-types'
 import { preparePackOutputs, viewPackOutputs } from './pack-prepare'
 import { PickingSheets } from './picking-service'
 import { PackFactoryPackages } from './pack-factory'
+import { FulfillmentPackages } from './fulfillment-package'
+import { createFulfillmentDispatchRoutes } from './fulfillment-dispatch-routes'
 
 // Mount under the existing session authentication/ERP read permissions.
 export const packOrdersRoutes = new Hono<AppEnv>()
+packOrdersRoutes.route('/', createFulfillmentDispatchRoutes())
+packOrdersRoutes.post('/manual-import', async (c) => {
+  const batch = await new PackOrders(c.env).importManual(c.var.actor.email, await c.req.json())
+  return c.json(new FulfillmentPackages(c.env).summary(batch))
+})
+packOrdersRoutes.get('/recent-dates', async (c) =>
+  c.json(await new PackOrders(c.env).recentDates()),
+)
+packOrdersRoutes.get('/:id/order-date', async (c) =>
+  c.json(await new PackOrders(c.env).orderDateForBatch(c.req.param('id'))),
+)
+packOrdersRoutes.get('/days/:date', async (c) =>
+  c.json(await new FulfillmentPackages(c.env).day(c.req.param('date'))),
+)
+packOrdersRoutes.get('/days/:date/work-package', (c) =>
+  new FulfillmentPackages(c.env).download({ date: c.req.param('date') }),
+)
+packOrdersRoutes.get('/:id/work-package', (c) =>
+  new FulfillmentPackages(c.env).download({ batchId: c.req.param('id') }),
+)
 packOrdersRoutes.get('/:id/factory-preview', async (c) =>
   c.json(await new PackFactoryPackages(c.env).preview(c.req.param('id'))),
 )
@@ -91,14 +113,22 @@ export function mountPackOrderDeviceRoutes(
 ) {
   router.post('/pack-orders/import', async (c) => {
     const batch = await new PackOrders(c.env).import(await deviceFor(c), await c.req.json())
+    if (c.req.query('workflow') === 'fulfillment') return c.json(fulfillmentImportReply(batch))
     return streamPackLabelResult(() => preparePackOutputs(c.env, batch))
   })
   router.get('/pack-orders/:id', async (c) => {
     const batch = await new PackOrders(c.env).get(await deviceFor(c), c.req.param('id'))
+    if (c.req.query('workflow') === 'fulfillment') return c.json(fulfillmentImportReply(batch))
     return streamPackLabelResult(() => preparePackOutputs(c.env, batch))
   })
   router.post('/pack-orders/:id/labels', async (c) => {
     await deviceFor(c)
     throw new PublicError('LABEL_SOURCE_CHANGED', '不再接收 Flex 标签，请重新加载 v0.6.2 插件。', 409)
   })
+}
+
+function fulfillmentImportReply(batch: PackBatch) {
+  const labelGroups = [...new Set(batch.labels.map(label => label.group))].map(group => ({ group, ready: false }))
+  return { ...batch, state: batch.newRows ? 'LABELS_PENDING' : 'NO_NEW',
+    fulfillmentMode: 'C_GROUP', labelGroups, labelSource: 'AMAZON_API' }
 }

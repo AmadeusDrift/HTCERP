@@ -1,6 +1,6 @@
 import { Download, FileSpreadsheet, FolderOpen, PackageCheck, RefreshCw, Upload } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import type { AttributeRow, Cell, OrderInput, SortPlan } from '../../../packages/order-sorting/rules'
+import type { AttributeRow, Cell } from '../../../packages/order-sorting/rules'
 import type { ManualFactoryStatus } from '../../../packages/order-sorting/manual-factory'
 import type {
   RunPage,
@@ -8,9 +8,10 @@ import type {
   RunSummary,
   SortingState,
 } from '../../../packages/order-sorting/service'
-import { ErrorBox, Loading, Notice, Panel, request, Title, useAccess, useData } from './ui'
+import { ErrorBox, Loading, Notice, Panel, request, useAccess, useData } from './ui'
 import './order-sorting.css'
 import { PackOrdersPanel } from './pack-orders'
+import { FulfillmentPackPanel, FulfillmentRulesPanel } from './fulfillment-pack'
 
 const labels = [
   '分组键',
@@ -86,13 +87,6 @@ export function OrderSortingPage() {
     state = useData<SortingState>('/order-sorting/state')
   const config = state.data?.config
   const [tab, setTab] = useState<'sort' | 'attributes' | 'pack'>('pack')
-  const [orderFile, setOrderFile] = useState<File | null>(null)
-  const [preview, setPreview] = useState<{
-    plan: SortPlan
-    order: OrderInput
-    revision: number
-    id: string
-  } | null>(null)
   const [result, setResult] = useState<RunResult | null>(null)
   const [files, setFiles] = useState<ManualFactoryStatus | null>(null)
   const [activeFile, setActiveFile] = useState<{ group: string; kind: GroupFileKind } | null>(null)
@@ -132,37 +126,6 @@ export function OrderSortingPage() {
     } finally {
       setBusy('')
     }
-  }
-  async function previewOrder() {
-    if (!orderFile || !config) return
-    await perform('正在读取订单', async () => {
-      const io = await import('../../../packages/order-sorting/workbook')
-      const order = await io.parseOrder(await bytes(orderFile))
-      const plan = await request<SortPlan>('/order-sorting/preview', {
-        revision: config.revision,
-        order,
-      })
-      setPreview({ plan, order, revision: config.revision, id: crypto.randomUUID() })
-      setResult(null)
-      setFiles(null)
-    })
-  }
-  async function generate() {
-    if (!preview || !orderFile) return
-    await perform('正在保存分拣结果', async () => {
-      const saved = await request<RunResult>('/order-sorting/run', {
-        id: preview.id,
-        revision: preview.revision,
-        filename: orderFile.name,
-        order: preview.order,
-      })
-      setResult(saved)
-      setFiles(null)
-      setPreview(null)
-      await state.refetch()
-      setMessage('分拣结果已保存，可在对应分组下载文件。')
-      setFiles(await request<ManualFactoryStatus>(runPath(saved.id) + '/files'))
-    })
   }
   function updateGroupFiles(run: RunResult, name: string, update: ManualFactoryStatus) {
     setFiles((current) => {
@@ -256,7 +219,6 @@ export function OrderSortingPage() {
           : {}),
       })
       setDirty(false)
-      setPreview(null)
       setAttrFile(null)
       setTemplateFile(null)
       setImportKey((key) => key + 1)
@@ -268,7 +230,6 @@ export function OrderSortingPage() {
     await perform('正在保存属性', async () => {
       await request('/order-sorting/config', { revision: editRevision, rows: edited })
       setDirty(false)
-      setPreview(null)
       await state.refetch()
       setMessage('属性清单已保存。已生成的历史结果保持原样。')
     })
@@ -309,7 +270,7 @@ export function OrderSortingPage() {
     setEdited(next)
     setDirty(true)
   }
-  const plan = preview?.plan ?? result?.plan
+  const plan = result?.plan
   const history = [...(state.data?.runs ?? []), ...olderRuns]
   async function loadOlderRuns() {
     const last = history.at(-1)
@@ -336,42 +297,32 @@ export function OrderSortingPage() {
   const visible = filtered.slice(page * 25, (page + 1) * 25)
   return (
     <div className="order-sorting-page">
-      <Title
-        eyebrow="ORDER SORTING"
-        title="订单分拣"
-        desc="选择订单批次，核对备货数量后下载交厂文件。"
-      >
-        <button
-          type="button"
-          className="secondary"
-          disabled={!!busy}
-          onClick={() => void state.refetch()}
-        >
-          <RefreshCw size={16} />
-          刷新
-        </button>
-      </Title>
-      <div className="sorting-tabs">
-        <button type="button" className={tab === 'pack' ? 'active' : ''} onClick={() => setTab('pack')}>
-          Pack 订单
-        </button>
-        <button type="button" className={tab === 'sort' ? 'active' : ''} onClick={() => setTab('sort')}>
-          <PackageCheck size={17} />
-          手动导入 Excel
-        </button>
-        <button
-          type="button"
-          className={tab === 'attributes' ? 'active' : ''}
-          onClick={() => setTab('attributes')}
-        >
-          <FileSpreadsheet size={17} />
-          属性清单与模板
-        </button>
-        <a className="btn sorting-plugin-download" href="/downloads/SellerFlex-Batch-Inventory-v0.7.3.zip" download>
-          <Download aria-hidden="true" />
-          下载分拣插件 v0.7.3
-        </a>
-      </div>
+      <header className="sorting-header">
+        <h1>订单分拣</h1>
+        <nav className="sorting-tabs" aria-label="订单分拣视图">
+          <button type="button" className={tab === 'pack' ? 'active' : ''} aria-pressed={tab === 'pack'} onClick={() => setTab('pack')}>
+            Pack 订单
+          </button>
+          <button type="button" className={tab === 'sort' ? 'active' : ''} aria-pressed={tab === 'sort'} onClick={() => setTab('sort')}>
+            <PackageCheck size={16} aria-hidden="true" />
+            旧版分拣记录
+          </button>
+          <button type="button" className={tab === 'attributes' ? 'active' : ''} aria-pressed={tab === 'attributes'} onClick={() => setTab('attributes')}>
+            <FileSpreadsheet size={16} aria-hidden="true" />
+            分拣设置
+          </button>
+        </nav>
+        <div className="sorting-header-actions">
+          <a className="btn secondary" href="/downloads/SellerFlex-Batch-Inventory-v0.8.2.zip" download title="下载分拣插件 v0.8.2">
+            <Download size={16} aria-hidden="true" />
+            下载分拣插件
+          </a>
+          <button type="button" className="secondary" aria-label="刷新分拣配置" title="刷新分拣配置"
+            disabled={!!busy} onClick={() => void state.refetch()}>
+            <RefreshCw size={16} aria-hidden="true" />
+          </button>
+        </div>
+      </header>
       <ErrorBox error={error || state.error} />
       {message && <Notice success>{message}</Notice>}
       {busy && (
@@ -383,58 +334,29 @@ export function OrderSortingPage() {
         <Loading />
       ) : (
         <>
-          {!config && (
+          {!config && tab === 'pack' && (
+            <p className="sorting-setup-note" role="status">
+              尚未导入属性清单和模板。{admin ? '请在分拣设置中完成首次导入。' : '请联系管理员完成首次导入。'}
+            </p>
+          )}
+          {!config && tab !== 'pack' && (
             <Notice>
               尚未导入属性清单和模板。
               {admin ? '请在“属性清单与模板”中完成首次导入。' : '请联系管理员完成首次导入。'}
             </Notice>
           )}
           {tab === 'pack' ? (
-            <PackOrdersPanel />
+            <>
+              <FulfillmentPackPanel />
+              <details>
+                <summary>查看旧版 Pack 批次</summary>
+                <PackOrdersPanel historyOnly />
+              </details>
+            </>
           ) : tab === 'sort' ? (
             <>
-              <Panel title="上传订单">
-                <div className="panel-body stack">
-                  <label className="sorting-upload">
-                    <Upload size={24} />
-                    <span>
-                      <strong>选择 Seller Flex 导出的订单列表</strong>
-                      <small>包含 Order List 工作表的 .xlsx，最大 6 MB。</small>
-                    </span>
-                    <input
-                      aria-label="Order List 文件"
-                      type="file"
-                      accept=".xlsx"
-                      disabled={!edit || !!busy}
-                      onChange={(e) => {
-                        setOrderFile(e.target.files?.[0] ?? null)
-                        setPreview(null)
-                        setResult(null)
-                        setError(null)
-                        setMessage('')
-                      }}
-                    />
-                  </label>
-                  <div className="sorting-toolbar">
-                    <span className="muted">
-                      {orderFile?.name ?? '尚未选择订单文件'}
-                      {config ? ` · 属性清单 v${config.revision}` : ''}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={!edit || !config || !orderFile || !!busy}
-                      onClick={() => void previewOrder()}
-                    >
-                      预览分拣
-                    </button>
-                  </div>
-                  {!edit && (
-                    <p className="muted">当前账户可查看和下载分拣记录，生成订单需要运营权限。</p>
-                  )}
-                </div>
-              </Panel>
               {plan && (
-                <Panel title={result ? '已生成的分拣结果' : '分拣预览'}>
+                <Panel title="已生成的分拣结果">
                   <div className="panel-body stack">
                     <div className="sorting-stats">
                       <div>
@@ -456,9 +378,7 @@ export function OrderSortingPage() {
                     </div>
                     <p className="muted">
                       新增产品代码 {plan.additions.length} 个，填写分类 {plan.filled} 处。
-                      {preview
-                        ? '预览尚未写入清单或生成记录。'
-                        : `生成于 ${stamp(result!.createdAt)}，使用清单 v${result!.revision}。`}
+                      {`生成于 ${stamp(result!.createdAt)}，使用清单 v${result!.revision}。`}
                     </p>
                     <div className="table-wrap">
                       <table>
@@ -533,22 +453,6 @@ export function OrderSortingPage() {
                       </details>
                     )}
                     <div className="actions">
-                      {preview && preview.plan.groups.length === 1 && preview.order.rows.length <= 20 && (
-                        <button type="button" className="secondary" disabled={!edit || !!busy} onClick={() => void perform('正在获取主图并生成带图预览', async () => {
-                          const response = await fetch('/api/order-sorting/picking-preview', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ revision: preview.revision, order: preview.order }) })
-                          if (!response.ok) {
-                            const data = await response.json() as { error?: { message?: string } }
-                            throw new Error(data.error?.message ?? '带图预览暂未完成，请重试。')
-                          }
-                          download(new Uint8Array(await response.arrayBuffer()), preview.plan.groups[0].filename.replace(/\.xlsx$/i, '-带图备货单.xlsx'))
-                          setMessage('带图预览已保存到 ERP 并下载；未写入正式分拣记录。')
-                        })}>下载带图备货单预览</button>
-                      )}
-                      {preview && (
-                        <button type="button" disabled={!edit || !!busy} onClick={() => void generate()}>
-                          生成并保存分拣结果
-                        </button>
-                      )}
                       {result && (
                         files?.state === 'READY' ? (
                           <button type="button" disabled={!!busy} onClick={() => void downloadFactory(result, files)}>
@@ -617,7 +521,6 @@ export function OrderSortingPage() {
                                   onClick={() =>
                                     void perform('正在读取历史结果', async () => {
                                       setResult(await request<RunResult>(runPath(r.id)))
-                                      setPreview(null)
                                       setFiles(null)
                                       setFiles(await request<ManualFactoryStatus>(runPath(r.id) + '/files'))
                                     })
@@ -647,6 +550,7 @@ export function OrderSortingPage() {
             </>
           ) : (
             <>
+              <FulfillmentRulesPanel />
               <Panel title="产品属性清单">
                 <div className="panel-body stack">
                   <div className="sorting-toolbar">

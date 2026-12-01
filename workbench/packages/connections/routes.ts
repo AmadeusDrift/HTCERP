@@ -4,6 +4,7 @@ import { AmazonUS } from '../amazon/adapter'
 import { PublicError } from '../contracts/errors'
 import { testGeekbiSlot } from '../operations/execution'
 import { geekbiSlotHealth, geekbiSlotUsage } from '../operations/geekbi'
+import { amazonPrices } from './amazon-prices'
 import {
   connectionStatus,
   credentialEditing,
@@ -13,6 +14,7 @@ import {
 } from './credentials'
 
 export const connections = new Hono<AppEnv>()
+connections.route('/connections/amazon/prices', amazonPrices)
 connections.get('/connections', async (c) => {
   if (c.var.actor.role !== 'admin') throw new PublicError('FORBIDDEN', '仅管理员可查看连接配置。', 403)
   const [status, usage] = await Promise.all([connectionStatus(c.env), geekbiSlotUsage(c.env.DB)])

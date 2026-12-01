@@ -1,15 +1,18 @@
 import { PublicError } from '../contracts/errors'
 
 // Official defaults: 2, 0.5, 0.1 requests/s. Our US batch calls still saw 429 at 12.5s.
-const intervals = { catalog: 625, offer: 2500, batch: 25000, feedback: 1250, listings: 300, 'inventory-read': 625,
-  'sales-read': 2500, 'listing-read': 300, 'listing-write': 500 } as const
+const intervals = { catalog: 500, 'catalog-item': 1250, offer: 2500, batch: 25000, feedback: 1250, listings: 300,
+  'inventory-read': 625, 'sales-read': 2500, 'listing-read': 1000, 'listing-write': 500, 'product-labels': 2500,
+  'pack-preview': 5000 } as const
 const clock = "CAST(unixepoch('subsec')*1000 AS INTEGER)"
 export type AmazonOperation = keyof typeof intervals
-export function pacedOperation(url: URL | string, partner = false): AmazonOperation | undefined {
+export function pacedOperation(url: URL | string): AmazonOperation | undefined {
   const path = new URL(url).pathname
   if (path === '/catalog/2022-04-01/items') return 'catalog'
+  if (/^\/catalog\/2022-04-01\/items\/[^/]+$/.test(path)) return 'catalog-item'
   if (/^\/listings\/2021-08-01\/items\/[^/]+$/.test(path)) return 'listings'
-  if (partner && /^\/listings\/2021-08-01\/items\/[^/]+\/[^/]+$/.test(path)) return 'listing-read'
+  if (/^\/listings\/2021-08-01\/items\/[^/]+\/[^/]+$/.test(path)) return 'listing-read'
+  if (path === '/inbound/fba/2024-03-20/items/labels') return 'product-labels'
   if (path === '/sales/v1/orderMetrics') return 'sales-read'
   if (path === '/batches/products/pricing/v0/itemOffers') return 'batch'
   if (/^\/products\/pricing\/v0\/items\/[^/]+\/offers$/.test(path)) return 'offer'
@@ -56,6 +59,14 @@ export async function acquirePartnerOrders(db: D1Database, performance = false) 
   }
 }
 
+export async function checkAmazonOrdersCooldown(db: D1Database) {
+  const state = await db.prepare('SELECT blocked_until FROM partner_orders_budget WHERE singleton=1')
+    .first<{ blocked_until: number }>()
+  const remaining = (state?.blocked_until ?? 0) - Date.now()
+  if (remaining > 0)
+    throw new PublicError('SOURCE_THROTTLED', 'Amazon 订单接口仍在限流，请稍后重试。', 429, 'amazon', true, Math.ceil(remaining / 1000))
+}
+
 export function amazonRetrySeconds(headers: Headers, fallback: number) {
   const value = headers.get('retry-after')?.trim()
   if (value && /^\d+$/.test(value)) {
@@ -73,14 +84,18 @@ export async function observePartnerOrders(db: D1Database, response: Response) {
   const now = Date.now()
   const throttled = response.status === 429
   const wait = throttled ? amazonRetrySeconds(response.headers,60)*1000 : 0
-  await db.prepare(`UPDATE partner_orders_budget SET
-    tokens=CASE WHEN ? THEN 0 ELSE MIN(12,tokens+MAX(0,?-updated_at)*rate/1000) END,updated_at=?,
-    rate=CASE WHEN ?>0 THEN MIN(?,2) ELSE rate END,blocked_until=MAX(blocked_until,?) WHERE singleton=1`)
-    .bind(Number(throttled),now,now,knownRate,knownRate,now+wait).run()
+  await db.prepare(`INSERT INTO partner_orders_budget VALUES(1,?,?,?,?)
+    ON CONFLICT(singleton) DO UPDATE SET
+    tokens=CASE WHEN excluded.blocked_until>excluded.updated_at THEN 0
+      ELSE MIN(12,tokens+MAX(0,excluded.updated_at-updated_at)*rate/1000) END,
+    updated_at=excluded.updated_at,
+    rate=CASE WHEN ?>0 THEN excluded.rate ELSE rate END,
+    blocked_until=MAX(blocked_until,excluded.blocked_until)`)
+    .bind(throttled ? 0 : 12, knownRate ? Math.min(knownRate, 2) : 0.0056, now, now + wait, knownRate).run()
 }
 export async function observeLimit(db:D1Database,op:AmazonOperation,headers:Headers,throttled:boolean){
   const rate=Number(headers.get('x-amzn-ratelimit-limit'))
-  const interval=Number.isFinite(rate)&&rate>0 ? Math.max(intervals[op], Math.ceil(1250/rate)) : null
+  const interval=Number.isFinite(rate)&&rate>0 ? Math.max(intervals[op], Math.ceil((op === 'catalog' ? 1000 : 1250)/rate)) : null
   if (!throttled && interval===null) return
   const now=Date.now(),retry=headers.get('retry-after')
   const retryMs=retry && /^\d+(?:\.\d+)?$/.test(retry)? Number(retry)*1000 : Math.max(0,(Date.parse(retry??'')||now)-now)

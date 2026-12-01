@@ -49,7 +49,7 @@ async function source(input: OrderRow[]) {
 async function setup() {
   const db = new DatabaseSync(':memory:')
   databases.push(db)
-  for (const f of ['0049_order_sorting', '0052_pack_orders', '0055_product_image_cache'])
+  for (const f of ['0049_order_sorting', '0052_pack_orders', '0055_product_image_cache', '0075_pack_order_days'])
     db.exec(readFileSync(`migrations/${f}.sql`, 'utf8'))
   db.exec(
     "CREATE TABLE title_audit_store(singleton INTEGER PRIMARY KEY,seller TEXT); INSERT INTO title_audit_store VALUES(1,'seller')",

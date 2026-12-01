@@ -7,9 +7,20 @@ import { inventoryDeviceScope, connectionDigest } from '../inventory-sync/connec
 import { pickingFilename } from './picking-workbook'
 import { PublicError } from '../contracts/errors'
 import { ManualFactory } from './manual-factory'
+import { fulfillmentRules, saveFulfillmentRule } from './fulfillment-rules'
+import { FulfillmentPackages } from './fulfillment-package'
 
 export const orderSortingRoutes = new Hono<AppEnv>()
 orderSortingRoutes.route('/pack', packOrdersRoutes)
+orderSortingRoutes.get('/fulfillment-rules', async (c) => c.json(await fulfillmentRules(c.env.DB)))
+orderSortingRoutes.get('/fulfillment-rules/pending/:date', async (c) => {
+  if (c.var.actor.role !== 'admin') throw new PublicError('FORBIDDEN', '仅管理员可查看待补分拣规则。', 403)
+  return c.json(await new FulfillmentPackages(c.env).pendingRules(c.req.param('date')))
+})
+orderSortingRoutes.post('/fulfillment-rules', async (c) => {
+  if (c.var.actor.role !== 'admin') throw new PublicError('FORBIDDEN', '仅管理员可保存分拣规则。', 403)
+  return c.json(await saveFulfillmentRule(c.env.DB, await c.req.json()))
+})
 orderSortingRoutes.get('/state', async (c) => c.json(await new OrderSorting(c.env).state()))
 orderSortingRoutes.get('/history', async (c) => {
   const time = c.req.query('time'),

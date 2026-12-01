@@ -12,9 +12,30 @@ function primitive(value: CellValue | undefined): Cell {
   return null
 }
 
+export const isPackOrderDate = (date: string) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false
+  const parsed = new Date(`${date}T00:00:00Z`)
+  return Number.isFinite(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === date
+}
+
+const beijingCalendar = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+})
+
+export const beijingPackDate = (time: number | Date) => beijingCalendar.format(time)
+
+export function packDateFromFilename(filename: string, required = false) {
+  const dates = Array.from(filename.matchAll(/(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)/g), (match) => match[0])
+  const date = dates.at(0)
+  if ((!date && required) || dates.length > 1 || (date && !isPackOrderDate(date)))
+    throw new PublicError('INVALID_INPUT', '订单文件名须包含一个有效日期（YYYY-MM-DD）。', 400)
+  return date
+}
+
 export async function parsePackSource(
   bytes: Uint8Array,
   warehouse: string,
+  filenameDate?: string,
 ): Promise<{ order: OrderInput; snapshot: string }> {
   try {
     // Same native document entry/Workers stream alias as template-server.ts.
@@ -25,22 +46,32 @@ export async function parsePackSource(
     if (!sheet || sheet.rowCount > 10006 || sheet.columnCount > 200) throw new Error()
     const cell = (address: string) => primitive(sheet.getCell(address).value)
     if (String(cell('A3') ?? '').trim() !== `Warehouse: ${warehouse}`) throw new Error()
-    const date = /^Shipout:\s*(\d{4}-\d{2}-\d{2})(?:\s|$)/.exec(String(cell('A4') ?? ''))?.[1]
-    if (!date || new Date(`${date}T00:00:00Z`).toISOString().slice(0, 10) !== date) throw new Error()
+    const shipout = /^Shipout:\s*(\d{4}-\d{2}-\d{2})(?:\s|$)/.exec(String(cell('A4') ?? ''))?.[1]
+    if (!shipout || !isPackOrderDate(shipout)) throw new Error()
     const headers = ['Product title', 'SKU', 'FNSKU', 'Transfer Id', 'Units']
     if (headers.some((h, i) => primitive(sheet.getCell(6, i + 1).value) !== h)) throw new Error()
     const rows: OrderRow[] = []
+    let blankAfterOrder = false
+    let trailingNotes = false
     for (let index = 7; index <= sheet.rowCount; index++) {
       const source = sheet.getRow(index)
       let nonempty = false
       source.eachCell((c) => {
         if (primitive(c.value) !== null) nonempty = true
       })
-      if (!nonempty) continue
+      if (!nonempty) {
+        blankAfterOrder = rows.length > 0
+        continue
+      }
       const [title, sku, fnsku, transfer, units] = Array.from({ length: 5 }, (_, i) =>
         primitive(source.getCell(i + 1).value),
       )
+      if (blankAfterOrder && [sku, fnsku, transfer, units].every((value) => value === null)) {
+        trailingNotes = true
+        continue
+      }
       if (
+        trailingNotes ||
         typeof sku !== 'string' ||
         !sku.trim() ||
         sku.length > 512 ||
@@ -56,6 +87,7 @@ export async function parsePackSource(
       )
         throw new Error()
       rows.push([title, sku, fnsku, transfer, units])
+      blankAfterOrder = false
     }
     const totals = /^Orders:\s*(\d+)\s*,?\s*SKUs:\s*(\d+)\s*,?\s*Units:\s*(\d+)\s*$/.exec(
       String(cell('A2') ?? ''),
@@ -83,7 +115,7 @@ export async function parsePackSource(
       }),
     )
     if (new TextEncoder().encode(snapshot).length > 4_000_000) throw new Error()
-    return { order: { date, rows }, snapshot }
+    return { order: { date: filenameDate ?? shipout, rows }, snapshot }
   } catch {
     throw new PublicError(
       'INVALID_INPUT',

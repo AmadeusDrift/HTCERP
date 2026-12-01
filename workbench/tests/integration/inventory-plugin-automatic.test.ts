@@ -110,6 +110,7 @@ it('rejects 11-row automatic batches and mismatched CSV checksum without releasi
 })
 it('resumes preflight for a 2,900-row file and only hands out one permit', async () => {
   const h = await harness(undefined, 2900)
+  h.job.filename = 'receive-2900SKU-14500PCS-040000-72dc394b.csv'
   h.job.bulk = true
   await h.connector.poll()
   expect(h.calls.find((c) => c.path === 'automatic/claim')?.body).toEqual({ bulk: true })

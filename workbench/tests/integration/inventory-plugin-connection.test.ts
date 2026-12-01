@@ -10,6 +10,7 @@ function harness(initial: any = {}) {
   let state = structuredClone(initial)
   const calls: any[] = []
   let lost = '',
+    downgrade = false,
     tabs = [{ id: 3, url: 'https://htcerp.app/settings?tab=inventory' }],
     current = session
   const context: any = { URL, TextEncoder, Date, Uint8Array }
@@ -44,6 +45,7 @@ function harness(initial: any = {}) {
               grantId: '123e4567-e89b-42d3-a456-426614174000',
               expiresAt: Date.now() + 120000,
               scope,
+              ...(Object.hasOwn(current, 'capability') ? { capability: (current as any).capability } : {}),
             },
           }
         },
@@ -58,6 +60,7 @@ function harness(initial: any = {}) {
         scope,
         mode: 'SIMULATION',
         pollSeconds: 60,
+        ...(!downgrade && Object.hasOwn(current, 'capability') ? { capability: (current as any).capability } : {}),
       }
     },
   })
@@ -71,11 +74,29 @@ function harness(initial: any = {}) {
     session: (s: any) => {
       current = s
     },
+    downgrade: () => { downgrade = true },
     tabs: (v: any) => {
       tabs = v
     },
   }
 }
+it('accepts an explicitly scoped operator session and preserves that boundary through connect', async () => {
+  const scoped = { ...session, actor: { id: 'gandy', displayName: 'gandy', role: 'operator' }, capability: 'pack_orders' }
+  const h = harness()
+  h.session(scoped)
+  expect(await h.api.detect()).toEqual({ ...scoped, status: 'ready' })
+  await h.api.connect({ name: 'Pack orders' })
+  expect(h.state().capability).toBe('pack_orders')
+  expect(h.calls.find(c => c.operation === 'connect').input.capability).toBe('pack_orders')
+  const downgrade = harness()
+  downgrade.session(scoped)
+  downgrade.downgrade()
+  await expect(downgrade.api.connect({ name: 'Pack orders' })).rejects.toThrow()
+  expect(downgrade.state().token).toBeUndefined()
+  const unscoped = harness()
+  unscoped.session({ ...session, actor: scoped.actor })
+  expect(await unscoped.api.detect()).toEqual({ status: 'protocol' })
+})
 it('detects without authorizing and never exposes a proof or token', async () => {
   const h = harness()
   expect(h.api).toBeDefined()

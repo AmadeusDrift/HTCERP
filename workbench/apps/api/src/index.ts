@@ -8,6 +8,7 @@ import { comparisons } from '../../../packages/amazon/routes'
 import { investigationRoutes } from '../../../packages/assistant/investigation-routes'
 import { assistantRoutes } from '../../../packages/assistant/routes'
 import { catalog } from '../../../packages/catalog'
+import { captainRoutes } from '../../../packages/captainbi/routes'
 import { reviewRoutes } from '../../../packages/connections/reviews'
 import { connections } from '../../../packages/connections/routes'
 import { positions } from '../../../packages/contracts/accounts'
@@ -23,7 +24,9 @@ import { operationsRoutes } from '../../../packages/operations/routes'
 import { partnerAdmin, partnerRoutes } from '../../../packages/partner-api/routes'
 import { personalRoutes } from '../../../packages/personal/routes'
 import { images } from '../../../packages/research-images/routes'
+import { softwarePage } from '../../../packages/software-releases/page'
 import { storeSalesRoutes } from '../../../packages/store-sales/routes'
+import { exportRoutes } from '../../../packages/store-sales/export-routes'
 import { titleAudit } from '../../../packages/title-audit/routes'
 import { weeklyFeedbackRoutes } from '../../../packages/weekly-feedback/routes'
 import { type Actor, accessRole, requiredRole } from './access'
@@ -49,6 +52,8 @@ export const rpc = { session }
 export type WorkbenchRpc = typeof rpc
 const rpcHandler = new RPCHandler(rpc)
 
+app.get('/software', softwarePage)
+app.get('/software/', (c) => c.redirect('/software', 301))
 app.use('/api/*', async (c, next) => {
   c.set('requestId', crypto.randomUUID())
   c.header('Cache-Control', 'no-store')
@@ -66,8 +71,10 @@ const small = sizeLimit(16 * 1024),
   imageLimit = sizeLimit(220_000)
 const chatLimit = sizeLimit(244_000)
 const sortingLimit = sizeLimit(18_000_000)
+const dispatchLimit = sizeLimit(1_500_000)
 app.use('/api/*', (c, next) => {
-  if(/^\/api\/order-sorting\/(config|preview|run)$/.test(c.req.path))return sortingLimit(c,next)
+  if(/^\/api\/order-sorting\/(config|preview|run|pack\/manual-import)$/.test(c.req.path))return sortingLimit(c,next)
+  if (/^\/api\/order-sorting\/pack\/days\/[^/]+\/dispatch(?:\/skip)?$/.test(c.req.path)) return dispatchLimit(c, next)
   if (/^\/api\/inventory-device\/pack-orders\/(?:import|[a-f\d-]{36}\/labels)$/.test(c.req.path)) return sortingLimit(c,next)
   if (/^\/api\/assistant\/conversations\/[\w-]+\/(?:turns|investigations)$/.test(c.req.path))
     return chatLimit(c, next)
@@ -123,6 +130,7 @@ app.all('/api/rpc/*', async (c) => {
   return result.matched ? result.response : c.notFound()
 })
 app.route('/api', comparisons)
+app.route('/api/connections/captainbi', captainRoutes)
 app.route('/api', connections)
 app.route('/api', reviewRoutes)
 app.route('/api', images)
@@ -131,6 +139,7 @@ app.route('/api', operationsRoutes)
 app.route('/api', dailyRoutes)
 app.route('/api', adminReportRoutes)
 app.route('/api', storeSalesRoutes)
+app.route('/api/operations-exports', exportRoutes)
 app.route('/api/title-audit',titleAudit)
 app.route('/api/weekly-feedback', weeklyFeedbackRoutes)
 app.route('/api/group-notifications', groupNotificationRoutes)

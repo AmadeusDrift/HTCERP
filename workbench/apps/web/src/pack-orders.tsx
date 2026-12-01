@@ -28,12 +28,12 @@ function save(bytes: Uint8Array, name: string, type: string) {
   link.remove()
   setTimeout(() => URL.revokeObjectURL(url), 30000)
 }
-export function PackOrdersPanel() {
+export function PackOrdersPanel({ historyOnly = false }: { historyOnly?: boolean } = {}) {
   const location = useLocation(),
     hint = location.params.get('packBatch')
   const listing = useData<Page>('/order-sorting/pack/batches')
   const [selected, setSelected] = useState<string | null>(
-    hint && /^[a-f\d-]{36}$/i.test(hint) ? hint : null,
+    !historyOnly && hint && /^[a-f\d-]{36}$/i.test(hint) ? hint : null,
   )
   const [batch, setBatch] = useState<PackBatch | null>(null),
     [error, setError] = useState<Error | null>(null),
@@ -158,6 +158,7 @@ export function PackOrdersPanel() {
   const groups = (all ? preview?.groups : batch?.plan?.groups) ?? []
   const units = groups.reduce((sum, group) => sum + group.units, 0)
   const count = groups.reduce((sum, group) => sum + group.raw.length, 0)
+  const records = [...(listing.data?.batches ?? []), ...older].filter(batch => !historyOnly || batch.batchNumber == null)
   async function groupFile(name: string, kind: '分拣表' | 'SKU标签' | '带图备货单') {
     if (!batch) return
     const group = groups.find((item) => item.name === name)!
@@ -475,7 +476,7 @@ export function PackOrdersPanel() {
           <div className="panel-body">
             {listing.isLoading ? (
               <Loading />
-            ) : !listing.data?.batches.length ? (
+            ) : !records.length ? (
               <p className="muted">尚无 Pack 自动导入批次。</p>
             ) : (
               <div className="table-wrap">
@@ -489,7 +490,7 @@ export function PackOrdersPanel() {
                     </tr>
                   </thead>
                   <tbody>
-                    {[...listing.data.batches, ...older].map((item) => (
+                    {records.map((item) => (
                       <tr key={item.id}>
                         <td>
                           {item.date}

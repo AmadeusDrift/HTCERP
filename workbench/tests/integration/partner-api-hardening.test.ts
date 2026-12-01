@@ -14,6 +14,62 @@ const since = '2026-11-15T00:00:00.000Z'
 const until = '2026-11-15T00:30:00.000Z'
 const midpoint = '2026-11-15T00:15:00.000Z'
 
+it('queries and downloads the same cached main image through the independently gated partner routes', async () => {
+  const { db, env } = investigationFixture()
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')
+  const objects = new Map<string, Uint8Array>()
+  const bindings = {
+    ...env, SP_CLIENT_ID: 'app', SP_CLIENT_SECRET: 'secret', SP_REFRESH_TOKEN: 'refresh',
+    ARCHIVE: {
+      get: async (key: string) => {
+        const bytes = objects.get(key)
+        return bytes ? { size: bytes.length, arrayBuffer: async () => Uint8Array.from(bytes).buffer } : null
+      },
+      put: async (key: string, bytes: Uint8Array) => { objects.set(key, bytes.slice()) },
+    },
+  }
+  const upstream = vi.fn(async (input: URL | string) => {
+    const url = new URL(String(input))
+    if (url.hostname === 'api.amazon.com') return Response.json({ access_token: 'token' })
+    if (url.hostname === 'm.media-amazon.com') return new Response(png)
+    if (url.pathname.includes('/listings/'))
+      return Response.json({ sku: 'MAIN-SKU', summaries: [{ marketplaceId: market, asin: 'B000000079' }] })
+    return Response.json({ asin: 'B000000079', images: [{ marketplaceId: market, images: [
+      { variant: 'MAIN', link: 'https://m.media-amazon.com/full.png', height: 1600 },
+    ] }] })
+  })
+  vi.stubGlobal('fetch', upstream)
+  try {
+    db.exec("INSERT INTO title_audit_store(singleton,seller) VALUES(1,'SELLERTEST')")
+    const store = new PartnerStore(env.DB)
+    const client = await store.create('image fixture', 7, (await sourceConnection(bindings)).identity)
+    const request = (path: string) => app.request('https://htcerp.app/api/partner/v1' + path, {
+      headers: { authorization: 'Bearer ' + client.token },
+    }, bindings)
+    expect((await request('/product-image?sku=MAIN-SKU')).status).toBe(403)
+    expect(upstream).not.toHaveBeenCalled()
+    await store.setPermission(client.id, 'images.read', true)
+    expect((await request('/product-image?sku=MAIN-SKU&asin=B000000079')).status).toBe(400)
+    const meta = await request('/product-image?sku=MAIN-SKU')
+    expect(meta.status).toBe(200)
+    expect(await meta.json()).toMatchObject({
+      sku: 'MAIN-SKU', asin: 'B000000079', content_type: 'image/png', width: 1, height: 1,
+      download_path: '/api/partner/v1/product-image/download?sku=MAIN-SKU',
+    })
+    const lookupCalls = upstream.mock.calls.length
+    const download = await request('/product-image/download?asin=b000000079')
+    expect(download.status).toBe(200)
+    expect(download.headers.get('Content-Type')).toBe('image/png')
+    expect(new Uint8Array(await download.arrayBuffer())).toEqual(Uint8Array.from(png))
+    expect(upstream).toHaveBeenCalledTimes(lookupCalls)
+    await store.setPermission(client.id, 'images.read', false)
+    expect((await request('/product-image/download?asin=B000000079')).status).toBe(403)
+  } finally {
+    vi.unstubAllGlobals()
+    db.close()
+  }
+})
+
 it('splits a crowded listing window and resumes each half without skipping or crossing its boundary', async () => {
   const { db, env } = investigationFixture()
   try {
@@ -137,6 +193,8 @@ it('forwards upstream Retry-After and blocks further Amazon calls until that win
     const url = 'https://htcerp.app/api/partner/v1/orders?' + new URLSearchParams({ since, until })
     const request = () =>
       app.request(url, { headers: { authorization: 'Bearer ' + grant.token } }, bindings)
+    db.prepare('INSERT INTO partner_quota VALUES(?,?,?,?)').run(grant.id, 'requests', Math.floor(Date.now() / 60000), 60)
+    db.prepare('INSERT INTO partner_orders_budget VALUES(1,0,0.0056,?,0)').run(Date.now())
     const first = await request()
     expect(first.status).toBe(429)
     expect(first.headers.get('Retry-After')).toBe('37')

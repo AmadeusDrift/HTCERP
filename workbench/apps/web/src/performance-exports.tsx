@@ -1,0 +1,369 @@
+import { Boxes, ClipboardList, Download } from 'lucide-react'
+import { useState } from 'react'
+import { ErrorBox, Loading, Panel, useAccess, useData, useWrite } from './ui'
+import './performance-exports.css'
+
+type Status = {
+  shop: string
+  through: string | null
+  snapshot: string | null
+  size: number
+  inventoryReportCreatedAt?: string | null
+  inventoryCachedAt?: string | null
+  inventoryRefreshState?: 'queued' | 'running' | 'complete' | 'failed' | null
+  inventoryStockThrough?: string | null
+  first: string
+  last: string
+  today: string
+  yesterday: string
+}
+const beijing = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+})
+
+function CsvButton({ url, label }: { url: string | null; label: string }) {
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  async function save() {
+    if (!url || busy) return
+    setBusy(true)
+    setMessage('')
+    try {
+      const response = await fetch(url)
+      if (!response.ok || !response.headers.get('content-type')?.includes('text/csv')) {
+        const detail = await response.json().catch(() => null)
+        throw new Error(
+          detail &&
+            typeof detail === 'object' &&
+            'message' in detail &&
+            typeof detail.message === 'string'
+            ? detail.message
+            : '下载失败，请刷新后重试。',
+        )
+      }
+      const href = URL.createObjectURL(await response.blob())
+      const link = document.createElement('a')
+      link.href = href
+      const disposition = response.headers.get('content-disposition') ?? ''
+      const extended = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
+      link.download = extended
+        ? decodeURIComponent(extended)
+        : disposition.match(/filename="([^"]+)"/)?.[1] || 'report.csv'
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      setTimeout(() => URL.revokeObjectURL(href), 60000)
+      setMessage('已发送至浏览器下载')
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : '下载失败，请重试。')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="perf-export-action">
+      <button type="button" className="btn" disabled={!url || busy} onClick={save}>
+        <Download size={15} />
+        {busy ? '正在下载…' : label}
+      </button>
+      <small role="status">{message}</small>
+    </div>
+  )
+}
+
+function AmazonExports({ selectedDay }: { selectedDay: string | null }) {
+  const result = useData<Status>('/operations-exports/status', true, 60000)
+  const [chosen, choose] = useState<string | null>(null)
+  const s = result.data
+  const day = chosen ?? selectedDay ?? s?.last ?? ''
+  const valid = (d: string) => !!s?.first && d >= s.first && d <= s.last
+  return (
+    <>
+      {result.isError ? (
+        <ErrorBox error={result.error} retry={() => void result.refetch()} />
+      ) : !s ? (
+        <Loading />
+      ) : (
+        <div className="perf-export-rows">
+          <div className="perf-export-filters">
+            亚马逊直连店铺 · <strong>{s.shop}</strong>
+          </div>
+          <div className="perf-export-row">
+            <ClipboardList size={19} />
+            <div className="perf-export-info">
+              <strong>Haul 订单明细</strong>
+              <small>
+                {s.through
+                  ? '同步至 ' + beijing.format(new Date(s.through)) + '（北京时间）'
+                  : '等待订单同步'}
+              </small>
+            </div>
+            <div className="perf-export-date">
+              <label>
+                美西经营日
+                <input
+                  type="date"
+                  value={day}
+                  min={s.first}
+                  max={s.last}
+                  onChange={(e) => choose(e.target.value)}
+                />
+              </label>
+              {[
+                [s.today, '今天'],
+                [s.yesterday, '昨天'],
+              ].map(([d, text]) => (
+                <button
+                  className="btn"
+                  type="button"
+                  key={text}
+                  disabled={!valid(d)}
+                  aria-pressed={day === d}
+                  onClick={() => choose(d)}
+                >
+                  {text}
+                </button>
+              ))}
+            </div>
+            <CsvButton
+              key={day}
+              label="下载订单 CSV"
+              url={valid(day) ? '/api/operations-exports/orders.csv?day=' + day : null}
+            />
+          </div>
+          <div className="perf-export-row">
+            <Boxes size={19} />
+            <div className="perf-export-info">
+              <strong>FBA 库存报表</strong>
+              <small>{s.inventoryRefreshState === 'running' || s.inventoryRefreshState === 'queued'
+                ? '正在更新完整报告，可下载当前缓存'
+                : s.inventoryRefreshState === 'failed' ? '本轮完整报告未完成，可下载最近可用缓存' : null}</small>
+              {s.inventoryStockThrough && <small>补库可售增量已查至 {beijing.format(new Date(s.inventoryStockThrough))}（香港时间）</small>}
+              {s.snapshot ? (
+                <>
+                  <small>
+                    {s.inventoryReportCreatedAt
+                      ? '亚马逊创建于 ' +
+                        beijing.format(new Date(s.inventoryReportCreatedAt)) +
+                        '（北京时间）'
+                      : '报告创建时间未记录'}
+                  </small>
+                  <small>
+                    {s.inventoryCachedAt
+                      ? 'ERP 缓存于 ' + beijing.format(new Date(s.inventoryCachedAt)) + '（北京时间） · '
+                      : '已缓存 · '}
+                    {(s.size / 1048576).toFixed(1)} MB
+                  </small>
+                </>
+              ) : (
+                <small>等待库存报告缓存</small>
+              )}
+            </div>
+            <CsvButton
+              label="下载库存 CSV"
+              url={s.snapshot ? '/api/operations-exports/inventory.csv' : null}
+            />
+          </div>
+        </div>
+      )}
+    </>
+  )
+}
+
+type Shop = { id: number; title: string; overlap: number }
+type CacheInfo = { pages: number; complete: boolean; mode?: 'amazon-cache' | 'paused' }
+function CaptainStoreReports({
+  stores,
+  yesterday,
+  initialDay,
+  initialStore,
+  showAmazon,
+}: {
+  stores: Shop[]
+  yesterday: string
+  initialDay: string | null
+  initialStore: string | null
+  showAmazon: () => void
+}) {
+  const { admin } = useAccess()
+  const [shop, selectShop] = useState(Number(initialStore) || 0)
+  const store = stores.find((s) => s.id === shop) ?? stores[0]
+  const [day, setDay] = useState(initialDay && initialDay <= yesterday ? initialDay : yesterday)
+  if (!store) return <p className="panel-body">尚无已授权的船长美国站店铺。</p>
+  return (
+    <>
+      <div className="perf-export-date perf-export-filters">
+        <label>
+          船长美国站店铺
+          <select value={store.id} onChange={(e) => selectShop(Number(e.target.value))}>
+            {stores.map((s) => (
+              <option value={s.id} key={s.id}>
+                {s.title}
+                {s.overlap ? ' · 同时接入 SP-API' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          美西日期
+          <input type="date" value={day} max={yesterday} onChange={(e) => setDay(e.target.value)} />
+        </label>
+      </div>
+      {day && day <= yesterday ? (
+        <CaptainDay
+          key={store.id + ':' + day}
+          store={store}
+          day={day}
+          admin={admin}
+          showAmazon={showAmazon}
+        />
+      ) : (
+        <p className="panel-body">请选择已经结束的美西日期。</p>
+      )}
+    </>
+  )
+}
+function CaptainDay({
+  store,
+  day,
+  admin,
+  showAmazon,
+}: {
+  store: Shop
+  day: string
+  admin: boolean
+  showAmazon: () => void
+}) {
+  const path = '/operations-exports/captain/' + store.id
+  const info = useData<{ orders: CacheInfo; inventory: CacheInfo }>(
+    path + '/status?day=' + day,
+    true,
+    60000,
+  )
+  const sync = useWrite<{ busy?: boolean }>(() => {
+    void info.refetch()
+  })
+  if (info.isError) return <ErrorBox error={info.error} retry={() => void info.refetch()} />
+  if (!info.data) return <Loading />
+  return (
+    <>
+      {(['orders', 'inventory'] as const).map((kind) => {
+        const cached = info.data[kind],
+          orders = kind === 'orders',
+          label = orders ? '订单' : '库存'
+        if (cached.mode) {
+          return (
+            <div className="perf-export-row" key={kind}>
+              <Boxes size={19} />
+              <div className="perf-export-info">
+                <strong>船长 FBA 库存</strong>
+                <small>
+                  {store.title} · {cached.mode === 'paused' ? '库存已暂停' : '使用亚马逊库存缓存'}
+                </small>
+              </div>
+              {cached.mode === 'amazon-cache' && (
+                <button className="btn" type="button" onClick={showAmazon}>
+                  查看亚马逊缓存
+                </button>
+              )}
+            </div>
+          )
+        }
+        return (
+          <div className="perf-export-row" key={kind}>
+            {orders ? <ClipboardList size={19} /> : <Boxes size={19} />}
+            <div className="perf-export-info">
+              <strong>{orders ? '船长整店订单' : '船长 FBA 库存变动'}</strong>
+              <small>
+                {store.title} · {day} ·{' '}
+                {cached.pages
+                  ? (cached.complete ? '已读完' : '部分缓存') + '（' + cached.pages + ' 页）'
+                  : '还没有缓存'}
+              </small>
+              {!orders && <small>仅含当天更新的库存记录。可售、预留、在途等字段按船长口径导出。</small>}
+            </div>
+            {admin && !cached.complete && (
+              <button
+                className="btn"
+                disabled={sync.isPending}
+                onClick={() => sync.mutate({ path: path + '/cache', body: { kind, day } })}
+              >
+                {sync.isPending ? '读取中…' : '缓存下一页（占用额度）'}
+              </button>
+            )}
+            <CsvButton
+              label={'下载' + (!cached.complete && cached.pages ? '部分' : '') + label + ' CSV'}
+              url={cached.pages ? '/api' + path + '/' + kind + '.csv?day=' + day : null}
+            />
+          </div>
+        )
+      })}
+      {sync.isError && <ErrorBox error={sync.error} />}
+    </>
+  )
+}
+function CaptainExports({
+  day,
+  store,
+  showAmazon,
+}: {
+  day: string | null
+  store: string | null
+  showAmazon: () => void
+}) {
+  const directory = useData<{ stores: Shop[]; yesterday: string }>('/operations-exports/captain/stores')
+  if (directory.isError)
+    return <ErrorBox error={directory.error} retry={() => void directory.refetch()} />
+  return directory.data ? (
+    <CaptainStoreReports
+      {...directory.data}
+      initialDay={day}
+      initialStore={store}
+      showAmazon={showAmazon}
+    />
+  ) : (
+    <Loading />
+  )
+}
+export function PerformanceExports({
+  selectedDay,
+  captainView,
+  initialStore,
+}: {
+  selectedDay: string | null
+  captainView: boolean
+  initialStore: string | null
+}) {
+  const [source, setSource] = useState(captainView ? 'captain' : 'amazon')
+  return (
+    <Panel
+      title="运营报表下载"
+      className="perf-exports"
+      extra={
+        <div className="perf-export-date" aria-label="报表数据来源">
+          <button className="btn" aria-pressed={source === 'amazon'} onClick={() => setSource('amazon')}>
+            亚马逊 SP-API
+          </button>
+          <button
+            className="btn"
+            aria-pressed={source === 'captain'}
+            onClick={() => setSource('captain')}
+          >
+            船长 BI
+          </button>
+        </div>
+      }
+    >
+      {source === 'amazon' ? (
+        <AmazonExports selectedDay={selectedDay} />
+      ) : (
+        <CaptainExports day={selectedDay} store={initialStore} showAmazon={() => setSource('amazon')} />
+      )}
+    </Panel>
+  )
+}

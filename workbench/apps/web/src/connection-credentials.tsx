@@ -20,6 +20,10 @@ const providers = {
       SP_REFRESH_TOKEN: 'Refresh Token',
     },
   },
+  captainbi: {
+    name: '船长 BI 开放平台',
+    fields: { CAPTAINBI_APP_ID: 'App ID', CAPTAINBI_APP_SECRET: 'App Secret' },
+  },
   openrouter: {
     name: 'OpenRouter',
     fields: { OPENROUTER_API_KEY: 'API Key' },
@@ -32,12 +36,14 @@ export function ConnectionCredentials({
   provider,
   configured,
   available,
+  disabled = false,
   slots,
   onSaved,
 }: {
   provider: CredentialProvider
   configured: boolean
   available: boolean
+  disabled?: boolean
   slots?: GeekSlot[]
   onSaved: () => void
 }) {
@@ -101,7 +107,7 @@ export function ConnectionCredentials({
       <button
         type="button"
         aria-haspopup="dialog"
-        disabled={!available}
+        disabled={!available || disabled}
         title={available ? undefined : '服务端尚未启用凭据保存'}
         onClick={() => {
           setError('')

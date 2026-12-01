@@ -615,6 +615,22 @@ try {
   assert.equal((await json('/group-notifications/services/daily-sales', { groupId: sales.id }, ownerCookie)).status, 409)
   assert.equal((await json('/group-notifications/services/daily-sales', { groupId: group.id }, ownerCookie)).status, 409)
   const salesDate = '2026-11-13'
+  const salesCredentials = await db.prepare("SELECT nonce FROM connection_credentials WHERE provider='amazon'").first()
+  const salesRevision = createHash('sha256').update(JSON.stringify([
+    salesCredentials.nonce, 'fixture-id', 'fixture-secret', 'fixture-refresh',
+  ])).digest('hex')
+  const cacheStart = '2026-11-13T08:00:00.000Z'
+  const cacheEnd = '2026-11-14T08:00:00.000Z'
+  await db.prepare("INSERT INTO performance_sync_state VALUES('SELLERA',?,?,?,?)")
+    .bind(salesRevision, cacheStart, cacheEnd, cacheEnd).run()
+  const cachedLine = db.prepare(`INSERT INTO performance_order_lines
+    (seller,connection_revision,order_id,item_id,purchased_at,updated_at,sku,title,quantity,cancelled,raw_json,observed_at)
+    VALUES('SELLERA',?,'cached-order',?,?,?,?,'Fixture product',?,0,'{}',?)`)
+  await db.batch([
+    ['C-JIT-01', 3], ['C-02', 1], ['COLLECTION-J1T-1', 2], ['HUNI-01', 2],
+    ['B.JA-01', 1], ['LAFA-DX-XCAR', 1], ['unassigned', 1],
+  ].map(([sku, quantity], index) => cachedLine.bind(salesRevision, String(index), cacheStart, cacheStart, sku, quantity, cacheEnd)))
+  const beforeSales = salesWindows.length
   async function runSales(mode) {
     const salesTick = Date.parse(mode === 'slot' ? '2026-11-13T15:00:00Z' : '2026-11-14T08:00:00Z')
     const id = mode === 'auto' ? 'daily-sales-auto-' + salesDate
@@ -630,6 +646,7 @@ try {
     assert.fail('Daily sales workflow did not complete')
   }
   await runSales('preview')
+  assert.equal(salesWindows.length, beforeSales)
   assert.deepEqual(salesMessages, [])
   const salesReport = await admin('/group-notifications/daily-sales')
   assert.equal(salesReport.run.status, 'ready')
@@ -669,9 +686,7 @@ try {
   assert.equal((await json('/group-notifications/services/infringement', { groupId: sales.id }, ownerCookie)).status, 409)
   const beforeAuto = salesWindows.length
   await runSales('auto')
-  assert.deepEqual(salesWindows.slice(beforeAuto), [
-    ['2026-11-13T08:00:00.000Z', '2026-11-14T08:00:00.000Z'],
-  ])
+  assert.equal(salesWindows.length, beforeAuto)
   const cumulative = (await admin('/group-notifications/daily-sales')).preview
   assert.equal(cumulative, salesMessages[0].text.content)
   const backfillId = 'daily-sales-backfill-' + salesDate
@@ -686,24 +701,23 @@ try {
   await runScan(tick + 90 * 60000)
   const beforeSlot = salesWindows.length
   await runSales('slot')
-  assert.equal(salesMessages.length, 3)
+  assert.equal(salesMessages.length, 4)
   assert.match(cumulative, /^【美国站 Haul U2 时段销量】\n2026-11-13 16:00 至 2026-11-14 16:00（北京时间）\nHaul U2 总计｜11 件（比昨天同期增加 10\.0%，比去年同期增加 37\.5%）/)
   assert.match(cumulative, /其中 JIT｜5 件（45\.5%）（比昨天同期增加 25\.0%）/)
   assert.match(cumulative, /　　集美｜2 件（18\.2%）｜占总 JIT 40\.0%/)
   assert.ok(Buffer.byteLength(cumulative) < 2048)
   assert.deepEqual(salesMessages[0].text.mentioned_list, ['@all'])
-  assert.deepEqual(salesMessages[1], {
+  assert.match(salesMessages[1].text.content, /^【销量排行榜｜美国站 Haul U2 · JIT TOP 20】/)
+  assert.deepEqual(salesMessages[2], {
     msgtype: 'text', text: { content: salesReport.preview },
   })
-  assert.deepEqual(salesWindows.slice(beforeSlot), [
-    ['2026-11-13T08:00:00.000Z', '2026-11-13T15:00:00.000Z'],
-  ])
-  assert.match(salesMessages[2].text.content, /^【美国站 Haul U2 时段销量】\n2026-11-13 16:00 至 2026-11-13 23:00（北京时间）\nHaul U2 总计｜11 件（昨天同期暂无数据，比去年同期增加 37\.5%）/)
+  assert.equal(salesWindows.length, beforeSlot)
+  assert.match(salesMessages[3].text.content, /^【美国站 Haul U2 时段销量】\n2026-11-13 16:00 至 2026-11-13 23:00（北京时间）\nHaul U2 总计｜11 件（昨天同期暂无数据，比去年同期增加 37\.5%）/)
   assert.equal(await db.prepare("SELECT quantity FROM daily_sales_year_baselines WHERE sale_date='2025-11-13' AND hours=7").first(), null)
   assert.equal(calls.filter(path => path === '/sales/v1/orderMetrics').length, 0)
-  assert.match(salesMessages[2].text.content, /其中 JIT｜5 件（45\.5%）（昨天同期暂无数据）/)
-  assert.doesNotMatch(salesMessages[2].text.content, /销量日报】/)
-  assert.deepEqual(salesMessages[2].text.mentioned_list, ['@all'])
+  assert.match(salesMessages[3].text.content, /其中 JIT｜5 件（45\.5%）（昨天同期暂无数据）/)
+  assert.doesNotMatch(salesMessages[3].text.content, /销量日报】/)
+  assert.deepEqual(salesMessages[3].text.mentioned_list, ['@all'])
   const afterSlot = await admin('/group-notifications/daily-sales')
   assert.equal(afterSlot.delivery.status, 'sent')
   assert.equal(afterSlot.preview, salesReport.preview)

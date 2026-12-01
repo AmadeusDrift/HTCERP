@@ -17,6 +17,7 @@ export interface ConnectionBindings extends Credentials, Partial<Record<SlotBind
   CONNECTIONS_KEY?: string
   GEEKBI_CONFIGURED?: string
   OPENROUTER_CONFIGURED?: string
+  CAPTAINBI_DAILY_LIMIT?: string
 }
 export const isProvider = (name: string): name is Provider => Object.hasOwn(fields, name)
 type VaultBindings = Pick<ConnectionBindings, 'CONNECTIONS_KEY'>

@@ -2,6 +2,7 @@
 (() => {
   'use strict';
   const MAX = 12000000;
+  const FULFILLMENT_QUERY = '?workflow=fulfillment';
   const fail = () => { throw new Error('Pack export does not match the current order list'); };
   const text = value => typeof value === 'string' && value.length > 0 && value.length <= 4096;
   function snapshot(rows) {
@@ -23,14 +24,25 @@
     return { baseUrl: state.baseUrl, deviceId: state.deviceId, sellerAccountId: state.scope?.sellerAccountId, marketplaceId: state.scope?.marketplaceId, warehouseCode: state.scope?.warehouseCode };
   }
   const active = (state, record) => Boolean(state.token && state.scope?.warehouseCode === 'A1C5' && same(identity(state), record.identity));
+  const needsPolling = record => Boolean(record.error) || record.batch?.labelSource !== 'AMAZON_API' || (record.batch.fulfillmentMode !== 'C_GROUP' && record.batch.state === 'LABELS_PENDING');
+  const rowFields = ['sku', 'fnsku', 'transferId', 'units'];
+  const rowIdentity = row => JSON.stringify(rowFields.map(key => row[key]));
   function validateBatch(batch, record) {
     if (batch?.labelSource !== 'AMAZON_API') throw new Error('ERP_UPGRADE_REQUIRED');
-    if (!batch || !text(batch.id) || !/^[\w-]+$/.test(batch.id) || !['LABELS_PENDING','READY','NO_NEW'].includes(batch.state) || batch.totalRows !== record.rows.length || !Array.isArray(batch.labels) || !Number.isInteger(batch.newRows) || batch.labels.length !== batch.newRows) fail();
+    if (!text(batch.id) || !/^[\w-]+$/.test(batch.id) || !['LABELS_PENDING','READY','NO_NEW'].includes(batch.state) || !Array.isArray(batch.labels) || !Number.isInteger(batch.newRows) || batch.labels.length !== batch.newRows) fail();
     if (record.batch && record.batch.id !== batch.id) fail();
+    const archive = batch.fulfillmentMode === 'C_GROUP';
+    const submitted = archive ? new Set(record.rows.map(rowIdentity)) : null;
+    // A replay can carry canonical archive positions from a reordered XLSX with different duplicate counts.
+    if (archive) {
+      if (!Number.isInteger(batch.totalRows) || batch.totalRows > 10000 || batch.totalRows < submitted.size || batch.newRows > submitted.size) fail();
+    } else if (batch.totalRows !== record.rows.length) fail();
     const seen = new Set();
     for (const slot of batch.labels) {
-      const row = record.rows[slot.rowIndex];
-      if (!Number.isInteger(slot.rowIndex) || seen.has(slot.rowIndex) || !row || !['sku','fnsku','transferId','units'].every(key => row[key] === slot[key]) || typeof slot.received !== 'boolean') fail();
+      if (!slot || !Number.isInteger(slot.rowIndex) || slot.rowIndex < 0 || slot.rowIndex >= batch.totalRows || seen.has(slot.rowIndex) || typeof slot.received !== 'boolean') fail();
+      if (archive) {
+        if (!submitted.delete(rowIdentity(slot))) fail();
+      } else if (!rowFields.every(key => record.rows[slot.rowIndex][key] === slot[key])) fail();
       seen.add(slot.rowIndex);
     }
     if (!Array.isArray(batch.labelGroups)) fail();
@@ -44,17 +56,18 @@
     return batch;
   }
   function create({ serial, read, request, store = globalThis.SellerFlexPackOutbox.create() }) {
-    const publicRecord = record => ({ requestId: record.requestId, pending: Boolean(record.error) || !record.batch || record.batch.labelSource !== 'AMAZON_API' || record.batch.state === 'LABELS_PENDING', batch: record.batch?.labelSource === 'AMAZON_API' ? record.batch : null, error: record.error || '' });
+    const publicRecord = record => ({ requestId: record.requestId, pending: needsPolling(record), batch: record.batch?.labelSource === 'AMAZON_API' ? record.batch : null, error: record.error || '' });
     async function purgeLegacyPdfs(record) {
       if (Object.hasOwn(record, 'pdfs')) { delete record.pdfs; await store.put(record); }
     }
     async function flush(record, state) {
       await purgeLegacyPdfs(record);
       if (!active(state, record)) return;
+      if (!record.error && record.batch?.fulfillmentMode === 'C_GROUP') return;
       try {
         const result = record.batch
-          ? await request(state, 'pack-orders/' + record.batch.id)
-          : await request(state, 'pack-orders/import', { requestId: record.requestId, filename: record.filename, base64: record.base64, warehouse: 'A1C5' });
+          ? await request(state, 'pack-orders/' + record.batch.id + FULFILLMENT_QUERY)
+          : await request(state, 'pack-orders/import' + FULFILLMENT_QUERY, { requestId: record.requestId, filename: record.filename, base64: record.base64, warehouse: 'A1C5' });
         record.batch = validateBatch(result, record);
         record.error = '';
         await store.put(record);
@@ -69,7 +82,7 @@
         const state = await read();
         for (const record of await store.all()) {
           await purgeLegacyPdfs(record);
-          if (!record.batch || record.batch.labelSource !== 'AMAZON_API' || record.batch.state === 'LABELS_PENDING' || record.error) await flush(record, state);
+          if (needsPolling(record)) await flush(record, state);
         }
       },
       enqueue: (input, owner) => serial(async () => {

@@ -1,4 +1,5 @@
 import { daysBefore, salesDay, skuIsJit } from './report'
+import { matchSkuTeam, type SkuTeamPrefix } from './team-rules'
 
 export interface HaulSaleOrder {
   id: string
@@ -18,9 +19,14 @@ export interface DailySalesReport extends Record<keyof DailySalesGroups, Counts 
   jimei: Counts & { marker?: 'J1T'; includedInJit?: true }
   unassignedUnits: number
   window?: SalesWindow
+  cSkuUnits?: [sku: string, units: number][]
+  abSkuUnits?: [sku: string, units: number, operator?: string | null][]
+  jimeiSkuUnits?: [sku: string, units: number][]
+  jitSkuUnits?: [sku: string, units: number, operator?: string | null][]
   seller?: string
   previousUnits?: number | null
   previousJitUnits?: number | null
+  previousCSpecialtyUnits?: number | null
   previousYearUnits?: number | null
 }
 
@@ -49,8 +55,8 @@ export const dailySalesSkuTeam = (sku: string, assignedTeam?: keyof DailySalesGr
 export function scheduledSalesWindow(tick: number) {
   const end = new Date(tick)
   const hour = end.getUTCHours() + end.getUTCMinutes() / 60
-  // Beijing 23:00, 07:00, 11:30 and 16:00, all measured from Beijing 16:00.
-  const hours = new Map([[15, 7], [23, 15], [3.5, 19.5], [8, 24]]).get(hour)
+  // Beijing 08:00 is reserved for the AB ranking. All windows start at Beijing 16:00.
+  const hours = new Map([[15, 7], [23, 15], [0, 16], [3.5, 19.5], [8, 24]]).get(hour)
   if (hours === undefined) return null
   const cutoff = end.setUTCSeconds(0, 0)
   const start = cutoff - hours * 3600000
@@ -59,6 +65,7 @@ export function scheduledSalesWindow(tick: number) {
     start: new Date(start).toISOString(),
     end: end.toISOString(),
     includeDaily: hours === 24,
+    ...(hour === 0 ? { abOnly: true } : {}),
     previous: { start: new Date(start - day).toISOString(), end: new Date(cutoff - day).toISOString() },
   }
 }
@@ -69,10 +76,13 @@ export function aggregateDailySales(
   ownerOf: (sku: string) => string | null,
   groups: DailySalesGroups,
   fallbackTeam: (sku: string) => keyof DailySalesGroups | undefined = () => undefined,
+  collectJitDetails = false,
+  skuTeamPrefixes: readonly SkuTeamPrefix[] = [],
 ): DailySalesReport {
   const haul = { units: 0 }
   const jit = { units: 0 }
-  const counts = (team: keyof DailySalesGroups) => groups[team].length ? { units: 0 } : null
+  const counts = (team: keyof DailySalesGroups) =>
+    groups[team].length || skuTeamPrefixes.some(rule => rule.team === team) ? { units: 0 } : null
   const teams = { a: counts('a'), b: counts('b'), c: counts('c') }
   const teamJit = { a: counts('a'), b: counts('b'), c: counts('c') }
   const jimei = { units: 0, marker: 'J1T' as const, includedInJit: true as const }
@@ -81,6 +91,10 @@ export function aggregateDailySales(
     for (const account of groups[team]) teamByAccount.set(account, team)
   }
   const seenLines = new Map<string, Set<string>>()
+  const cSkuUnits = new Map<string, number>()
+  const abSkuUnits = new Map<string, number>()
+  const jimeiSkuUnits = new Map<string, number>()
+  const jitSkuUnits = collectJitDetails ? new Map<string, number>() : null
   let unassignedUnits = 0
   for (const order of orders) {
     const seen = seenLines.get(order.id) ?? new Set<string>()
@@ -90,53 +104,66 @@ export function aggregateDailySales(
       seen.add(line.id)
       haul.units += line.units
       if (!line.units) continue
-      if (line.sku && skuIsJimei(line.sku)) {
-        jimei.units += line.units
+      const isJimei = line.sku && skuIsJimei(line.sku)
+      const isJit = line.sku && (isJimei || skuIsJit(line.sku))
+      if (isJit && line.sku) {
         jit.units += line.units
+        if (jitSkuUnits) jitSkuUnits.set(line.sku, (jitSkuUnits.get(line.sku) ?? 0) + line.units)
+      }
+      if (isJimei && line.sku) {
+        jimeiSkuUnits.set(line.sku, (jimeiSkuUnits.get(line.sku) ?? 0) + line.units)
+        jimei.units += line.units
         continue
       }
-      const isJit = line.sku && skuIsJit(line.sku)
-      if (isJit) jit.units += line.units
       const owner = line.sku ? ownerOf(line.sku) : null
       const assignedTeam = owner ? teamByAccount.get(owner) : line.sku ? fallbackTeam(line.sku) : undefined
-      const team = line.sku ? dailySalesSkuTeam(line.sku, assignedTeam) : undefined
+      const team = line.sku ? matchSkuTeam(line.sku, skuTeamPrefixes) ?? dailySalesSkuTeam(line.sku, assignedTeam) : undefined
       const total = team && teams[team]
       if (team && total) {
         total.units += line.units
+        if (line.sku) {
+          const products = team === 'c' ? cSkuUnits : abSkuUnits
+          products.set(line.sku, (products.get(line.sku) ?? 0) + line.units)
+        }
         const jitTotal = teamJit[team]
         if (isJit && jitTotal) jitTotal.units += line.units
       } else unassignedUnits += line.units
     }
   }
-  return { date, haul, jit, ...teams, teamJit, jimei, unassignedUnits }
+  return {
+    date, haul, jit, ...teams, teamJit, jimei, unassignedUnits, cSkuUnits: [...cSkuUnits], abSkuUnits: [...abSkuUnits],
+    jimeiSkuUnits: [...jimeiSkuUnits], ...(jitSkuUnits ? { jitSkuUnits: [...jitSkuUnits] } : {}),
+  }
+}
+
+const salesPercentage = (value: number, total: number) => {
+  if (!total) return '—'
+  const percent = value / total * 100
+  return percent > 0 && percent < 0.05 ? '<0.1%' : percent.toFixed(1) + '%'
+}
+
+export function salesComparison(current: number, period: string, baseline?: number | null) {
+  if (baseline === undefined) return ''
+  if (baseline === null) return `${period}暂无数据`
+  if (baseline === 0) return `${period} 0 件`
+  const change = current - baseline
+  return change === 0 ? `与${period}持平` :
+    `比${period}${change > 0 ? '增加' : '减少'} ${salesPercentage(Math.abs(change), baseline)}`
 }
 
 export function dailySalesText(report: DailySalesReport, window = report.window) {
   const number = new Intl.NumberFormat('en-US')
   const units = (value: number) => number.format(value) + ' 件'
-  const percentage = (value: number, total: number) => {
-    if (!total) return '—'
-    const percent = value / total * 100
-    return percent > 0 && percent < 0.05 ? '<0.1%' : percent.toFixed(1) + '%'
-  }
-  const share = (value: number) => report.haul.units ? `（${percentage(value, report.haul.units)}）` : ''
-  const comparison = (current: number, period: string, baseline?: number | null) => {
-    if (baseline === undefined) return ''
-    if (baseline === null) return `${period}暂无数据`
-    if (baseline === 0) return `${period} 0 件`
-    const change = current - baseline
-    return change === 0 ? `与${period}持平` :
-      `比${period}${change > 0 ? '增加' : '减少'} ${percentage(Math.abs(change), baseline)}`
-  }
+  const share = (value: number) => report.haul.units ? `（${salesPercentage(value, report.haul.units)}）` : ''
   const parentheses = (value: string) => value ? `（${value}）` : ''
   const haulComparison = [
-    comparison(report.haul.units, '昨天同期', report.previousUnits),
-    comparison(report.haul.units, '去年同期', report.previousYearUnits),
+    salesComparison(report.haul.units, '昨天同期', report.previousUnits),
+    salesComparison(report.haul.units, '去年同期', report.previousYearUnits),
   ].filter(Boolean).join('，')
   const format = (label: string, metric: Counts | null) =>
     `${label}｜${metric ? units(metric.units) + share(metric.units) : '待配置'}`
   const jimei = format('　　集美', report.jimei)
-  const jimeiShare = report.jimei.includedInJit ? `｜占总 JIT ${percentage(report.jimei.units, report.jit.units)}` : ''
+  const jimeiShare = report.jimei.includedInJit ? `｜占总 JIT ${salesPercentage(report.jimei.units, report.jit.units)}` : ''
   const beijing = new Intl.DateTimeFormat('sv-SE', {
     timeZone: 'Asia/Shanghai',
     year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
@@ -146,7 +173,7 @@ export function dailySalesText(report: DailySalesReport, window = report.window)
       ? `【美国站 Haul U2 时段销量】\n${beijing.format(new Date(window.start))} 至 ${beijing.format(new Date(window.end))}（北京时间）`
       : `【美国站 Haul U2 销量日报】${report.date}（美西）`,
     `Haul U2 总计｜${units(report.haul.units)}${parentheses(haulComparison)}`,
-    format('　└ 其中 JIT', report.jit) + parentheses(comparison(report.jit.units, '昨天同期', report.previousJitUnits)),
+    format('　└ 其中 JIT', report.jit) + parentheses(salesComparison(report.jit.units, '昨天同期', report.previousJitUnits)),
     '',
     '　按运营组',
     ...dailySalesTeams.map((team) => {
@@ -154,8 +181,8 @@ export function dailySalesText(report: DailySalesReport, window = report.window)
       const total = report[team]
       const group = format('　　' + teamLabels[team], total)
       if (!total || !jit) return group
-      const withinGroup = percentage(jit.units, total.units)
-      const ofTotalJit = percentage(jit.units, report.jit.units)
+      const withinGroup = salesPercentage(jit.units, total.units)
+      const ofTotalJit = salesPercentage(jit.units, report.jit.units)
       return `${group}｜含 JIT ${units(jit.units)}（组内 ${withinGroup}，占总 JIT ${ofTotalJit}）`
     }),
     jimei + jimeiShare,

@@ -25,8 +25,10 @@
         try { if (new URL(tab.url).origin !== ORIGIN) continue; } catch { continue; }
         try {
           const value = await relay(tab.id, 'session');
-          if (!text(value?.actor?.id) || !text(value.actor.displayName) || value.actor.role !== 'admin' || !scopeValid(value.scope)) fail('protocol');
-          return { status: 'ready', tabId: tab.id, actor: { id: value.actor.id, displayName: value.actor.displayName, role: value.actor.role }, scope: Object.fromEntries(scopeKeys.map(k => [k, value.scope[k]])) };
+          const role = value?.actor?.role, capability = value?.capability;
+          const authorized = role === 'admin' ? capability === undefined : ['operator', 'viewer'].includes(role) && capability === 'pack_orders';
+          if (!authorized || !text(value.actor.id) || !text(value.actor.displayName) || !scopeValid(value.scope)) fail('protocol');
+          return { status: 'ready', tabId: tab.id, actor: { id: value.actor.id, displayName: value.actor.displayName, role }, scope: Object.fromEntries(scopeKeys.map(k => [k, value.scope[k]])), ...(capability ? { capability } : {}) };
         } catch (error) { status = error.safeCode || 'offline'; }
       }
       return { status };
@@ -42,25 +44,26 @@
         fail(session.status);
       }
       let pending = state.pendingConnection;
-      if (pending && (pending.expiresAt <= Date.now() || pending.actorId !== session.actor.id || !sameScope(pending.scope, session.scope) || pending.name !== input.name)) {
+      const capability = session.capability;
+      if (pending && (pending.expiresAt <= Date.now() || pending.actorId !== session.actor.id || pending.capability !== capability || !sameScope(pending.scope, session.scope) || pending.name !== input.name)) {
         delete state.pendingConnection; await save(state); fail('expired');
       }
       if (!pending) {
         const verifier = hex(crypto.getRandomValues(new Uint8Array(32)));
-        pending = { requestId: crypto.randomUUID(), verifier, challenge: hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)))), actorId: session.actor.id, scope: session.scope, name: input.name, expiresAt: Date.now() + 120000 };
+        pending = { requestId: crypto.randomUUID(), verifier, challenge: hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)))), actorId: session.actor.id, scope: session.scope, name: input.name, expiresAt: Date.now() + 120000, ...(capability ? { capability } : {}) };
         state.pendingConnection = pending;
         await save(state);
       }
       try {
         // Reauthorize even a saved grant: the server validates the exact cookie session.
         const grant = await relay(session.tabId, 'authorize', { requestId: pending.requestId, challenge: pending.challenge, name: pending.name });
-        if (!uuid(grant?.grantId) || !Number.isFinite(grant.expiresAt) || grant.expiresAt <= Date.now() || !sameScope(grant.scope, pending.scope) || pending.grantId && pending.grantId !== grant.grantId) fail('protocol');
+        if (!uuid(grant?.grantId) || !Number.isFinite(grant.expiresAt) || grant.expiresAt <= Date.now() || grant.capability !== capability || !sameScope(grant.scope, pending.scope) || pending.grantId && pending.grantId !== grant.grantId) fail('protocol');
         pending.grantId = grant.grantId;
         pending.expiresAt = Math.min(pending.expiresAt, grant.expiresAt);
         await save(state);
-        const paired = await request({ baseUrl: ORIGIN }, 'connect', { grantId: pending.grantId, verifier: pending.verifier });
-        if (!/^[a-f0-9]{64}$/.test(paired?.deviceId) || !/^[a-f0-9]{64}$/.test(paired?.token) || paired.mode !== 'SIMULATION' || paired.pollSeconds !== 60 || !sameScope(paired.scope, pending.scope)) fail('protocol');
-        Object.assign(state, { baseUrl: ORIGIN, name: pending.name, deviceId: paired.deviceId, token: paired.token, scope: pending.scope, errorCode: null });
+        const paired = await request({ baseUrl: ORIGIN }, 'connect', { grantId: pending.grantId, verifier: pending.verifier, ...(capability ? { capability } : {}) });
+        if (!/^[a-f0-9]{64}$/.test(paired?.deviceId) || !/^[a-f0-9]{64}$/.test(paired?.token) || paired.mode !== 'SIMULATION' || paired.pollSeconds !== 60 || paired.capability !== capability || !sameScope(paired.scope, pending.scope)) fail('protocol');
+        Object.assign(state, { baseUrl: ORIGIN, name: pending.name, deviceId: paired.deviceId, token: paired.token, scope: pending.scope, errorCode: null, ...(capability ? { capability } : {}) });
         delete state.pendingConnection;
         await save(state);
       } catch (error) {

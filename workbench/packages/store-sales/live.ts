@@ -5,6 +5,7 @@ import { type SourceIdentity, sourceConnection } from '../inventory-sync/source'
 import { marketplace } from '../weekly-feedback/model'
 import { feedbackOwnerRules, matchFeedbackOwner } from '../weekly-feedback/owner-rules'
 import { dailySalesWindow } from './daily'
+import { salesTeamMembers } from './assignments'
 import {
   daysBefore,
   type PerformanceSkuList,
@@ -16,10 +17,13 @@ import {
   summarize,
 } from './report'
 import type { PerformanceSyncRun } from './sync'
+import { matchSkuTeam, salesSkuTeamPrefixes, skuTeamNames, type SkuTeamPrefix } from './team-rules'
 
-type Owner = { id: string; name: string; source: string }
+type Owner = { id: string | null; name: string; source: string; team?: SkuTeamPrefix['team'] }
 async function ownersFor(db: D1Database, seller: string, skus: string[]) {
-  const rules = await feedbackOwnerRules(db, seller)
+  const [rules, teamPrefixes] = await Promise.all([
+    feedbackOwnerRules(db, seller), salesSkuTeamPrefixes(db, seller),
+  ])
   const accounts = (
     await db
       .prepare(
@@ -43,6 +47,11 @@ async function ownersFor(db: D1Database, seller: string, skus: string[]) {
   }
   const owners = new Map<string, Owner>()
   for (const sku of skus) {
+    const team = matchSkuTeam(sku, teamPrefixes)
+    if (team) {
+      owners.set(sku, { id: null, name: skuTeamNames[team], source: 'team-rule', team })
+      continue
+    }
     const prior = saved.get(sku)
     const match = matchFeedbackOwner(sku, rules)
     const owner =
@@ -54,6 +63,12 @@ async function ownersFor(db: D1Database, seller: string, skus: string[]) {
     if (owner) owners.set(sku, owner)
   }
   return { owners, accounts }
+}
+
+export async function performanceSkuOwner(db: D1Database, seller: string, sku: string) {
+  const { owners } = await ownersFor(db, seller, [sku])
+  const owner = owners.get(sku)
+  return { sku, operator: owner?.name ?? null, source: owner?.source ?? null }
 }
 
 type GroupedLine = {
@@ -79,8 +94,9 @@ async function dayLines(db: D1Database, identity: SourceIdentity, date: string) 
 
 export async function performanceReport(
   env: ConnectionBindings,
-  actor: Actor,
+  actor: Pick<Actor, 'id' | 'role'>,
   now = new Date(),
+  expected?: SourceIdentity,
 ): Promise<StoreSales> {
   const yesterday = daysBefore(salesDay(now), 1)
   const report: StoreSales = {
@@ -90,7 +106,7 @@ export async function performanceReport(
     policy: provisionalPolicy,
     listingsStatus: 'pending',
   }
-  const source = await sourceConnection(env).catch(() => null)
+  const source = await sourceConnection(env, expected).catch(() => null)
   report.sync = {
     status: 'not_configured',
     coverageFrom: null,
@@ -137,16 +153,19 @@ export async function performanceReport(
     }),
   )
   const skus = [...new Set(groups.flatMap((g) => g.rows.flatMap((r) => (r.sku ? [r.sku] : []))))]
-  const { owners } = await ownersFor(db, identity.seller, skus)
+  const [{ owners }, teamMembers] = await Promise.all([
+    ownersFor(db, identity.seller, skus), salesTeamMembers(db),
+  ])
   for (const { date, rows } of groups) {
     const { start, end } = dailySalesWindow(date)
     const complete = !!state?.through_at && state.coverage_from <= start && state.through_at >= end
     if (!complete && !rows.length) continue
-    const lines: (SaleLine & { ownerId: string | null })[] = rows.map((row) => ({
+    const lines: (SaleLine & { ownerId: string | null; ownerTeam?: SkuTeamPrefix['team'] })[] = rows.map((row) => ({
       title: row.title,
       sku: row.sku,
       operator: row.sku ? (owners.get(row.sku)?.name ?? null) : null,
       ownerId: row.sku ? (owners.get(row.sku)?.id ?? null) : null,
+      ownerTeam: row.sku ? owners.get(row.sku)?.team : undefined,
       units: row.units,
       unitCents: null,
       shippingCents: null,
@@ -154,9 +173,11 @@ export async function performanceReport(
       lineCount: row.line_count,
       isJit: row.sku ? /j(?:i|1)t/i.test(row.sku) : false,
     }))
-    const visible = actor.role === 'admin' ? lines : lines.filter((line) => line.ownerId === actor.id)
-    const operators = [...new Set(visible.map((line) => line.ownerId))].map((id) => {
-      const owned = visible.filter((line) => line.ownerId === id)
+    const visible = actor.role === 'admin' ? lines : lines.filter(
+      (line) => line.ownerId === actor.id || (line.ownerTeam && teamMembers[line.ownerTeam].includes(actor.id)),
+    )
+    const operators = [...new Set(visible.map((line) => line.operator))].map((name) => {
+      const owned = visible.filter((line) => line.operator === name)
       return { name: owned[0].operator, summary: summarize(owned, []) }
     })
     const products = new Map<string, SalesDay['products'][number]>()
@@ -181,7 +202,7 @@ export async function performanceReport(
       operators,
       products: [...products.values()],
       quality: {
-        unassignedUnits: lines.filter((line) => line.ownerId === null).reduce((n, l) => n + l.units, 0),
+        unassignedUnits: lines.filter((line) => line.ownerId === null && !line.ownerTeam).reduce((n, l) => n + l.units, 0),
         cancelledUnits: rows.reduce((n, l) => n + l.cancelled_units, 0),
         missingSkuUnits: lines.filter((line) => !line.sku).reduce((n, l) => n + l.units, 0),
       },
@@ -255,6 +276,8 @@ export async function setPerformanceOwner(
   )
     throw new PublicError('NOT_FOUND', '当前店铺没有该 SKU 的订单记录。', 404)
   const { owners, accounts } = await ownersFor(db, identity.seller, [sku])
+  if (owners.get(sku)?.team)
+    throw new PublicError('CONFLICT', '该 SKU 已按运营组归属。', 409)
   if (accountId && !accounts.some((a) => a.id === accountId))
     throw new PublicError('INVALID_INPUT', '请选择启用的运营或管理员账号。', 400)
   const previous = owners.get(sku)?.id ?? null

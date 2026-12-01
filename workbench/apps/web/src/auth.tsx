@@ -1,4 +1,4 @@
-import { ArrowRight, LogOut } from 'lucide-react'
+import { ArrowRight, Download, LogOut } from 'lucide-react'
 import { type FormEvent, type ReactNode, useEffect, useState } from 'react'
 import { Brand } from './brand'
 import { roles, type Session } from './models'
@@ -70,7 +70,10 @@ function Login({ next, expired }: { next: string; expired: boolean }) {
           {busy ? '登录中…' : '登录'} <ArrowRight aria-hidden="true" />
         </button>
       </form>
-      <p className="auth-foot">需要开通账号或重置密码？请联系管理员。</p>
+      <div className="auth-foot">
+        <a className="btn" href="/software"><Download aria-hidden="true" />软件发布页</a>
+        <p>需要开通账号或重置密码？请联系管理员。</p>
+      </div>
     </AuthFrame>
   )
 }

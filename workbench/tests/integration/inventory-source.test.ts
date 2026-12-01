@@ -11,6 +11,7 @@ import {
 function sourceFixture() {
   const sqlite = new DatabaseSync(':memory:')
   sqlite.exec(readFileSync('migrations/0042_inventory_source.sql', 'utf8'))
+  sqlite.exec(readFileSync('migrations/0065_inventory_item_versions.sql', 'utf8'))
   function prepare(sql: string, values: SQLInputValue[] = []) {
     const statement = sqlite.prepare(sql)
     return {
@@ -158,6 +159,54 @@ it('reconciles unique scoped counts and fails closed on duplicate same-store SKU
     'SOURCE_REPORT_COUNT_MISMATCH',
   )
   await expect(store.publish('r')).rejects.toThrow('INCOMPLETE')
+  sqlite.close()
+})
+
+it('publishes only changed row flags and fills only missing qualification evidence', async () => {
+  const { store, sqlite } = sourceFixture()
+  sqlite.exec(`
+    INSERT INTO inventory_source_qualifications VALUES ('seller','A-JIT','original',NULL);
+    INSERT INTO inventory_source_qualifications VALUES ('seller','B-JIT','original','original');
+    CREATE TABLE row_writes(sku TEXT);
+    CREATE TABLE qualification_writes(sku TEXT);
+    CREATE TRIGGER observe_row_update AFTER UPDATE ON inventory_source_rows
+      BEGIN INSERT INTO row_writes VALUES (new.sku); END;
+    CREATE TRIGGER observe_qualification_update AFTER UPDATE ON inventory_source_qualifications
+      BEGIN INSERT INTO qualification_writes VALUES (new.sku); END;
+  `)
+  await store.begin('snapshot', 'seller', 1_000_000, 0, 900_000)
+  await store.stage('snapshot', 'listings', [
+    { sku: 'A-JIT', createdAt: 500_000 },
+    { sku: 'B-JIT' },
+    { sku: 'C-JIT' },
+    { sku: 'D-JIT', createdAt: 500_000 },
+  ], 0)
+  await store.ordered('snapshot', ['B-JIT'], 'orders')
+  await store.completePart('snapshot', 'inventory', 'inventory', 0)
+  await store.completePart('snapshot', 'listings', 'listings', 4)
+  await store.completePart('snapshot', 'orders', null, 1)
+  sqlite.exec('DELETE FROM row_writes')
+
+  await store.publish('snapshot')
+
+  expect(sqlite.prepare('SELECT sku FROM row_writes ORDER BY sku').all()).toEqual([
+    { sku: 'A-JIT' }, { sku: 'B-JIT' }, { sku: 'D-JIT' },
+  ])
+  expect(sqlite.prepare('SELECT sku FROM qualification_writes ORDER BY sku').all()).toEqual([
+    { sku: 'A-JIT' },
+  ])
+  expect(sqlite.prepare('SELECT sku,ordered_generation,new_generation FROM inventory_source_qualifications ORDER BY sku').all()).toEqual([
+    { sku: 'A-JIT', ordered_generation: 'original', new_generation: 'snapshot' },
+    { sku: 'B-JIT', ordered_generation: 'original', new_generation: 'original' },
+    { sku: 'D-JIT', ordered_generation: null, new_generation: 'snapshot' },
+  ])
+  expect(sqlite.prepare('SELECT sku,ordered,new_listing FROM inventory_source_rows ORDER BY sku').all()).toEqual([
+    { sku: 'A-JIT', ordered: 1, new_listing: 1 },
+    { sku: 'B-JIT', ordered: 1, new_listing: 1 },
+    { sku: 'C-JIT', ordered: null, new_listing: 0 },
+    { sku: 'D-JIT', ordered: null, new_listing: 1 },
+  ])
+  expect(sqlite.prepare('SELECT generation FROM inventory_source_current').get()).toEqual({ generation: 'snapshot' })
   sqlite.close()
 })
 

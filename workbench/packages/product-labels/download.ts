@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { type ConnectionBindings, providerCredentials } from '../connections/credentials'
 import { PublicError } from '../contracts/errors'
 import { LabelCache, labelCacheKey, pdfHash } from './cache'
+import { amazonRetrySeconds } from '../amazon/request-pacing'
 
 const pointsPerMm = 72 / 25.4
 const pageSize = 80 * pointsPerMm
@@ -80,7 +81,8 @@ async function request(
   let response: Response
   try {
     response = await send(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(25_000) })
-  } catch {
+  } catch (error) {
+    if (error instanceof PublicError) throw error
     throw amazonError('PRODUCT_LABEL_REQUEST_FAILED', `亚马逊${stage}请求超时或连接失败，请重试。`, 502, true)
   }
   if (response.ok) return response
@@ -101,7 +103,8 @@ async function request(
   }
   const suffix = `（${diagnostic.join('，')}）`
   if (response.status === 429)
-    throw amazonError('PRODUCT_LABEL_THROTTLED', '亚马逊标签接口繁忙，请稍后重试。' + suffix, 429, true)
+    throw new PublicError('PRODUCT_LABEL_THROTTLED', '亚马逊标签接口繁忙，请稍后重试。' + suffix,
+      429, 'amazon', true, amazonRetrySeconds(response.headers, 60))
   if (response.status === 401 || response.status === 403)
     throw amazonError('PRODUCT_LABEL_ACCESS_DENIED', '亚马逊拒绝了标签请求，请检查店铺授权和站点。' + suffix)
   throw amazonError(

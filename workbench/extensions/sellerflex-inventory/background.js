@@ -63,7 +63,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     'erp-status': () => connector.status(),
     'erp-detect': () => LOCAL_TEST ? { status: 'local-test' } : connector.detectErp(),
     'erp-connect': () => { if (LOCAL_TEST) throw new Error('Local test uses pairing'); return connector.connectErp(message.input); },
-    'erp-open': async () => { await chrome.tabs.create({ url: 'https://htcerp.app/settings?tab=inventory' }); return connector.status(); },
+    'erp-open': async () => { await chrome.tabs.create({ url: 'https://htcerp.app/' }); return connector.status(); },
     'erp-pair': () => connector.pair(message.input),
     'erp-poll': () => connector.poll(),
     'erp-disconnect': () => connector.disconnect(),

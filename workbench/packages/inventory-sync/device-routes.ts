@@ -4,7 +4,7 @@ import { z } from 'zod'
 import type { AppEnv } from '../../apps/api/src/bindings'
 import { PublicError } from '../contracts/errors'
 import { mountInventoryAutomaticDeviceRoutes } from './automatic-routes'
-import { InventoryConnection } from './connection'
+import { InventoryConnection, packOrdersCapability } from './connection'
 import { InventoryDevices } from './devices'
 import { mountPackOrderDeviceRoutes } from '../order-sorting/pack-routes'
 import { mountInventoryLiveDeviceRoutes } from './live-routes'
@@ -44,14 +44,17 @@ inventoryDeviceRoutes.post('/pair', async (c) =>
 inventoryDeviceRoutes.post('/connect', async (c) =>
   c.json(await new InventoryConnection(c.env.DB).connect(await c.req.json(), Date.now())),
 )
-const deviceFor = (c: Context<AppEnv>) =>
+const deviceFor = (c: Context<AppEnv>, purpose: 'inventory' | 'heartbeat' | typeof packOrdersCapability = 'inventory') =>
   new InventoryDevices(c.env.DB).authenticate(
     /^Bearer ([a-f0-9]{64})$/.exec(c.req.header('Authorization') ?? '')?.[1] ?? '',
     Date.now(),
+    purpose,
   )
-inventoryDeviceRoutes.post('/heartbeat', async (c) =>
-  c.json({ mode: 'SIMULATION', status: 'ACTIVE', deviceId: (await deviceFor(c)).id }),
-)
+inventoryDeviceRoutes.post('/heartbeat', async (c) => {
+  const device = await deviceFor(c, 'heartbeat')
+  return c.json({ mode: 'SIMULATION', status: 'ACTIVE', deviceId: device.id,
+    ...(device.capability ? { capability: device.capability } : {}) })
+})
 inventoryDeviceRoutes.get('/work', async (c) =>
   c.json(await new InventoryDevices(c.env.DB).work(await deviceFor(c))),
 )
@@ -78,4 +81,9 @@ inventoryDeviceRoutes.onError((error, c) => {
 mountInventoryLiveDeviceRoutes(inventoryDeviceRoutes, deviceFor)
 
 mountInventoryAutomaticDeviceRoutes(inventoryDeviceRoutes, deviceFor)
-mountPackOrderDeviceRoutes(inventoryDeviceRoutes, deviceFor)
+mountPackOrderDeviceRoutes(inventoryDeviceRoutes, (c) => {
+  const exportRequest = c.req.method === 'POST' && c.req.path.endsWith('/pack-orders/import')
+  const statusRequest = c.req.method === 'GET' && z.uuid().safeParse(c.req.param('id')).success
+  return deviceFor(c, c.req.query('workflow') === 'fulfillment' && (exportRequest || statusRequest)
+    ? packOrdersCapability : 'inventory')
+})

@@ -17,7 +17,13 @@ export interface NotificationGroup {
   webhook_nonce: string | null
   webhook_ciphertext: string | null
 }
-export const labels = { feedback: '差评周报', infringement: '侵权提醒', 'daily-sales': '销量日报' }
+export const labels = {
+  feedback: '差评周报', infringement: '侵权提醒', 'daily-sales': '销量日报',
+  'daily-sales-c': 'C 组专项销量', 'daily-sales-ab': 'AB 组专项销量',
+}
+export const salesServices = ['daily-sales', 'daily-sales-c', 'daily-sales-ab'] as const
+export const salesServiceSql = salesServices.map((service) => `'${service}'`).join(',')
+export type SalesNotificationService = (typeof salesServices)[number]
 
 export async function groupById(db: D1Database, id: string) {
   const group = await db

@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { acquireSlot, observeLimit } from '../amazon/request-pacing'
 import { type ConnectionBindings, providerCredentials } from '../connections/credentials'
 import { PublicError } from '../contracts/errors'
+import { archiveStream } from '../storage/archive-stream'
 import { fiveUnitNewListings } from './new-listing-targets'
 
 export const sourceMarket = 'ATVPDKIKX0DER'
@@ -46,6 +47,10 @@ export interface SourceRow {
   status?: string
   statusRaw?: string | null
   createdAt?: number | null
+}
+export interface MergedSourceRow extends SourceRow {
+  inventoryChunk?: number
+  listingsChunk?: number
 }
 export type SourceReportCoverage = {
   rows: number
@@ -240,6 +245,29 @@ export class SourceStore {
     if (labels) await this.db.batch([stage, labels])
     else await stage.run()
   }
+  async stageMerged(id: string, rows: MergedSourceRow[]) {
+    if (rows.length > 500) throw new Error('SOURCE_CHUNK_TOO_LARGE')
+    if (!rows.length) return
+    // The two immutable report pages have already been joined. Replaying a committed batch
+    // must not rewrite it. Publish reconciles qualifications again after orders have arrived.
+    const insert = this.db.prepare(`INSERT INTO inventory_source_rows
+      (generation,sku,channel,sellable,created_at,listing_status,listing_status_raw,creation_source,
+       inventory_chunk,listings_chunk,ordered,new_listing)
+      SELECT run.id,j.value->>'$.sku',CASE WHEN instr(upper(j.value->>'$.sku'),'J1T')>0 THEN 'J1T' ELSE 'JIT' END,
+        j.value->>'$.sellable',j.value->>'$.createdAt',coalesce(j.value->>'$.status','unknown'),j.value->>'$.statusRaw',
+        CASE WHEN j.value->>'$.createdAt' IS NOT NULL THEN 'ALL_LISTINGS_OPEN_DATE' END,
+        j.value->>'$.inventoryChunk',j.value->>'$.listingsChunk',
+        CASE WHEN q.ordered_generation IS NOT NULL THEN 1 END,
+        CASE WHEN j.value->>'$.createdAt' BETWEEN run.activated_at-604800000 AND run.started_at
+          OR q.new_generation IS NOT NULL THEN 1 ELSE 0 END
+      FROM inventory_source_runs run CROSS JOIN json_each(?) j
+      LEFT JOIN inventory_source_qualifications q ON q.seller=run.seller AND q.sku=j.value->>'$.sku'
+      WHERE run.id=? AND run.state='RUNNING'
+      ON CONFLICT(generation,sku) DO NOTHING`).bind(JSON.stringify(rows), id)
+    const labels = this.fnskuIndex(id, rows, false)
+    if (labels) await this.db.batch([insert, labels])
+    else await insert.run()
+  }
   fnskuIndex(id: string, rows: SourceRow[], current: boolean) {
     const mappings = rows.filter(row => row.fnsku)
     if (!mappings.length) return null
@@ -260,7 +288,8 @@ export class SourceStore {
       .prepare(`INSERT INTO inventory_source_rows(generation,sku,channel,ordered,ordered_evidence)
       SELECT ?,value,CASE WHEN instr(upper(value),'J1T')>0 THEN 'J1T' ELSE 'JIT' END,1,? FROM json_each(?)
       WHERE EXISTS(SELECT 1 FROM inventory_source_runs WHERE id=? AND state='RUNNING')
-      ON CONFLICT(generation,sku) DO UPDATE SET ordered=1,ordered_evidence=excluded.ordered_evidence`)
+      ON CONFLICT(generation,sku) DO UPDATE SET ordered=1,ordered_evidence=excluded.ordered_evidence
+      WHERE inventory_source_rows.ordered IS NOT 1 OR inventory_source_rows.ordered_evidence IS NOT excluded.ordered_evidence`)
       .bind(id, evidence, JSON.stringify(selected), id)
       .run()
   }
@@ -307,15 +336,23 @@ export class SourceStore {
     const guard = `EXISTS(SELECT 1 FROM inventory_source_runs WHERE id=? AND state='RUNNING' AND inventory_status='COMPLETE' AND listings_status='COMPLETE' AND orders_status='COMPLETE')`
     await this.db.batch([
       this.db
-        .prepare(`UPDATE inventory_source_rows SET
-        ordered=CASE WHEN ordered=1 OR EXISTS(SELECT 1 FROM inventory_source_qualifications q WHERE q.seller=? AND q.sku=inventory_source_rows.sku AND q.ordered_generation IS NOT NULL) THEN 1 END,
-        new_listing=CASE WHEN (created_at>=? AND created_at<=?) OR EXISTS(SELECT 1 FROM inventory_source_qualifications q WHERE q.seller=? AND q.sku=inventory_source_rows.sku AND q.new_generation IS NOT NULL) THEN 1 ELSE 0 END
-        WHERE generation=? AND ${guard}`)
-        .bind(run.seller, run.activated_at - 7 * 86400000, run.started_at, run.seller, id, id),
+        .prepare(`UPDATE inventory_source_rows AS target SET ordered=desired.ordered,new_listing=desired.new_listing
+        FROM (
+          SELECT r.sku,
+            CASE WHEN r.ordered=1 OR q.ordered_generation IS NOT NULL THEN 1 END AS ordered,
+            CASE WHEN r.created_at BETWEEN ? AND ? OR q.new_generation IS NOT NULL THEN 1 ELSE 0 END AS new_listing
+          FROM inventory_source_rows r LEFT JOIN inventory_source_qualifications q ON q.seller=? AND q.sku=r.sku
+          WHERE r.generation=?
+        ) AS desired
+        WHERE target.generation=? AND target.sku=desired.sku AND ${guard}
+          AND (target.ordered IS NOT desired.ordered OR target.new_listing IS NOT desired.new_listing)`)
+        .bind(run.activated_at - 7 * 86400000, run.started_at, run.seller, id, id, id),
       this.db
         .prepare(`INSERT INTO inventory_source_qualifications(seller,sku,ordered_generation,new_generation)
         SELECT ?,sku,CASE WHEN ordered=1 THEN ? END,CASE WHEN new_listing=1 THEN ? END FROM inventory_source_rows WHERE generation=? AND (ordered=1 OR new_listing=1) AND ${guard}
-        ON CONFLICT(seller,sku) DO UPDATE SET ordered_generation=coalesce(inventory_source_qualifications.ordered_generation,excluded.ordered_generation),new_generation=coalesce(inventory_source_qualifications.new_generation,excluded.new_generation)`)
+        ON CONFLICT(seller,sku) DO UPDATE SET ordered_generation=coalesce(inventory_source_qualifications.ordered_generation,excluded.ordered_generation),new_generation=coalesce(inventory_source_qualifications.new_generation,excluded.new_generation)
+        WHERE (inventory_source_qualifications.ordered_generation IS NULL AND excluded.ordered_generation IS NOT NULL)
+           OR (inventory_source_qualifications.new_generation IS NULL AND excluded.new_generation IS NOT NULL)`)
         .bind(run.seller, id, id, id, id),
       this.db
         .prepare(`INSERT INTO inventory_source_current(seller,generation,published_at) SELECT ?,?,? WHERE ${guard}
@@ -343,11 +380,13 @@ export class SourceStore {
       throw new Error('SOURCE_PRUNE_LIMIT_INVALID')
     const result = await this.db
       .prepare(`DELETE FROM inventory_source_rows WHERE rowid IN (
-      SELECT rows.rowid FROM inventory_source_rows rows JOIN inventory_source_runs old ON old.id=rows.generation
-      JOIN inventory_source_runs published ON published.id=? AND published.state='COMPLETE' AND published.seller=old.seller
-      WHERE old.state<>'RUNNING' AND old.started_at<=published.started_at
-      AND old.id NOT IN (SELECT generation FROM inventory_source_current WHERE seller=published.seller)
-      AND old.id NOT IN (SELECT id FROM inventory_source_runs WHERE seller=published.seller AND state='COMPLETE' ORDER BY started_at DESC,id DESC LIMIT 2)
+      SELECT rows.rowid FROM inventory_source_rows rows WHERE rows.catalog_seq IS NULL AND rows.generation IN (
+        SELECT old.id FROM inventory_source_runs published JOIN inventory_source_runs old ON old.seller=published.seller
+        WHERE published.id=? AND published.state='COMPLETE' AND old.state<>'RUNNING' AND old.started_at<=published.started_at
+        AND NOT EXISTS (SELECT 1 FROM inventory_catalog_runs c WHERE c.generation=old.id)
+        AND old.id NOT IN (SELECT generation FROM inventory_source_current WHERE seller=published.seller)
+        AND old.id NOT IN (SELECT id FROM inventory_source_runs WHERE seller=published.seller AND state='COMPLETE' ORDER BY started_at DESC,id DESC LIMIT 2)
+      )
       LIMIT ?
     )`)
       .bind(publishedId, limit)
@@ -364,46 +403,12 @@ export async function archiveReportStream(
   key: string,
   stream: ReadableStream<Uint8Array>,
   sourceCharset = 'utf-8',
+  contentType = 'text/tab-separated-values; charset=utf-8',
 ) {
-  const size = 5 * 1024 * 1024,
-    reader = stream.getReader(),
-    parts: R2UploadedPart[] = []
-  let buffer = new Uint8Array(size),
-    used = 0,
-    upload: R2MultipartUpload | undefined
-  const metadata = {
-    httpMetadata: { contentType: 'text/tab-separated-values; charset=utf-8' },
+  await archiveStream(bucket, key, stream, {
+    httpMetadata: { contentType },
     customMetadata: { sourceCharset, archiveCharset: 'utf-8' },
-  }
-  try {
-    for (;;) {
-      const next = await reader.read()
-      if (next.done) break
-      let offset = 0
-      while (offset < next.value.length) {
-        const length = Math.min(size - used, next.value.length - offset)
-        buffer.set(next.value.subarray(offset, offset + length), used)
-        used += length
-        offset += length
-        if (used === size) {
-          upload ??= await bucket.createMultipartUpload(key, metadata)
-          parts.push(await upload.uploadPart(parts.length + 1, buffer))
-          buffer = new Uint8Array(size)
-          used = 0
-          if (parts.length >= 1000) throw new Error('SOURCE_REPORT_SIZE_LIMIT')
-        }
-      }
-    }
-    if (upload) {
-      if (used) parts.push(await upload.uploadPart(parts.length + 1, buffer.subarray(0, used)))
-      await upload.complete(parts)
-    } else await bucket.put(key, buffer.subarray(0, used), metadata)
-  } catch (error) {
-    if (upload) await upload.abort().catch(() => {})
-    throw error
-  } finally {
-    reader.releaseLock()
-  }
+  }, 'SOURCE_REPORT_SIZE_LIMIT')
 }
 
 /** Honor Amazon's declared encoding. WHATWG CP1252 aliases normalize to windows-1252.
@@ -527,10 +532,12 @@ export async function inventorySourceCandidates(db: D1Database, input: unknown =
     .parse(input)
   const current = await db
     .prepare(
-      `SELECT r.* FROM inventory_source_current c JOIN inventory_source_runs r ON r.id=c.generation WHERE c.seller=(SELECT seller FROM title_audit_store WHERE singleton=1) AND r.state='COMPLETE'`,
+      `SELECT r.*,EXISTS(SELECT 1 FROM inventory_catalog_runs s WHERE s.generation=r.id) AS versioned
+      FROM inventory_source_current c JOIN inventory_source_runs r ON r.id=c.generation WHERE c.seller=(SELECT seller FROM title_audit_store WHERE singleton=1) AND r.state='COMPLETE'`,
     )
     .first<
       SourceRun & {
+        versioned: number
         inventory_report: string | null
         inventory_source_at: string | null
         listings_report: string | null
@@ -538,23 +545,22 @@ export async function inventorySourceCandidates(db: D1Database, input: unknown =
       }
     >()
   if (!current) return { generation: null, rows: [], next: null }
-  const after = options.after
-  const result = await db
+  const readChannel = (channel: 'J1T' | 'JIT', afterSku: string | undefined, limit: number) => db
     .prepare(
       `SELECT r.sku,r.channel,r.sellable,r.created_at AS createdAt,r.listing_status AS status,r.listing_status_raw AS statusRaw,
       CASE WHEN r.ordered=1 OR q.ordered_generation IS NOT NULL OR h.sku IS NOT NULL THEN 1 END AS ordered,
       CASE WHEN r.new_listing=1 OR q.new_generation IS NOT NULL THEN 1 ELSE 0 END AS newListing,
       r.stock_source AS stockSource,r.creation_source AS creationSource,COALESCE(r.ordered_evidence,q.ordered_generation,h.evidence_run) AS orderedEvidence
-      FROM inventory_source_rows r LEFT JOIN inventory_source_qualifications q ON q.seller=? AND q.sku=r.sku
+      FROM ${current.versioned ? 'inventory_catalog_items' : 'inventory_source_rows'} r LEFT JOIN inventory_source_qualifications q ON q.seller=? AND q.sku=r.sku
       LEFT JOIN (SELECT q.seller,q.sku,q.evidence_run FROM inventory_order_history_qualifications q JOIN inventory_order_history_runs h ON h.id=q.evidence_run AND h.seller=q.seller AND h.state='COMPLETE') h ON h.seller=? AND h.sku=r.sku
-      WHERE r.generation=? ${after ? 'AND (r.channel>? OR (r.channel=? AND r.sku>?))' : ''} ORDER BY r.channel,r.sku LIMIT ?`,
+      WHERE r.generation=? AND r.channel='${channel}' ${afterSku ? 'AND r.sku>?' : ''} ORDER BY r.sku LIMIT ?`,
     )
     .bind(
       current.seller,
       current.seller,
       current.id,
-      ...(after ? [after.channel, after.channel, after.sku] : []),
-      options.limit + 1,
+      ...(afterSku ? [afterSku] : []),
+      limit,
     )
     .all<{
       sku: string
@@ -569,13 +575,19 @@ export async function inventorySourceCandidates(db: D1Database, input: unknown =
       creationSource: string | null
       orderedEvidence: string | null
     }>()
-  const page = result.results.slice(0, options.limit)
+  const after = options.after, fetchCount = options.limit + 1
+  const results = after?.channel === 'JIT' ? [] : (await readChannel('J1T', after?.sku, fetchCount)).results
+  if (results.length < fetchCount) {
+    const rest = await readChannel('JIT', after?.channel === 'JIT' ? after.sku : undefined, fetchCount - results.length)
+    results.push(...rest.results)
+  }
+  const page = results.slice(0, options.limit)
   const targetFive = await fiveUnitNewListings(
     db,
     current.seller,
     page.filter((row) => !row.ordered && row.sellable !== null && row.sellable < 5).map((row) => row.sku),
   )
-  const more = result.results.length > options.limit,
+  const more = results.length > options.limit,
     rows = page.map((row) => {
       const value = { ...row, ordered: row.ordered === 1 ? true : null, newListing: !!row.newListing }
       return {

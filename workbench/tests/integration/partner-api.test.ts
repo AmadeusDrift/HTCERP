@@ -105,6 +105,7 @@ it('grants only reads by default and authorizes writes by client and operation',
     ).toBe(200)
     expect((await partner('/inventory/requests', stock)).status).toBe(403)
     expect((await admin('/writes', { enabled: true })).status).toBe(200)
+    db.prepare('INSERT INTO partner_quota VALUES(?,?,?,?)').run(id, 'writes', Math.floor(Date.now() / 60000), 10)
     const first = await partner('/inventory/requests', stock)
     expect(first.status).toBe(202)
     const firstBody = (await first.json()) as { id: string }

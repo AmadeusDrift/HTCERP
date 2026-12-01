@@ -71,8 +71,12 @@ afterEach(() => {
 it('paces simultaneous callers per operation and shares stricter Amazon limits',async()=>{
   const sent=await Promise.all([1,2,3].map(async()=>{await acquireSlot(env.DB,'catalog');return Date.now()}))
   sent.sort((a,b)=>a-b)
-  expect(sent[1]-sent[0]).toBeGreaterThanOrEqual(600)
-  expect(sent[2]-sent[1]).toBeGreaterThanOrEqual(600)
+  expect(sent[1]-sent[0]).toBeGreaterThanOrEqual(480)
+  expect(sent[2]-sent[1]).toBeGreaterThanOrEqual(480)
+  await observeLimit(env.DB,'catalog',new Headers({'x-amzn-RateLimit-Limit':'2.0'}),false)
+  expect(sql.prepare("SELECT interval_ms FROM amazon_request_pacing WHERE operation='catalog'").get()?.interval_ms).toBe(500)
+  await observeLimit(env.DB,'catalog',new Headers({'x-amzn-RateLimit-Limit':'1.0'}),false)
+  expect(sql.prepare("SELECT interval_ms FROM amazon_request_pacing WHERE operation='catalog'").get()?.interval_ms).toBe(1000)
   await acquireSlot(env.DB,'batch')
   await observeLimit(env.DB,'batch',new Headers({'x-amzn-RateLimit-Limit':'0.05','retry-after':'60'}),true)
   const pace=sql.prepare("SELECT interval_ms,next_at,slow_until FROM amazon_request_pacing WHERE operation='batch'").get()!

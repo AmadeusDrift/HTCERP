@@ -111,7 +111,7 @@
         return state.live.stage === 'ACKNOWLEDGED' ? { job: null } : publicJob(state.live);
     }
     async function synchronize(state) {
-      if (!state.token) return { job: null };
+      if (!state.token || state.capability === 'pack_orders') return { job: null };
       // Continue unresolved work on its own protocol. Never turn an old trial UNKNOWN into auto work.
       if (state.live && state.live.stage !== 'ACKNOWLEDGED')
         return cleanup(state, await synchronizeMode(state, protocol(state.live)));

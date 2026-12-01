@@ -15,7 +15,9 @@ import type {
   StoreSales,
 } from '../../../packages/store-sales/report'
 import { Metric } from './catalog'
+import { CaptainPerformance, PerformanceSource } from './captainbi-performance'
 import { Select } from './select'
+import { PerformanceExports } from './performance-exports'
 import {
   amount,
   Badge,
@@ -496,6 +498,7 @@ function OwnerRow({
     setNotice('已保存')
   })
   const selected = draft ?? item.accountId ?? ''
+  const teamOwned = item.source === 'team-rule'
   function save(accountId: string | null) {
     setNotice('')
     mutation.mutate({ path: '/store-sales/owner', body: { sku: item.sku, accountId } })
@@ -512,7 +515,9 @@ function OwnerRow({
       <td>
         {item.operator ?? '待归属'}
         <small>
-          {item.source === 'manual'
+          {teamOwned
+            ? '运营组归属'
+            : item.source === 'manual'
             ? '手工指定'
             : item.source === 'rule'
               ? '规则匹配'
@@ -526,7 +531,7 @@ function OwnerRow({
           variant="compact"
           aria-label={item.sku + ' 的负责人'}
           value={selected}
-          disabled={mutation.isPending || !accounts.length}
+          disabled={teamOwned || mutation.isPending || !accounts.length}
           onValueChange={(value) => {
             setDraft(value)
             setNotice('')
@@ -543,7 +548,7 @@ function OwnerRow({
           <button
             type="button"
             disabled={
-              mutation.isPending ||
+              teamOwned || mutation.isPending ||
               !selected ||
               (selected === item.accountId && item.source === 'manual')
             }
@@ -581,7 +586,7 @@ function OwnerManager() {
     <Panel title="SKU 负责人" extra={<span className="sales-tag">当前店铺</span>}>
       <p className="sales-owner-note">
         仅显示当前店铺已同步订单中的
-        SKU，并非完整刊登清单。手工指定优先于规则；恢复规则匹配后，有命中规则的 SKU
+        SKU，并非完整刊登清单。运营组归属由 SKU 前缀规则确定。个人归属可手工指定；恢复规则匹配后，有命中规则的 SKU
         会重新归属，未命中则待归属。
       </p>
       <form
@@ -648,11 +653,12 @@ function SalesPage({ home }: { home: boolean }) {
   const { path, params } = useLocation()
   const go = useGo()
   const [ownersOpen, setOwnersOpen] = useState(false)
-  const preview = admin && params.get('view') === 'preview'
+  const captain = !home && admin && params.get('source') === 'captainbi'
+  const preview = admin && !captain && params.get('view') === 'preview'
   const result = useData<StoreSales>(
     '/store-sales' + (preview ? '?view=preview' : ''),
-    !!session,
-    preview ? false : 15_000,
+    !!session && !captain,
+    preview || captain ? false : 15_000,
   )
   const report = result.data
   const simulation = preview && report?.source === 'simulation'
@@ -667,10 +673,12 @@ function SalesPage({ home }: { home: boolean }) {
         eyebrow={home ? 'STORE OVERVIEW' : 'TEAM PERFORMANCE'}
         title={home ? '首页' : '业绩表'}
         desc={
-          home ? '查看自家 Haul 店铺的昨日热销商品和历史销售。' : '按美西经营日查看团队汇总和运营业绩。'
+          home ? '查看自家 Haul 店铺的昨日热销商品和历史销售。'
+            : captain ? '按授权店铺和美西经营日查看船长 BI 订单，核对重合店铺的 Haul 数据。'
+            : '按美西经营日查看团队汇总和运营业绩。'
         }
       >
-        {admin && (
+        {admin && !captain && (
           <PageLink className="btn" href={preview ? path : path + '?view=preview'}>
             {preview ? '返回店铺数据' : '查看模拟样张'}
           </PageLink>
@@ -681,7 +689,13 @@ function SalesPage({ home }: { home: boolean }) {
           </PageLink>
         )}
       </Title>
-      {result.isPending ? (
+      {!home && !preview && (admin || session?.role === 'operator') && (
+        <PerformanceExports key={[captain,params.get('store'),params.get('date')].join('/')} captainView={captain} initialStore={params.get('store')} selectedDay={params.get('date')} />
+      )}
+      {!home && admin && !preview && !captain && (
+        <div className="captain-filters"><PerformanceSource day={params.get('date')} /></div>
+      )}
+      {captain ? <CaptainPerformance /> : result.isPending ? (
         <Loading />
       ) : result.isError ? (
         <ErrorBox error={result.error} retry={() => void result.refetch()} />

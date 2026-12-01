@@ -1,0 +1,62 @@
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import JSZip from 'jszip'
+import { expect, test } from 'vitest'
+import type { ProductImage } from '../../packages/product-images/service'
+import type { FulfillmentRow } from '../../packages/order-sorting/fulfillment-rules'
+import { factoryTemplates, populateFactoryTemplate } from '../../packages/order-sorting/fulfillment-templates'
+
+const pixel = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64'))
+const picture: ProductImage = { extension: 'png', bytes: pixel, width: 1, height: 1, asin: 'B000000001', url: '' }
+const sampleDirectory = process.env.FULFILLMENT_TEST_TEMPLATES
+
+test('eight-thirty keeps the selected SKU as text and discards leftover template rows', async () => {
+  const template = new JSZip()
+  template.file('xl/worksheets/sheet1.xml', '<worksheet><dimension ref="A1:Z100"/><sheetData>' +
+    '<row r="1"><c r="C1" t="inlineStr"><is><t>SKU</t></is></c></row>' +
+    '<row r="2"><c r="I2" t="inlineStr"><is><t>固定地址</t></is></c></row>' +
+    '<row r="33"><c r="C33" t="inlineStr"><is><t>模板残留</t></is></c></row>' +
+    '<row r="98"><c r="C98" t="inlineStr"><is><t>旧SKU</t></is></c></row></sheetData></worksheet>')
+  template.file('xl/workbook.xml', '<workbook/>')
+  const rows: FulfillmentRow[] = [{
+    sku: '00001-XL-R', fnsku: 'X005000001', units: 1, title: '', attributes: [],
+    transferId: 'selected', factory: '高璐工厂', craft: 'UV', pod: true, pending: [],
+  }]
+  const result = await populateFactoryTemplate('8点半', await template.generateAsync({ type: 'uint8array' }),
+    '2026-11-29', rows, new Map())
+  const output = await JSZip.loadAsync(result.bytes)
+  const sheet = await output.file('xl/worksheets/sheet1.xml')!.async('string')
+  expect(sheet).toContain('ref="A1:Z2"')
+  expect(sheet).toContain('<c r="C2" t="inlineStr"><is><t xml:space="preserve">00001-XL-R')
+  expect(sheet).not.toMatch(/模板残留|旧SKU/)
+  expect(sheet).toContain('固定地址')
+})
+
+test.skipIf(!sampleDirectory)('edits the four staged sample workbooks without changing secondary worksheet XML', async () => {
+  for (const factory of Object.keys(factoryTemplates) as (keyof typeof factoryTemplates)[]) {
+    const bytes = new Uint8Array(await readFile(join(sampleDirectory!, factoryTemplates[factory])))
+    const before = await JSZip.loadAsync(bytes)
+    const rows = Array.from({ length: 42 }, (_, i): FulfillmentRow => ({
+      sku: 'TEST-SKU-' + i, fnsku: 'X123', units: 2, title: '示范',
+      transferId: 'test-' + i, factory: '石狮工厂', craft: '帆布画', pod: false,
+      attributes: ['商品', '规格', '材料', 4.5, '纸板'], pending: [],
+    }))
+    const images = new Map(rows.map(row => [row.sku, picture]))
+    const output = await populateFactoryTemplate(factory, bytes, '2026-11-27', rows, images)
+    const after = await JSZip.loadAsync(output.bytes)
+    const main = await after.file('xl/worksheets/sheet1.xml')!.async('string')
+    expect(main).toContain('TEST-SKU-41')
+    expect(main).not.toContain('TEST-SKU-42')
+    expect(main).not.toMatch(/<row[^>]*\/>>/)
+    expect(main).not.toMatch(/<c[^>]*\/>>/)
+    expect(await after.file('xl/worksheets/sheet2.xml')?.async('string')).toBe(await before.file('xl/worksheets/sheet2.xml')?.async('string'))
+    if (factory === '石狮工厂') {
+      expect(main).toMatch(/<c r="C3"[^>]*><f>SUM\(E5:J5\)<\/f><v>378<\/v><\/c>/)
+      expect(main).toContain('SUM(J10:J51)')
+    }
+    if (factory !== '8点半') {
+      expect(main.match(/<f>_xlfn.DISPIMG/g)?.length).toBeGreaterThanOrEqual(42)
+      expect(Object.keys(after.files).filter(name => name.startsWith('xl/media/fulfillment-')).length).toBe(42)
+    }
+  }
+})

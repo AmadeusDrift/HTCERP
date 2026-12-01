@@ -7,6 +7,8 @@ import {
   type GroupNotificationBindings,
   groupMembers,
   type NotificationService,
+  salesServices,
+  salesServiceSql,
   serviceGroup,
   webhookUrl,
 } from './model'
@@ -21,7 +23,7 @@ interface DeliveryInput {
   trial?: boolean
 }
 
-const wecomTextBytes = 2000
+export const wecomTextBytes = 2000
 
 function messageText(content: string, link?: string) {
   const encoder = new TextEncoder()
@@ -331,7 +333,8 @@ const eligibleMention = `EXISTS(
   JOIN weekly_feedback_members m ON m.account_id=a.id
   WHERE a.id=d.account_id AND a.active=1 AND a.role IN ('operator','admin')
   AND gm.group_id=d.group_id AND gm.enabled=1)`
-const eligibleRecipient = `(d.service='daily-sales' OR (d.service='infringement' AND d.trial=0) OR ${eligibleMention})`
+const salesService = `d.service IN (${salesServiceSql})`
+const eligibleRecipient = `(${salesService} OR (d.service='infringement' AND d.trial=0) OR ${eligibleMention})`
 
 async function sendPhase(env: GroupNotificationBindings, id: string) {
   const db = env.DB
@@ -364,7 +367,7 @@ async function sendPhase(env: GroupNotificationBindings, id: string) {
   let payload: object
   const images = deliveryImages(row.image)
   try {
-    const mentioned = row.service === 'daily-sales' ? '@all' : row.userid
+    const mentioned = salesServices.some((service) => service === row.service) ? '@all' : row.userid
     payload =
       row.phase === 'image'
         ? await imageMessage(images[0] ?? null)
@@ -397,7 +400,7 @@ async function sendPhase(env: GroupNotificationBindings, id: string) {
     .prepare(`UPDATE notification_deliveries AS d SET status='sending',updated_at=?
     WHERE id=? AND group_id=? AND phase=? AND status='queued'
     AND ${eligibleRecipient}
-    AND (d.service='daily-sales' OR (CASE WHEN ${eligibleMention}
+    AND (${salesService} OR (CASE WHEN ${eligibleMention}
       THEN (SELECT m.userid FROM weekly_feedback_members m WHERE m.account_id=d.account_id) END) IS ?)
     AND EXISTS(SELECT 1 FROM notification_groups g
       WHERE g.id=d.group_id AND g.enabled=1

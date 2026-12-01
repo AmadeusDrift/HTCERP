@@ -22,9 +22,16 @@ export interface AccessBindings {
 const ranks = { viewer: 0, operator: 1, admin: 2 }
 export const accessRole = (role: Role, needed: Role) => ranks[role] >= ranks[needed]
 export function requiredRole(method: string, path: string): Role {
+  if (
+    (method === 'GET' && path === '/api/inventory-sync/connection/session') ||
+    (method === 'POST' && path === '/api/inventory-sync/connection/authorize')
+  ) return 'viewer'
   if (method === 'POST' && /^\/api\/order-sorting\/runs\/[a-f\d-]{36}\/(?:files|group-picking|group-labels)\/[^/]+$/i.test(path))
     return 'operator'
   if (method === 'POST' && /^\/api\/order-sorting\/pack\/[a-f\d-]{36}\/factory-package$/i.test(path)) return 'operator'
+  if (method === 'POST' && path === '/api/order-sorting/pack/manual-import') return 'operator'
+  if (method === 'POST' && /^\/api\/order-sorting\/pack\/days\/[^/]+\/dispatch(?:\/skip)?$/.test(path)) return 'operator'
+  if (path === '/api/order-sorting/fulfillment-rules') return 'admin'
   if(method==='POST'&&/^\/api\/order-sorting\/(preview|picking-preview|run)$/.test(path))return 'operator'
   if(path==='/api/order-sorting/config')return 'admin'
   if (method === 'POST' && /^\/api\/weekly-feedback\/(?:run|action)$/.test(path)) return 'operator'

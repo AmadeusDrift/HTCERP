@@ -67,7 +67,11 @@ export function matchAttribute(sku: string, attributes: AttributeRow[]): Attribu
   return matches.find((row) => row[0]) ?? matches[0] ?? null
 }
 
-export function sortOrders(order: OrderInput, attributes: AttributeRow[]): SortPlan {
+export function sortOrders(
+  order: OrderInput,
+  attributes: AttributeRow[],
+  ignoreAttributeConflict?: (sku: string) => boolean,
+): SortPlan {
   const suggestions = new Map<AttributeRow | string, Set<string>>()
   const suggest = (key: AttributeRow | string, group: string | null) => {
     if (group) {
@@ -96,14 +100,21 @@ export function sortOrders(order: OrderInput, attributes: AttributeRow[]): SortP
   >()
   for (const row of order.rows) {
     const sku = row[1].trim()
-    const attr = matchAttribute(sku, attributes)
+    let attr: AttributeRow | null = null
+    let ambiguous = false
+    try {
+      attr = matchAttribute(sku, attributes)
+    } catch (error) {
+      if (!ignoreAttributeConflict?.(sku)) throw error
+      ambiguous = true
+    }
     const recognized = specificGroup(sku)
-    if (!attr) {
+    if (!attr && !ambiguous) {
       const code = productCode(sku)
       const key = code.toUpperCase()
       if (!additions.has(key)) additions.set(key, { code, sku, group: null })
       suggest(key, recognized)
-    } else if (!category(attr[0])) suggest(attr, recognized)
+    } else if (attr && !category(attr[0])) suggest(attr, recognized)
     const upper = sku.toUpperCase()
     const name =
       category(attr?.[0]) ||
