@@ -23,7 +23,7 @@ const second = [sourceOrder(wang, 'FN-W', 'TR-CROSS', 2), sourceOrder(shishi, 'F
   sourceOrder('HUA.UNRELATED', 'FN-B', 'TR-MIXED', 1), sourceOrder('HUB.OTHER', 'FN-H', 'TR-AB', 1),
   sourceOrder('HUC.UNKNOWN', 'FN-U', 'TR-UNKNOWN', 1)]
 const rules = [
-  { code: gaolu, factory: '高璐工厂', craft: 'UV', pod: 1, excluded: 0, pieces_per_sale: 2 },
+  { code: gaolu, factory: '高璐工厂', craft: 'UV', pod: 0, excluded: 0, pieces_per_sale: 2 },
   { code: wang, factory: '王总工厂', craft: '水晶标', pod: 0, excluded: 0 },
   { code: shishi, factory: '石狮工厂', craft: '帆布画', pod: 0, excluded: 0 },
   { code: canvas, factory: '高璐工厂', craft: '帆布画', pod: 1, excluded: 0 },
@@ -31,7 +31,8 @@ const rules = [
 ]
 const attributes: AttributeRow[] = [
   ['HUC-SS', null, shishi, shishi, '1624 内框帆布画', '1624', '帆布', 7.5, '纸盒', null, null],
-  ['HUC-GL', null, gaolu, gaolu, '测试挂件', '测试规格', '测试材质', null, null, null, null],
+  ['HUC-GL', null, gaolu, gaolu, '测试挂件', '测试规格', '测试材质', null, null, null, null, null, '280 × 280 mm'],
+  ['HUC-WZ', null, wang, null, null, null, null, null, null, null, null, '40×20 mm'],
 ]
 const picture = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAHgAAAB4CAIAAAC2BqGFAAABMUlEQVR4nO3d0QmAMAxAwVbcf+W4RH2g3A2QwiOfheyZWbzvCt5A6I6NjggdEToidEToiNARoSNCR4SOCB0ROiJ0ROiI0BGhI0JHhI4IHRE6InRE6Mh9bNLe66/mwNcXGx0ROiJ0ROiI0BGhI0JHhI4IHRE6InRE6IjQEaEjQkeEjggdEToidEToiNARoSNCR4SOCB0ROiJ0ROiI0BGhI0JHhI4IHRE6InRE6IjQEaEjQkeEjggdEToidEToiNARoSNCR4SOCB0ROiJ0ROiI0BGhI0JHhI4IHRE6InRE6IjQEaEjQkeEjggdEToidEToiNARoSNCR4T+3MGbE1dhfsxGR4SOCB0ROiJ0ROiI0BGhI0JHhI4IHRE6InRE6IjQEaEjQkeEjggdEToidETo1XgAproH7/ePoLoAAAAASUVORK5CYII=', 'base64'))
 const pdfWidth = (fnsku: string) => 100 + fnsku.charCodeAt(fnsku.length - 1)
@@ -50,6 +51,7 @@ function batch(number: number, raw: OrderRow[]): PackBatch {
 }
 
 async function sourceWorkbook(file: string) {
+  if (file === factoryTemplates.石狮工厂) return new Uint8Array(await readFile(new URL('../../../plugins/c-group-fulfillment/assets/shishi.xlsx', import.meta.url)))
   if (sampleDirectory) return new Uint8Array(await readFile(join(sampleDirectory, file)))
   const zip = new JSZip()
   const placeholderRows = Array.from({ length: 130 }, (_, index) => {
@@ -66,12 +68,14 @@ async function sourceWorkbook(file: string) {
   return zip.generateAsync({ type: 'uint8array' })
 }
 
-function fakeD1() {
+function fakeD1(crystalFactory = '王总工厂', heat = false) {
   return {
     prepare(sql: string) {
       if (sql.includes('title_audit_store')) return { first: async () => ({ seller: 'test-seller' }) }
       if (sql.includes('order_sorting_config')) return { first: async () => ({ rows_json: JSON.stringify(attributes) }) }
-      if (sql.includes('order_fulfillment_rules')) return { all: async () => ({ results: rules }) }
+      if (sql.includes('order_fulfillment_rules')) return { all: async () => ({ results: rules.map(rule =>
+        rule.code === wang ? { ...rule, factory: crystalFactory }
+          : heat && rule.code === gaolu ? { ...rule, craft: '烫画', pod: 0, pieces_per_sale: 1 } : rule) }) }
       if (sql.includes('sku_team_prefixes')) return { bind: () => ({ all: async () => ({ results: [{ prefix: 'HUA', team: 'a' }, { prefix: 'HUB', team: 'b' }, { prefix: 'HUC', team: 'c' }] }) }) }
       if (sql.includes('product_image_cache')) return { bind: () => ({ all: async () => ({ results: [] }) }) }
       throw new Error('Unexpected test statement: ' + sql)
@@ -143,6 +147,9 @@ it('packages two dated C group batches, traceable labels and orders that need re
   expect(manifest).toMatchObject({ schemaVersion: 1, date, batches: [{ number: 1, id: 'sequence-1' }, { number: 2, id: 'sequence-2' }] })
   expect(manifest.batches.map(entry => entry.rows.length)).toEqual([3, 5])
   const lines = manifest.batches.flatMap(entry => entry.rows)
+  expect(lines.find(line => line.sku === wang)).not.toHaveProperty('crystalPrintSize')
+  expect(lines.find(line => line.sku === gaolu)).not.toHaveProperty('crystalPrintSize')
+  expect(lines.find(line => line.sku === gaolu)).not.toHaveProperty('heatPrintArea')
   expect(lines.some(line => ['TR-AB', 'TR-EXCLUDED'].includes(line.transferId))).toBe(false)
   const labelFiles = zip.filter((path, file) => !file.dir && path.endsWith('.pdf'))
   expect(labelFiles).toHaveLength(4)
@@ -159,6 +166,7 @@ it('packages two dated C group batches, traceable labels and orders that need re
   }
 
   const picking = await readSheet(zip, '拣货明细.xlsx')
+  expect(picking.filter(row => row[3] === gaolu).map(row => row[16])).toEqual([true, true, true])
   expect(picking[0].slice(9, 12)).toEqual(['测试挂件', '测试规格', '测试材质'])
   expect(picking[0][17]).toBe(4)
   const gaoluWorkbook = zip.filter((path, file) => !file.dir && path.startsWith('高璐工厂/') && path.endsWith('.xlsx'))[0]
@@ -181,6 +189,7 @@ it('packages two dated C group batches, traceable labels and orders that need re
   expect(peakImages).toBeGreaterThan(1)
   expect(peakImages).toBeLessThanOrEqual(5)
   expect(await zip.file(`8点半/产品主图/${canvas}.png`)!.async('uint8array')).toEqual(picture)
+  expect(await zip.file(`8点半/产品主图/${gaolu}.png`)!.async('uint8array')).toEqual(picture)
   expect(zip.file(`8点半/产品主图/${wang}.png`)).toBeNull()
   expect(zip.file(`王总工厂/产品主图/${wang}.png`)).toBeTruthy()
 
@@ -200,16 +209,16 @@ it('packages two dated C group batches, traceable labels and orders that need re
     }
     if (factory === '8点半') {
       expect(workbook.name).toContain('20261127八点半.xlsx')
-      expect(sheet).toContain('20261127HUC')
+      expect(sheet).toContain('20261128HUC')
       expect(sheet).toContain(canvas)
     } else {
       expect(workbook.name).toContain('261127')
       expect(sheet).toMatch(/<f>_xlfn.DISPIMG/)
       expect(Object.keys(output.files).some(path => path.startsWith('xl/media/fulfillment-'))).toBe(true)
       if (factory === '石狮工厂') {
-        expect(sheet).toMatch(/<c r="A1"[^>]*>.*261127 U2 C组【37.5】共5件-JIT-石狮帆布画芯货单<\/t>/)
-        expect(sheet).toMatch(/<c r="C3"[^>]*><f>SUM\(E5:J5\)<\/f><v>37\.5<\/v><\/c>/)
-        expect(sheet).toMatch(/<c r="J10"[^>]*><v>5<\/v><\/c>/)
+        expect(sheet).toMatch(/<c r="A1"[^>]*><f>[^<]*C3[^<]*<\/f><v>261127 U2HUC组【41.50元】共5件-JIT-石狮帆布画芯货单<\/v>/)
+        expect(sheet).toMatch(/<c r="C3"[^>]*><f>SUM\(E5:K5\)<\/f><v>41\.5<\/v><\/c>/)
+        expect(sheet).toMatch(/<c r="K10"[^>]*><v>5<\/v><\/c>/)
       }
     }
   }
@@ -247,6 +256,38 @@ it('packages two dated C group batches, traceable labels and orders that need re
   expect(flexManifest).toMatchObject({ date, dispatch: { mode: 'flat', dateSource: 'flex', exportDate: '2026-11-28' } })
   expect(flexManifest.dispatch).not.toHaveProperty('factoryOrderDate')
   expect(flexZip.file('8点半/20261127八点半.xlsx')).not.toBeNull()
+
+  const gaoluCrystal = new FulfillmentPackages({ ...env, DB: fakeD1('高璐工厂') as unknown as D1Database })
+  const archived = await gaoluCrystal.download({ date }, preparedAt)
+  expect(await archived.arrayBuffer()).toEqual(bytes)
+  batches[0] = { ...batches[0], id: 'new-crystal-batch' }
+  const gaoluCrystalExport = await gaoluCrystal.download({ date }, preparedAt)
+  const crystalBundle = await JSZip.loadAsync(await gaoluCrystalExport.arrayBuffer())
+  const crystalManifest = JSON.parse(await crystalBundle.file('批次说明.json')!.async('string')) as Manifest
+  expect(crystalManifest.batches.flatMap(entry => entry.rows).find(line => line.sku === wang)).toMatchObject({
+    crystalPrintSize: { mode: 'box', widthMm: 40, heightMm: 20 },
+  })
+  expect((await readSheet(crystalBundle, '拣货明细.xlsx')).flat()).not.toContain('40×20 mm')
+  for (const file of crystalBundle.filter((path, file) => !file.dir && path.startsWith('高璐工厂/') && path.endsWith('.xlsx'))) {
+    const workbook = await JSZip.loadAsync(await file.async('uint8array'))
+    for (const xml of workbook.filter(path => /^xl\/(?:sharedStrings|worksheets\/sheet\d+)\.xml$/.test(path)))
+      expect(await xml.async('string')).not.toContain('40×20 mm')
+  }
+
+  const heatService = new FulfillmentPackages({ ...env, DB: fakeD1('王总工厂', true) as unknown as D1Database })
+  batches[0] = { ...batches[0], id: 'new-heat-batch' }
+  const heatExport = await heatService.download({ date }, preparedAt)
+  const heatBundle = await JSZip.loadAsync(await heatExport.arrayBuffer())
+  const heatManifest = JSON.parse(await heatBundle.file('批次说明.json')!.async('string')) as Manifest
+  const heatRows = heatManifest.batches.flatMap(entry => entry.rows)
+  expect(heatRows.filter(line => line.sku === gaolu)).toHaveLength(3)
+  for (const line of heatRows.filter(line => line.sku === gaolu)) {
+    expect(line).toMatchObject({ heatPrintArea: { widthMm: 280, heightMm: 280 } })
+  }
+  for (const line of heatRows.filter(line => line.sku !== gaolu)) {
+    expect(line).not.toHaveProperty('heatPrintArea')
+  }
+  expect((await readSheet(heatBundle, '拣货明细.xlsx')).flat()).not.toContain('280 × 280 mm')
 
   if (process.env.FULFILLMENT_TEST_WORKPACKAGES) {
     const supplemental = await service.download({ batchId: 'sequence-2' })

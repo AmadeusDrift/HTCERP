@@ -3,9 +3,8 @@ import { AmazonUS } from '../amazon/adapter'
 import type { ConnectionBindings } from '../connections/credentials'
 import { PublicError } from '../contracts/errors'
 import { sourceConnection } from '../inventory-sync/source'
-import { dailySalesWindow } from './daily'
 import { parsePerformancePage, savePerformanceFacts } from './facts'
-import { daysBefore, salesDay } from './report'
+import { performanceCoverageStart, performanceWindow } from './performance-window'
 
 type SyncBindings = ConnectionBindings & { RUNNER: Workflow<{ runId: string }> }
 export interface PerformanceSyncRun {
@@ -64,7 +63,7 @@ export async function launchPerformanceSync(env: SyncBindings, now = Date.now())
   }
   await db
     .prepare(`INSERT INTO performance_sync_state VALUES(?,?,?,NULL,?) ON CONFLICT DO NOTHING`)
-    .bind(seller, revision, dailySalesWindow(daysBefore(salesDay(new Date(now)), 7)).start, iso(now))
+    .bind(seller, revision, performanceCoverageStart(now), iso(now))
     .run()
   const state = await db
     .prepare(
@@ -73,15 +72,9 @@ export async function launchPerformanceSync(env: SyncBindings, now = Date.now())
     .bind(seller, revision)
     .first<SyncState>()
   if (!state) throw new Error('Missing performance sync state')
-  const through = iso(now - 180000)
-  const basis = state.through_at ? 'updated' : 'created'
-  // Updated-time polling already includes older orders that change. Keep an
-  // hour of overlap each run, plus a full-day reconciliation on day rollover.
-  const reconcile =
-    state.through_at && salesDay(new Date(state.through_at)) !== salesDay(new Date(through))
-  const overlap = reconcile ? 86400000 : 3600000
-  const from = state.through_at ? iso(Date.parse(state.through_at) - overlap) : state.coverage_from
-  if (Date.parse(through) <= Date.parse(state.through_at ?? from)) return null
+  const window = performanceWindow(now, state.coverage_from, state.through_at)
+  if (!window) return null
+  const { from, through, basis } = window
   const id = 'performance-sync-' + crypto.randomUUID()
   const created = await db
     .prepare(`INSERT OR IGNORE INTO performance_sync_runs

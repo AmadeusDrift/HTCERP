@@ -32,7 +32,6 @@ export const observationSchema = z
   .strict()
 export type InventoryObservation = z.infer<typeof observationSchema>
 export const highSalesStockTarget = 20
-export type OrderedStockTarget = 5 | 10 | 15 | typeof highSalesStockTarget
 export type Decision = {
   channel: 'JIT' | 'J1T' | null
   action: 'receive' | 'skip' | 'review'
@@ -68,7 +67,7 @@ export function decide(
     hasOrdered?: boolean
     newListing?: boolean
     newListingTarget?: 2 | 5
-    orderedTarget?: OrderedStockTarget
+    orderedTarget?: number
   } = {},
 ): Decision {
   const row = observationSchema.parse(input)
@@ -81,6 +80,7 @@ export function decide(
     quantity,
   })
   if (!channel) return result('skip', 'outside_scope')
+  if (known.orderedTarget === 0) return result('skip', 'no_matching_sales_band')
   if (['banned', 'stopped', 'closed'].includes(row.listingStatus))
     return result('skip', 'amazon_stopped')
   if (['suppressed', 'unknown'].includes(row.listingStatus))

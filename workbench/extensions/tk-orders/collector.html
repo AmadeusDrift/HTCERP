@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TK 订单采集进度</title>
+<link rel="stylesheet" href="panel.css">
+<main class="capture-page">
+  <h1>TK 订单采集</h1>
+  <p id="capture-status" role="status">正在准备采集…</p>
+  <ul id="capture-shops" class="capture-shops"></ul>
+  <p id="capture-note">采集过程中请保持本页打开。</p>
+  <div class="actions">
+    <button id="retry" type="button" hidden>重新采集</button>
+    <a href="http://htccustom.com/admin/orders" target="_blank" rel="noreferrer">打开定制后台</a>
+    <a href="https://htcerp.app/tk-sales" target="_blank" rel="noreferrer">查看 ERP 销量汇总</a>
+  </div>
+</main>
+<script type="module" src="collector-page.mjs"></script>
+</html>

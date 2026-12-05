@@ -1,19 +1,24 @@
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { z } from 'zod'
 import type { AppEnv } from '../../apps/api/src/bindings'
 import { credentialEditing, providerCredentials } from '../connections/credentials'
 import { PublicError } from '../contracts/errors'
-import { launchWeeklyFeedback } from './jobs'
+import { remoteArtifactKey } from '../remote-amazon/read-artifacts'
+import { remotePerformanceIdentity } from '../remote-amazon/performance'
+import { readRemoteResult, remoteReadDevice } from '../remote-amazon/read-queue'
+import { launchWeeklyFeedback, remoteWeeklyFeedbackPrefix } from './jobs'
 import { type Feedback, marketplace, states } from './model'
 import { weeklyProductNames } from './product-names'
 import { type FeedbackRun, feedbackRows, notificationDraft } from './report'
 import { sendWeeklyNotifications, testWecom } from './wecom'
 
 export const weeklyFeedbackRoutes = new Hono<AppEnv>()
-async function currentRun(db: D1Database, id?: string) {
-  const store = await db
-    .prepare('SELECT seller FROM title_audit_store WHERE singleton=1')
-    .first<{ seller: string }>()
+const feedbackShop = z.enum(['U2','U4']).default('U2')
+function feedbackStore(db:D1Database,shop:'U2'|'U4') {
+  return shop==='U4' ? remotePerformanceIdentity(db) : db.prepare('SELECT seller FROM title_audit_store WHERE singleton=1').first<{seller:string}>()
+}
+async function currentRun(db: D1Database, id?: string,shop:'U2'|'U4'='U2') {
+  const store = await feedbackStore(db,shop)
   return db
     .prepare(
       "SELECT * FROM weekly_feedback_runs WHERE seller=? AND marketplace=? AND (?='' OR id=?) ORDER BY started DESC,id DESC LIMIT 1",
@@ -21,12 +26,11 @@ async function currentRun(db: D1Database, id?: string) {
     .bind(store?.seller ?? '', marketplace, id ?? '', id ?? '')
     .first<FeedbackRun>()
 }
-weeklyFeedbackRoutes.get('/', async (c) => {
+export async function weeklyFeedbackReport(c:Context<AppEnv>) {
   const db = c.env.DB,
     query = c.req.query()
-  const store = await db
-    .prepare('SELECT seller FROM title_audit_store WHERE singleton=1')
-    .first<{ seller: string }>()
+  const shop = feedbackShop.parse(query.shop)
+  const store = await feedbackStore(db,shop)
   const settings = await db
     .prepare('SELECT enabled,notify_enabled FROM weekly_feedback_settings WHERE singleton=1')
     .first<{ enabled: number; notify_enabled: number }>()
@@ -36,7 +40,7 @@ weeklyFeedbackRoutes.get('/', async (c) => {
     )
     .bind(store?.seller ?? '', marketplace)
     .all<FeedbackRun>()
-  const run = await currentRun(db, query.run)
+  const run = await currentRun(db, query.run,shop)
   const page = Math.max(0, Math.min(100000, Number.parseInt(query.page ?? '0', 10) || 0))
   const result = run
     ? await feedbackRows(db, run, {
@@ -78,7 +82,7 @@ weeklyFeedbackRoutes.get('/', async (c) => {
   return c.json({
     store,
     enabled: !!settings?.enabled,
-    notifyEnabled: !!settings?.notify_enabled,
+    notifyEnabled: shop==='U2' && !!settings?.notify_enabled,
     schedule: '每周三 09:00（北京时间）',
     run,
     runs: runs.results,
@@ -89,7 +93,8 @@ weeklyFeedbackRoutes.get('/', async (c) => {
     ...result,
     page,
   })
-})
+}
+weeklyFeedbackRoutes.get('/',weeklyFeedbackReport)
 weeklyFeedbackRoutes.post('/schedule', async (c) => {
   if (c.var.actor.role !== 'admin') throw new PublicError('FORBIDDEN', '仅管理员可设置周报调度。', 403)
   const parsed = z
@@ -104,16 +109,22 @@ weeklyFeedbackRoutes.post('/schedule', async (c) => {
     .run()
   return c.json({ ok: true })
 })
-weeklyFeedbackRoutes.post('/run', async (c) => {
+export async function startWeeklyFeedback(c:Context<AppEnv>) {
   if (c.var.actor.role === 'viewer')
     throw new PublicError('FORBIDDEN', '仅运营或管理员可生成差评周报。', 403)
+  if (feedbackShop.parse(c.req.query('shop'))==='U4') {
+    const active = await c.env.DB.prepare(`SELECT seller FROM (${remoteReadDevice}) d WHERE protocol_version>=4`).first<{seller:string}>()
+    if (!active) throw new PublicError('NOT_CONFIGURED','请启动支持评价报告的 U4 采集端。',409)
+    return c.json(await launchWeeklyFeedback(c.env,active.seller,undefined,remoteWeeklyFeedbackPrefix))
+  }
   const store = await c.env.DB.prepare('SELECT seller FROM title_audit_store WHERE singleton=1').first<{
     seller: string
   }>()
   if (!store) throw new PublicError('NOT_CONFIGURED', '请先在数据连接中保存美国站 Seller ID。', 409)
   return c.json(await launchWeeklyFeedback(c.env, store.seller))
-})
-weeklyFeedbackRoutes.post('/action', async (c) => {
+}
+weeklyFeedbackRoutes.post('/run',startWeeklyFeedback)
+export async function applyFeedbackAction(c:Context<AppEnv>) {
   if (c.var.actor.role === 'viewer')
     throw new PublicError('FORBIDDEN', '仅运营或管理员可更新处理记录。', 403)
   const parsed = z
@@ -129,7 +140,7 @@ weeklyFeedbackRoutes.post('/action', async (c) => {
   if (!parsed.success) throw new PublicError('INVALID_INPUT', '请检查商品、主题、处理状态及备注。', 400)
   const input = parsed.data,
     db = c.env.DB
-  const run = await currentRun(db, input.run)
+  const run = await currentRun(db, input.run, feedbackShop.parse(c.req.query('shop')))
   if (!run) throw new PublicError('NOT_FOUND', '找不到当前店铺的周报。', 404)
   const item = await db
     .prepare('SELECT data FROM weekly_feedback_items WHERE run=? AND asin=?')
@@ -163,13 +174,14 @@ weeklyFeedbackRoutes.post('/action', async (c) => {
       ),
   ])
   return c.json({ ok: true })
-})
+}
+weeklyFeedbackRoutes.post('/action',applyFeedbackAction)
 weeklyFeedbackRoutes.get('/notification', async (c) => {
   const run = await currentRun(c.env.DB, c.req.query('run'))
   if (!run) throw new PublicError('NOT_FOUND', '请先生成差评周报。', 404)
   return c.json(await notificationDraft(c.env.DB, run, { names: weeklyProductNames(c.env) }))
 })
-weeklyFeedbackRoutes.post('/assign', async (c) => {
+export async function assignFeedback(c:Context<AppEnv>) {
   if (c.var.actor.role !== 'admin') throw new PublicError('FORBIDDEN', '仅管理员可分配负责运营。', 403)
   const input = z
     .object({
@@ -182,7 +194,7 @@ weeklyFeedbackRoutes.post('/assign', async (c) => {
   if (!input.success) throw new PublicError('INVALID_INPUT', '请选择商品及负责运营。', 400)
   const { run: id, sku, accountId } = input.data,
     db = c.env.DB,
-    run = await currentRun(db, id)
+    run = await currentRun(db, id,feedbackShop.parse(c.req.query('shop')))
   if (
     !run ||
     !(await db
@@ -209,7 +221,20 @@ weeklyFeedbackRoutes.post('/assign', async (c) => {
       .bind(run.seller, run.marketplace, sku)
       .run()
   return c.json({ ok: true })
-})
+}
+weeklyFeedbackRoutes.post('/assign',assignFeedback)
+
+export async function serveU4FeedbackImage(c:Context<AppEnv>) {
+  const id = z.uuid().parse(c.req.param('id'))
+  const row = await readRemoteResult(c.env.DB,id)
+  const missing = new PublicError('NOT_FOUND','找不到该商品主图。',404)
+  if (!row || row.status!=='ready' || !row.receipt_hash || !row.output_json || JSON.parse(row.input_json).kind!=='image-file') throw missing
+  const meta = z.object({contentType:z.enum(['image/png','image/jpeg']),bytes:z.number().int().positive()}).parse(JSON.parse(row.output_json))
+  const object = await c.env.ARCHIVE.get(remoteArtifactKey(id,row.receipt_hash))
+  if (!object || object.size!==meta.bytes) throw missing
+  return new Response(object.body,{headers:{'content-type':meta.contentType,'content-length':String(meta.bytes),'cache-control':'private, no-store','x-content-type-options':'nosniff'}})
+}
+weeklyFeedbackRoutes.get('/u4/image/:id',serveU4FeedbackImage)
 weeklyFeedbackRoutes.get('/wecom', async (c) => {
   if (c.var.actor.role !== 'admin') throw new PublicError('FORBIDDEN', '仅管理员可配置企业微信。', 403)
   const { credentials } = await providerCredentials(c.env, 'wecom')

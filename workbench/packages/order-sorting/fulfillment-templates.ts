@@ -1,4 +1,5 @@
 import JSZip from 'jszip'
+import { PublicError } from '../contracts/errors'
 import type { ProductImage } from '../product-images/service'
 import type { Cell } from './rules'
 import type { FulfillmentRow } from './fulfillment-rules'
@@ -7,7 +8,7 @@ export const templateAssetPrefix = 'order-sorting/fulfillment/templates/v1/'
 export const factoryTemplates = {
   高璐工厂: 'gaolu.xlsx',
   王总工厂: 'wang.xlsx',
-  石狮工厂: 'shishi.xlsx',
+  石狮工厂: 'shishi-93475427.xlsx',
   '8点半': 'pod.xlsx',
 } as const
 export type TemplateFactory = keyof typeof factoryTemplates
@@ -26,12 +27,12 @@ const number = (value: Cell | undefined) => {
 }
 const sum = (values: number[]) => values.reduce((a, b) => a + b, 0)
 const money = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100
-const names = (factory: TemplateFactory, date: string, units: number, total: number) => {
+const names = (factory: TemplateFactory, date: string, units: number, total: number | string) => {
   const day = date.slice(2).replaceAll('-', '')
-  if (factory === '石狮工厂') return `${day} U2 C组【${money(total)}】共${units}件-JIT-石狮帆布画芯货单.xlsx`
+  if (factory === '石狮工厂') return `${day} U2HUC组【${typeof total === 'number' ? total.toFixed(2) : total}元】共${units}件-JIT-石狮帆布画芯货单.xlsx`
   if (factory === '王总工厂') return `JIT ${day} U2 C组备货单.xlsx`
   if (factory === '8点半') return `${date.replaceAll('-', '')}八点半.xlsx`
-  return `HUC-GL-${day}-备货单.xlsx`
+  return `HUC-GL-${day}-JIT-备货单.xlsx`
 }
 
 function cell(address: string, attrs: string, value: Value) {
@@ -154,9 +155,50 @@ function totalLines(rows: FulfillmentRow[]) {
   return [...grouped.values()]
 }
 
+const shishiSizes = { '2030': 'E', '3030': 'F', '3045': 'G', '3040': 'H', '3090': 'I', '2020': 'J', '1624': 'K' } as const
+type ShishiSize = keyof typeof shishiSizes
+
+export function shishiSpecification(row: Pick<FulfillmentRow, 'sku' | 'title' | 'attributes'>) {
+  const family = row.sku.split(/-JIT(?:-|$)/i, 1)[0]
+  for (const field of [family, row.attributes[1], row.attributes[0], row.title]) {
+    // Only the part before -JIT describes the product. The artwork number can also look like a size.
+    const text = String(field ?? '').split(/-JIT(?:-|$)/i, 1)[0]
+    const sizes = new Set<ShishiSize>()
+    for (const match of text.matchAll(/(?<![\d.])(\d{2,3})\s*[×x*]\s*(\d{2,3})\s*(mm|cm|毫米|厘米)?(?![\d.])|(?<![\d.])(2030|3030|3045|3040|3090|2020|1624)(?![\d.])/gi)) {
+      const divisor = /^(mm|毫米)$/i.test(match[3] ?? '') ? 10 : 1
+      const size = (match[4] ?? (String(Number(match[1]) / divisor) + String(Number(match[2]) / divisor))) as ShishiSize
+      if (Object.hasOwn(shishiSizes, size)) sizes.add(size)
+    }
+    if (sizes.size === 1) {
+      const [shishiSize] = sizes
+      return { shishiSize, quantityColumn: shishiSizes[shishiSize] }
+    }
+    if (sizes.size > 1) break
+  }
+  throw new PublicError('INVALID_INPUT', '石狮母版无法确定 ' + row.sku + ' 的规格栏，请核对产品规格。', 400)
+}
+
+function shishiOrder(source: string, lines: FulfillmentRow[]) {
+  const detail = lines.map(row => ({
+    column: shishiSpecification(row).quantityColumn,
+    quantity: row.units * (/^HUC\.SLFBHHX-3030-JIT-[^-]+$/i.test(row.sku) ? 3 : 1),
+  }))
+  const numbers = new Map<string, number>()
+  for (const match of source.matchAll(/<c\b[^>]*\br="([E-K][47])"[^>]*>\s*<v>([\d.]+)<\/v>\s*<\/c>/g))
+    numbers.set(match[1], Number(match[2]))
+  const lanes = Object.values(shishiSizes).map(column => {
+    const rate = numbers.get(column + '4'), multiplier = numbers.get(column + '7')
+    if (rate == null || !Number.isFinite(rate) || multiplier == null || !Number.isInteger(multiplier) || multiplier < 1)
+      throw new Error('石狮母版 ' + column + ' 栏的单价或张数无效')
+    const quantity = sum(detail.filter(line => line.column === column).map(line => line.quantity))
+    return { column, quantity, amount: money(quantity * rate), sheets: quantity * multiplier }
+  })
+  return { detail, lanes, total: money(sum(lanes.map(lane => lane.amount))), sheets: sum(lanes.map(lane => lane.sheets)) }
+}
+
 export async function populateFactoryTemplate(
   factory: TemplateFactory, template: Uint8Array, date: string, rows: FulfillmentRow[],
-  productImages: Map<string, ProductImage>,
+  productImages: Map<string, ProductImage>, preparationDate = date,
 ) {
   const zip = await JSZip.loadAsync(template)
   const source = await zip.file(mainSheet)?.async('string')
@@ -164,7 +206,7 @@ export async function populateFactoryTemplate(
   const pod = factory === '8点半'
   const shishi = factory === '石狮工厂'
   const first = pod ? 2 : shishi ? 10 : 5
-  const last = pod ? 34 : shishi ? 130 : factory === '高璐工厂' ? 14 : 10
+  const last = pod ? 34 : shishi ? Math.max(first, ...Array.from(source.matchAll(rowPattern), match => Number(match[1]))) : factory === '高璐工厂' ? 14 : 10
   const lines = pod ? rows : totalLines(rows)
   const quantities = lines.map(line => factory === '高璐工厂' ? line.procurementUnits ?? line.units : line.units)
   const pictures = pod ? null : await imagesForWorkbook(zip)
@@ -173,9 +215,12 @@ export async function populateFactoryTemplate(
   const units = sum(quantities)
   const totals = quantities.map((quantity, i) => money(quantity * (prices[i] ?? 0)))
   const total = money(sum(totals))
-  const filename = names(factory, date, units, total)
+  const missingPrice = '待补单价'
+  const amountTotal = prices.some(price => price === null) ? missingPrice : total
+  const shishiData = shishi ? shishiOrder(source, lines) : null
+  const filename = names(factory, date, units, shishiData?.total ?? amountTotal)
   const stop = Math.max(first, first + lines.length - 1)
-  const mark = date.replaceAll('-', '')
+  const orderId = preparationDate.replaceAll('-', '') + 'HUC'
 
   for (let i = 0; i < lines.length; i += 1) {
     const row = lines[i], r = first + i
@@ -184,35 +229,46 @@ export async function populateFactoryTemplate(
     const picture = image && pictures ? pictures.add(row.sku, image) : null
     const price = prices[i]
     values.set(r, pod
-      ? { A: mark + 'HUC', C: row.sku, D: row.units, E: title ?? row.title }
-      : shishi
-        ? { A: i + 1, B: picture, C: row.sku, D: row.fnsku, J: row.units }
+      ? { A: orderId, C: row.sku, D: row.units, E: title ?? row.title }
+      : shishiData
+        ? { A: i + 1, B: picture, C: row.sku, D: row.fnsku, [shishiData.detail[i].column]: shishiData.detail[i].quantity }
         : {
           A: i + 1, B: title ?? row.title, C: spec, D: material, E: picture, F: null,
           G: row.sku, H: row.fnsku, I: quantities[i], J: price, K: wrap,
-          L: { formula: 'IF(J' + r + '="","",I' + r + '*J' + r + ')', result: price == null ? '' : totals[i] },
+          L: { formula: `IF(J${r}="","待补单价",I${r}*J${r})`, result: price == null ? missingPrice : totals[i] },
           N: remark,
         })
   }
   if (!pod) values.set(1, { A: filename.replace(/\.xlsx$/, '') })
-  if (shishi) {
-    const unique = new Set(prices)
-    const rate = unique.size === 1 ? prices[0] : null
-    const known = totals.filter((_, i) => prices[i] !== null)
-    const missingUnits = sum(lines.filter((_, i) => prices[i] === null).map(row => row.units))
-    const amount = rate != null
-      ? 'IF(J4="","",J4*J9)'
-      : (known.length ? 'SUM(' + known.join(',') + ')' : '0') + (missingUnits ? '+IF(J4="",0,J4*' + missingUnits + ')' : '')
-    values.set(3, { C: { formula: 'SUM(E5:J5)', result: total }, E: { formula: 'SUM(E6:J6)', result: units } })
-    values.set(4, { J: rate })
-    values.set(5, { J: { formula: amount, result: known.length ? total : 0 } })
-    values.set(6, { J: { formula: 'J7*J9', result: units } })
-    values.set(9, { J: { formula: 'SUM(J10:J' + stop + ')', result: units } })
+  if (shishiData) {
+    const day = date.slice(2).replaceAll('-', '')
+    const rangeEnd = Math.max(last, stop)
+    const skuRange = `C10:C${rangeEnd}`
+    // F holds physical panels. Each unsuffixed 3030 triptych represents one sale per three panels.
+    const setPanels = `SUMIFS(F10:F${rangeEnd},${skuRange},"HUC.SLFBHHX-3030-JIT-*",${skuRange},"<>HUC.SLFBHHX-3030-JIT-*-*")`
+    const sales = `(SUM(E9:K9)-2*${setPanels}/3)`
+    values.set(1, { A: { formula: `"${day} U2HUC组【"&TEXT(C3,"0.00")&"元】共"&${sales}&"件-JIT-石狮帆布画芯货单"`, result: filename.slice(0, -5) } })
+    values.set(3, { C: { formula: 'SUM(E5:K5)', result: shishiData.total }, E: { formula: 'SUM(E6:K6)', result: shishiData.sheets } })
+    for (const { column, quantity, amount, sheets } of shishiData.lanes) {
+      for (const [r, formula, result] of [
+        [5, `${column}4*${column}9`, amount],
+        [6, `${column}7*${column}9`, sheets],
+        [9, `SUM(${column}10:${column}${rangeEnd})`, quantity],
+      ] as const) {
+        const row = values.get(r) ?? {}
+        row[column] = { formula, result }
+        values.set(r, row)
+      }
+    }
+    for (let r = first + lines.length; r <= last; r++) values.set(r, { A: null })
   } else if (!pod) {
-    values.set(3, { I: { formula: 'SUM(I5:I' + stop + ')', result: units }, L: { formula: 'SUM(L5:L' + stop + ')', result: total } })
+    const amounts = `L5:L${stop}`
+    values.set(3, { I: { formula: 'SUM(I5:I' + stop + ')', result: units }, L: {
+      formula: `IF(COUNTIF(${amounts},"待补单价"),"待补单价",SUM(${amounts}))`, result: amountTotal } })
   }
   const updated = updateSheet(source, first, last, values, lines.length, pod)
-  zip.file(mainSheet, updated.source)
+  const content = shishiData && stop > last ? updated.source.replace(/(<dimension\b[^>]*\bref="A1:[A-Z]+)\d+"/, (_, start: string) => start + stop + '"') : updated.source
+  zip.file(mainSheet, content)
   if (updated.extra) {
     const path = 'xl/workbook.xml', workbook = await zip.file(path)!.async('string')
     zip.file(path, workbook.replace(/<definedName\b[^>]*name="_xlnm\.Print_Area"[^>]*>[\s\S]*?<\/definedName>/, area => shiftRefs(area, last, updated.extra)))

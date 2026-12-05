@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TK 订单采集</title>
+<link rel="stylesheet" href="panel.css">
+<main>
+  <h1>TK 订单采集</h1>
+  <p id="status" role="status">正在读取设备状态…</p>
+  <form id="pair" novalidate>
+    <label for="code">ERP 配对码</label>
+    <input id="code" type="password" autocomplete="off" aria-describedby="status">
+    <button id="pair-button">连接 ERP</button>
+  </form>
+  <form id="schedule">
+    <label for="time">每日采集时间（香港时间）</label>
+    <div class="actions"><input id="time" type="time"><button>保存</button></div>
+    <small>留空可暂停定时采集。</small>
+  </form>
+  <button id="sync" type="button">立即采集</button>
+  <button id="configure" type="button">配置定制后台账号</button>
+  <p id="login-status" role="status">在本机窗口填写商户号、账号和密码。</p>
+  <a href="https://htcerp.app/tk-sales" target="_blank" rel="noreferrer">打开 ERP 销量汇总</a>
+</main>
+<script type="module" src="panel.mjs"></script>
+</html>

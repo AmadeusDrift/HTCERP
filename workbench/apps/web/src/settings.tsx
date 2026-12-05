@@ -32,6 +32,7 @@ import {
 } from './models'
 import { PersonalSettings } from './personal'
 import { PartnerApiSettings } from './partner-api'
+import { ProductOwnerSettings } from './product-owner-settings'
 import { Select, selectOptions } from './select'
 import {
   amount,
@@ -250,6 +251,7 @@ const adminTabs = {
   'partner-api': '业务 API',
   schedule: employeeTabs.schedule,
   members: '成员管理',
+  'product-owners': '归属运营账号',
   personal: employeeTabs.personal,
 }
 function ListingFieldCheck({ configured, saved }: { configured: boolean; saved: string }) {
@@ -412,6 +414,7 @@ export function Settings() {
       {admin && tab === 'daily-sales' && <DailySalesNotifications />}
       {admin && tab === 'inventory' && <InventorySync />}
       {admin && tab === 'partner-api' && <PartnerApiSettings />}
+      {admin && tab === 'product-owners' && <ProductOwnerSettings />}
       {admin && tab === 'captainbi' && <CaptainSettings />}
       {admin && tab === 'amazon-prices' && <AmazonPriceSettings requestId={params.get('request')} />}
       {admin && tab === 'connections' && (

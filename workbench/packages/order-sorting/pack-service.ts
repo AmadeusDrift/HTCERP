@@ -1,10 +1,11 @@
 import { z } from 'zod'
+import { productAttributeRows, readProductRecords } from '../product-data/records'
 import { PublicError } from '../contracts/errors'
 import { inventoryDeviceScope } from '../inventory-sync/connection'
 import { isPackOrderDate, packDateFromFilename, parsePackSource } from './pack-source'
 import { checkPackLabelQuantity } from './pack-label-limits'
 import type { PackBatch, PackBatchPage, PackDevice, PackLabel, PackOrderDay } from './pack-types'
-import { type AttributeRow, type OrderRow, type SortPlan, sortOrders } from './rules'
+import { type OrderRow, type SortPlan, sortOrders } from './rules'
 
 const invalid = () =>
   new PublicError('INVALID_INPUT', 'Pack 文件或参数无效，请检查文件类型、数量与大小。', 400)
@@ -95,7 +96,6 @@ type BatchRecord = {
   batch_number: number | null
   source_indexed: number
 }
-type Config = { revision: number; rows_json: string; attribute_key: string; template_key: string }
 type RequestRecord = { source_hash: string; batch_id: string; order_date: string | null }
 type ObservedRow = { sku: string; fnsku: string; transfer_id: string; units: number }
 type LabelRecord = {
@@ -202,9 +202,7 @@ export class PackOrders {
     for (let attempt = 0; attempt < 6; attempt++) {
       const replayed = await this.replay(scope, data.requestId, sourceHash, exportKeys)
       if (replayed) return replayView(replayed)
-      const config = await this.env.DB.prepare(
-        'SELECT * FROM order_sorting_config WHERE singleton=1',
-      ).first<Config>()
+      const config = await readProductRecords(this.env.DB)
       if (!config) throw conflict('请先由管理员导入产品属性清单和分拣模板。')
       const keys = [...new Set(order.rows.map(identity))],
         previous = new Map<string, number>()
@@ -250,7 +248,7 @@ export class PackOrders {
         if (fresh.length)
           plan = sortOrders(
             { date: order.date, rows: fresh.map((r) => r.row) },
-            JSON.parse(config.rows_json) as AttributeRow[],
+            productAttributeRows(config),
             filenameDate ? excludedFrame : undefined,
           )
       } catch {

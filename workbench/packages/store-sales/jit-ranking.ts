@@ -1,5 +1,6 @@
 import { beijingSalesTime, cTeamProductName, jimeiProductName } from './c-team'
 import { wecomTextBytes } from '../group-notifications/delivery'
+import { individualSalesOperator } from '../product-data/team-prefixes'
 import { type DailySalesReport, skuIsJimei } from './daily'
 import attributeNames from './product-attribute-names.json'
 
@@ -92,19 +93,18 @@ function compactName(name: string, budget: number) {
   return clipped + '…'
 }
 
-function productName(sku: string) {
-  const family = jitProductFamily(sku)
+export function rankingProductName(sku: string) {
   return (skuIsJimei(sku) ? jimeiProductName(sku) : cTeamProductName(sku))
-    ?? productFamilies.get(family) ?? attributeProductNames.get(family) ?? `待确认品名（${family}）`
+    ?? productFamilies.get(jitProductFamily(sku)) ?? attributeProductName(sku)
 }
 
-export type RankedSalesProducts = Map<string, { units: number; operators: Map<string, number> }>
+export type RankedSalesProducts = Map<string, { name?: string; units: number; operators: Map<string, number> }>
 
-export function addRankedSale(products: RankedSalesProducts, name: string, count: number, operator: string) {
-  const product = products.get(name) ?? { units: 0, operators: new Map<string, number>() }
+export function addRankedSale(products: RankedSalesProducts, name: string, count: number, operator: string, key = name) {
+  const product = products.get(key) ?? { name, units: 0, operators: new Map<string, number>() }
   product.units += count
   product.operators.set(operator, (product.operators.get(operator) ?? 0) + count)
-  products.set(name, product)
+  products.set(key, product)
 }
 
 export function jitSalesRankingMessage(report: DailySalesReport) {
@@ -112,9 +112,10 @@ export function jitSalesRankingMessage(report: DailySalesReport) {
   const total = report.jit.units
   const products: RankedSalesProducts = new Map()
   for (const [sku, count, operator] of report.jitSkuUnits) {
-    const name = productName(sku)
-    const owner = operator?.replace(/\s+/g, ' ').trim() || (skuIsJimei(sku) ? '集美' : '未分配')
-    addRankedSale(products, name, count, owner)
+    const identity = report.salesProductIdentitiesBySku?.[sku]
+    const name = identity?.name ?? report.productNamesBySku?.[sku] ?? rankingProductName(sku) ?? `待确认品名（${jitProductFamily(sku)}）`
+    const owner = report.productOperatorsBySku?.[sku] || individualSalesOperator(operator) || '未分配'
+    addRankedSale(products, name, count, owner, identity?.code)
   }
   if ([...products.values()].reduce((sum, product) => sum + product.units, 0) !== total) return null
   const { start, end } = report.window
@@ -126,25 +127,68 @@ export function jitSalesRankingMessage(report: DailySalesReport) {
   return salesRankingMessage(header, products, total, '占全部 JIT 销量', '单品占比按全店同期 JIT 件数计算，含集美 J1T。', fullStoreRankingLimit)
 }
 
+export function allProductSalesRankingMessage(report: DailySalesReport) {
+  if (!report.window || !report.allSkuUnits) return null
+  const total = report.haul.units
+  const products: RankedSalesProducts = new Map()
+  for (const [sku, count, operator] of report.allSkuUnits) {
+    const identity = report.salesProductIdentitiesBySku?.[sku]
+    const name = identity?.name ?? report.productNamesBySku?.[sku] ?? rankingProductName(sku) ?? rankedProductName(sku.toUpperCase())
+      ?? `待确认品名（${jitProductFamily(sku)}）`
+    const owner = report.productOperatorsBySku?.[sku] || individualSalesOperator(operator) || '未分配'
+    const key = report.salesProductIdentitiesBySku ? identity?.code ?? `SKU:${jitProductFamily(sku)}` : name
+    addRankedSale(products, name, count, owner, key)
+  }
+  const missingUnits = total - [...products.values()].reduce((sum, product) => sum + product.units, 0)
+  const { start, end } = report.window
+  const header = [
+    `【销量排行榜｜美国站 Haul U2 · 全商品 TOP ${fullStoreRankingLimit}】`,
+    `统计时段：${beijingSalesTime(start)} 至 ${beijingSalesTime(end)}（北京时间）`,
+    `全店销量：${units(total)}`,
+    ...(missingUnits > 0 ? [`缺少 SKU：${units(missingUnits)}（计入全店销量）`] : []),
+  ].join('\n')
+  return salesRankingMessage(header, products, total, '占全店销量', '单品占比按全店同期总件数计算。',
+    fullStoreRankingLimit, Boolean(report.salesProductIdentitiesBySku))
+}
+
 export function salesRankingMessage(
   header: string, products: RankedSalesProducts, total: number, shareLabel: string, note: string, limit = 20,
+  compactColumns = false,
 ) {
-  const ranked = [...products].sort(([a, x], [b, y]) => y.units - x.units || a.localeCompare(b, 'zh-CN')).slice(0, limit)
+  const ranked = [...products].sort(([a, x], [b, y]) =>
+    y.units - x.units || (x.name ?? a).localeCompare(y.name ?? b, 'zh-CN') || a.localeCompare(b)).slice(0, limit)
   if (!ranked.length) return header
   const rankedUnits = ranked.reduce((sum, [, product]) => sum + product.units, 0)
   const footer = [
     `榜单合计：${units(rankedUnits)} · ${shareLabel} ${salesShare(rankedUnits, total)}`,
     note,
   ].join('\n\n')
-  const render = (rowBudget: number) => ranked.map(([name, product], index) => {
+  const rankedOwners = (owners: Map<string, number>) =>
+    [...owners].sort(([a, x], [b, y]) => y - x || a.localeCompare(b, 'zh-CN'))
+  const render = (rowBudget: number) => ranked.map(([key, product], index) => {
     const prefix = `${index + 1}. `
     const suffix = `｜${units(product.units)}｜${salesShare(product.units, total)}｜运营：`
-    const owners = [...product.operators].sort(([a, x], [b, y]) => y - x || a.localeCompare(b, 'zh-CN'))
-      .map(([owner]) => owner).join('、')
+    const owners = rankedOwners(product.operators).map(([owner]) => owner).join('、')
     const textBudget = rowBudget - encoder.encode(prefix + suffix).length
-    const label = compactName(name, Math.min(48, Math.max(3, Math.floor(textBudget / 2))))
+    const label = compactName(product.name ?? key, Math.min(48, Math.max(3, Math.floor(textBudget / 2))))
     return prefix + label + suffix + compactName(owners, Math.max(3, textBudget - encoder.encode(label).length))
   }).join('\n')
+  if (compactColumns) {
+    const nameCounts = new Map<string, number>()
+    for (const [key, product] of ranked) {
+      const name = product.name ?? key
+      nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1)
+    }
+    const rows = ranked.map(([key, product], index) => {
+      const owners = rankedOwners(product.operators).map(([owner, count], _, all) => all.length > 1 ? `${owner} ${count}` : owner)
+      const name = product.name ?? key
+      const code = key.startsWith('ERP:') ? key.split(':', 2)[1] : key.replace(/^SKU:/, '')
+      const label = (nameCounts.get(name) ?? 0) > 1 ? `${name} (${code})` : name
+      return `${index + 1}. ${label} | ${number.format(product.units)} | ${salesShare(product.units, total)} | ${owners.join('、')}`
+    })
+    const compact = [header, ['商品 | 件数 | 占比 | 运营', ...rows].join('\n'), footer].join('\n\n')
+    if (encoder.encode(compact).length <= wecomTextBytes) return compact
+  }
   const message = [header, render(Number.POSITIVE_INFINITY), footer].join('\n\n')
   if (encoder.encode(message).length <= wecomTextBytes) return message
   const available = wecomTextBytes - encoder.encode([header, '', footer].join('\n\n')).length - (ranked.length - 1)

@@ -23,11 +23,13 @@ import { dailyRoutes } from '../../../packages/operations/daily'
 import { operationsRoutes } from '../../../packages/operations/routes'
 import { partnerAdmin, partnerRoutes } from '../../../packages/partner-api/routes'
 import { personalRoutes } from '../../../packages/personal/routes'
+import { remoteAmazonAdmin, remoteAmazonDevice, remoteU4Exports } from '../../../packages/remote-amazon'
 import { images } from '../../../packages/research-images/routes'
 import { softwarePage } from '../../../packages/software-releases/page'
 import { storeSalesRoutes } from '../../../packages/store-sales/routes'
 import { exportRoutes } from '../../../packages/store-sales/export-routes'
 import { titleAudit } from '../../../packages/title-audit/routes'
+import { tkDeviceRoutes, tkSalesRoutes } from '../../../packages/tk-orders/routes'
 import { weeklyFeedbackRoutes } from '../../../packages/weekly-feedback/routes'
 import { type Actor, accessRole, requiredRole } from './access'
 import { sessionActor } from './account-session'
@@ -72,16 +74,26 @@ const small = sizeLimit(16 * 1024),
 const chatLimit = sizeLimit(244_000)
 const sortingLimit = sizeLimit(18_000_000)
 const dispatchLimit = sizeLimit(1_500_000)
+const monthlyCostReadPath = /^\/api\/order-sorting\/product-data\/monthly-costs\/(?:lookup|by-products|import-preview)$/
+const monthlyCostImportPath = /^\/api\/order-sorting\/product-data\/monthly-costs\/import(?:-preview)?$/
+const monthlyCostReadLimit = sizeLimit(220_000)
+const monthlyCostImportLimit = sizeLimit(8_000_000)
 app.use('/api/*', (c, next) => {
+  if (c.req.path === '/api/tk-order-device/orders') return dispatchLimit(c, next)
+  if (/^\/api\/remote-amazon-device\/(?:jobs\/[a-f\d-]{36}\/(report|orders)|reads\/[a-f\d-]{36}\/result)$/i.test(c.req.path)) return next()
   if(/^\/api\/order-sorting\/(config|preview|run|pack\/manual-import)$/.test(c.req.path))return sortingLimit(c,next)
   if (/^\/api\/order-sorting\/pack\/days\/[^/]+\/dispatch(?:\/skip)?$/.test(c.req.path)) return dispatchLimit(c, next)
   if (/^\/api\/inventory-device\/pack-orders\/(?:import|[a-f\d-]{36}\/labels)$/.test(c.req.path)) return sortingLimit(c,next)
+  if (monthlyCostImportPath.test(c.req.path)) return monthlyCostImportLimit(c, next)
+  if (monthlyCostReadPath.test(c.req.path)) return monthlyCostReadLimit(c, next)
   if (/^\/api\/assistant\/conversations\/[\w-]+\/(?:turns|investigations)$/.test(c.req.path))
     return chatLimit(c, next)
   return (c.req.path === '/api/research-images' ? imageLimit : small)(c, next)
 })
 app.route('/api', publicAuth)
 app.route('/api/inventory-device', inventoryDeviceRoutes)
+app.route('/api/remote-amazon-device', remoteAmazonDevice)
+app.route('/api/tk-order-device', tkDeviceRoutes)
 app.route('/api/partner/v1', partnerRoutes)
 app.use('/api/*', async (c, next) => {
   const actor = await sessionActor(c)
@@ -96,7 +108,7 @@ app.use('/api/*', async (c, next) => {
   if (method !== 'POST' && !(method === 'PATCH' && /^\/api\/accounts\/[^/]+$/.test(path)))
     throw new PublicError('INVALID_INPUT', '不支持该请求方式。', 405)
   guardWrite(c.req.raw)
-  if (sessionAction) return next()
+  if (sessionAction || monthlyCostReadPath.test(path)) return next()
   const minute = Math.floor(Date.now() / 60000)
   const reserved = await c.env.DB.prepare(`INSERT INTO write_limits(actor,window,used) VALUES(?,?,1)
     ON CONFLICT(actor) DO UPDATE SET window=excluded.window,used=CASE WHEN window=excluded.window THEN used+1 ELSE 1 END
@@ -132,6 +144,7 @@ app.all('/api/rpc/*', async (c) => {
 app.route('/api', comparisons)
 app.route('/api/connections/captainbi', captainRoutes)
 app.route('/api', connections)
+app.route('/api/connections/remote-amazon', remoteAmazonAdmin)
 app.route('/api', reviewRoutes)
 app.route('/api', images)
 app.route('/api', catalog)
@@ -140,7 +153,9 @@ app.route('/api', dailyRoutes)
 app.route('/api', adminReportRoutes)
 app.route('/api', storeSalesRoutes)
 app.route('/api/operations-exports', exportRoutes)
+app.route('/api/operations-exports/u4', remoteU4Exports)
 app.route('/api/title-audit',titleAudit)
+app.route('/api/tk-sales', tkSalesRoutes)
 app.route('/api/weekly-feedback', weeklyFeedbackRoutes)
 app.route('/api/group-notifications', groupNotificationRoutes)
 app.route('/api/inventory-sync', inventoryRoutes)

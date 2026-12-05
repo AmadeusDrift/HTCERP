@@ -99,7 +99,7 @@ async function setup() {
       },
     }
   const template = new ExcelJS.Workbook()
-  template.addWorksheet('Details')
+  template.addWorksheet('Details').getCell('C1').value = '产品类别'
   template.addWorksheet('Raw')
   const file = {
     name: 'template.xlsx',
@@ -291,11 +291,11 @@ it('rejects a damaged archived source and refreshes the package when the attribu
   f.objects.set(sourceKey, new Uint8Array([1, 2, 3, 4]))
   await expect(f.service.prepare(f.batch.id)).rejects.toThrow('校验失败')
 })
-it('allows operators to prepare factory packages while preserving config/admin and read permission boundaries', () => {
+it('allows operators to prepare factory packages and maintain products while preserving read permission boundaries', () => {
   const path = '/api/order-sorting/pack/00000000-0000-4000-8000-000000000001/factory-package'
   expect(requiredRole('POST', path)).toBe('operator')
   expect(requiredRole('GET', path + '/a'.repeat(64))).toBe('viewer')
-  expect(requiredRole('POST', '/api/order-sorting/config')).toBe('admin')
+  expect(requiredRole('POST', '/api/order-sorting/config')).toBe('operator')
 })
 it('stops a factory package whose accumulated generated files exceed the output-size guard', async () => {
   const f = await setup(),

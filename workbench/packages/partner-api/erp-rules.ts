@@ -16,7 +16,7 @@ export const erpRules = [
       FROM weekly_feedback_owner_rules r JOIN accounts a ON a.id=r.account_id
       WHERE r.seller=?1 AND r.marketplace='ATVPDKIKX0DER'
       AND NOT EXISTS(SELECT 1 FROM sku_team_prefixes t
-        WHERE t.seller=r.seller AND t.marketplace=r.marketplace AND t.prefix=r.pattern AND r.match_type='prefix')
+        WHERE t.seller=r.seller AND t.marketplace=r.marketplace AND t.prefix=r.pattern AND t.team='c' AND r.match_type='prefix')
       UNION ALL
       SELECT 'prefix',prefix,0,upper(team)||'组',1 FROM sku_team_prefixes
       WHERE seller=?1 AND marketplace='ATVPDKIKX0DER'

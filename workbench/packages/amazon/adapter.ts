@@ -3,6 +3,7 @@ import { auditPage } from '../title-audit/listings'
 import { type DispatchIdentity, dispatch } from '../operations/service-queue'
 import { acquirePartnerOrders, acquireSlot, amazonRetrySeconds, checkAmazonOrdersCooldown, observeLimit, observePartnerOrders, pacedOperation } from './request-pacing'
 import { listingPage } from '../weekly-feedback/model'
+import { inventoryChangeQuery, parseInventoryChanges } from './inventory-changes'
 
 type PublicQuote = { price: number | null; currency: string | null; shipping: number | null }
 
@@ -105,6 +106,12 @@ const money = z.object({ Amount: z.number().nonnegative(), CurrencyCode: z.strin
 const offerPage = z.object({
   payload: z.object({ Offers: z.array(z.object({ ListingPrice: money, Shipping: money.optional() })) }),
 })
+export const dataKioskQueryState = z.object({
+  processingStatus: z.enum(['IN_QUEUE', 'IN_PROGRESS', 'DONE', 'CANCELLED', 'FATAL']),
+  dataDocumentId: z.string().optional(),
+  errorDocumentId: z.string().optional(),
+  pagination: z.object({ nextToken: z.string().optional() }).optional(),
+})
 const invalid = () =>
   new PublicError('DATA_INCOMPLETE', 'Amazon 返回的数据缺少必要字段。', 502, 'amazon')
 function sourceError(status: number, retryAfterSeconds?: number) {
@@ -118,12 +125,17 @@ function sourceError(status: number, retryAfterSeconds?: number) {
 export class AmazonUS {
   private token?: string
   private authorization?: Promise<string>
+  static forRecordedRead(send: typeof fetch) {
+    // This adapter can only replay a response from the already selected store's device.
+    return new AmazonUS({}, send, undefined, undefined, undefined, true)
+  }
   constructor(
     private readonly secrets: AmazonSecrets,
     private readonly send: typeof fetch = (input, init) => fetch(input, init),
     private readonly pacingDB?: D1Database,
     private readonly caller: DispatchIdentity = { owner: 'interactive' },
     private readonly pacingWaitMs?: number,
+    private readonly recordedRead = false,
   ) {}
   private async json(url: URL | string, init: RequestInit = {}, imageStage?: string): Promise<unknown> {
     const partner = this.caller.owner.startsWith('partner:')
@@ -173,6 +185,7 @@ export class AmazonUS {
     })
   }
   private async authorize() {
+    if (this.recordedRead) return 'recorded-device-response'
     if (this.token) return this.token
     const pending = this.authorization ??= this.requestToken()
     try { return await pending }
@@ -343,21 +356,26 @@ export class AmazonUS {
 
   async dataKioskQueryStatus(id: string) {
     const result = await this.get('/dataKiosk/2023-11-15/queries/' + encodeURIComponent(id), {})
-    return z.object({
-      processingStatus: z.enum(['IN_QUEUE', 'IN_PROGRESS', 'DONE', 'CANCELLED', 'FATAL']),
-      dataDocumentId: z.string().optional(),
-      errorDocumentId: z.string().optional(),
-      pagination: z.object({ nextToken: z.string().optional() }).optional(),
-    }).parse(result)
+    return dataKioskQueryState.parse(result)
   }
 
   async dataKioskDocument(id: string) {
-    const result = await this.get('/dataKiosk/2023-11-15/documents/' + encodeURIComponent(id), {})
-    const { documentUrl } = z.object({ documentUrl: z.url({ protocol: /^https$/ }) }).parse(result)
+    const documentUrl = await this.dataKioskDocumentUrl(id)
     const response = await this.send(documentUrl, { redirect: 'manual', signal: AbortSignal.timeout(60000) })
     if (!response.ok || !response.body) throw sourceError(response.status)
     return response.body
   }
+
+  async dataKioskDocumentUrl(id: string) {
+    const result = await this.get('/dataKiosk/2023-11-15/documents/' + encodeURIComponent(id), {})
+    return z.object({ documentUrl: z.url({ protocol: /^https$/ }) }).parse(result).documentUrl
+  }
+
+  async inventoryChanges(from:number,nextToken?:string) {
+    const params = Object.fromEntries(inventoryChangeQuery(from,nextToken))
+    return parseInventoryChanges(await this.get('/fba/inventory/v1/summaries',params))
+  }
+
   async partnerSales(start: string, end: string, sku?: string) {
     const raw = await this.get('/sales/v1/orderMetrics', {
       marketplaceIds: market,
@@ -425,6 +443,17 @@ export class AmazonUS {
     return this.get('/listings/2021-08-01/items/' + encodeURIComponent(seller) + '/' + encodeURIComponent(sku), {
       marketplaceIds: market, includedData,
     })
+  }
+
+  async listingIssues(seller: string, sku: string) {
+    const result = z.object({
+      sku: z.literal(sku),
+      issues: z.array(z.object({
+        code: z.string(), severity: z.string(), attributeNames: z.array(z.string()).optional(),
+      })).optional(),
+    }).safeParse(await this.partnerListing(seller, sku, 'summaries,issues'))
+    if (!result.success) throw new PublicError('DATA_UNAVAILABLE', '暂时没有可交付的数据。', 503, 'amazon', true)
+    return { sku, issues: result.data.issues ?? [] }
   }
 
   async partnerPatch(seller: string, sku: string, body: unknown, preview: boolean, beforeMutation?: () => void,

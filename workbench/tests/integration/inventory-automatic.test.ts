@@ -8,6 +8,7 @@ import { inventorySourceCandidates, sourceConnection } from '../../packages/inve
 import { launchInventoryPatrol } from '../../packages/inventory-sync/source-jobs'
 import { lowCostStockChanges, recordInventoryDelta } from '../../packages/inventory-sync/inventory-delta'
 import { rollingSalesTargets } from '../../packages/inventory-sync/stock-targets'
+import { changeBlockedSkus, salesRules, saveSalesRules, searchListedSkus } from '../../packages/inventory-sync/replenishment-settings'
 
 const now = Date.parse('2026-11-16T12:00:00Z')
 const scope = JSON.stringify({
@@ -33,6 +34,7 @@ function fixture(installHighSales = true) {
     '0045_inventory_device_handoff.sql',
     '0046_inventory_automatic.sql',
     '0047_inventory_order_history.sql',
+    '0049_order_sorting.sql',
     '0050_performance_facts.sql',
     '0051_performance_sync.sql',
     '0057_infringement_team_mentions.sql',
@@ -42,12 +44,15 @@ function fixture(installHighSales = true) {
     '0064_inventory_source_priority.sql',
     '0065_inventory_item_versions.sql',
     '0090_inventory_rolling_sales_stock.sql',
+    '0102_product_sales_identities.sql',
   ])
     sqlite.exec(readFileSync('migrations/' + file, 'utf8'))
   if (installHighSales) sqlite.exec(readFileSync('migrations/0072_inventory_high_sales_skus.sql', 'utf8'))
   sqlite.exec(
     "CREATE TABLE title_audit_store(singleton INTEGER PRIMARY KEY,seller TEXT); INSERT INTO title_audit_store VALUES(1,'SELLER'); CREATE TABLE connection_credentials(provider TEXT,version INTEGER,nonce TEXT,ciphertext TEXT)",
   )
+  sqlite.exec(readFileSync('migrations/0099_inventory_replenishment_settings.sql', 'utf8'))
+  sqlite.exec('UPDATE inventory_automatic_settings SET rolling_sales_enabled=0')
   sqlite
     .prepare('INSERT INTO inventory_devices(id,token_hash,name,scope_json,paired_at) VALUES(?,?,?,?,?)')
     .run(device.id, 'b'.repeat(64), 'Automatic', scope, now)
@@ -379,6 +384,117 @@ async function recordRollingTestSales(
   }
 }
 
+it('seeds the confirmed default ranges and only uploads for matched recent sales', async () => {
+  const f = fixture()
+  try {
+    const at = Date.parse('2026-12-01T12:00:00Z')
+    const units = [0, 1, 4, 5, 6, 10, 11]
+    const skus = units.map((_, index) => `SKU-00${index}-JIT`)
+    await f.seed(skus.length, 'g1', at)
+    f.sqlite.exec("UPDATE inventory_source_rows SET sellable=0,listing_status='active'")
+    await recordRollingTestSales(f, units.map((quantity, index) => ({
+      sku: skus[index], units: quantity, purchasedAt: at - 60_000,
+    })))
+    await f.service.configure('admin', { enabled: true, intervalMinutes: 60 }, at - 1)
+    f.sqlite.exec('UPDATE inventory_automatic_settings SET rolling_sales_enabled=1')
+    expect(await salesRules(f.DB)).toMatchObject({
+      days: 3, bands: [{ min: 1, max: 4, target: 5 }, { min: 6, max: 10, target: 10 }, { min: 11, max: null, target: 15 }],
+    })
+    await f.service.plan(at)
+    for (const [index, stock] of [0, 2, 5, 0, 9, 10, 13].entries()) f.stocks.set(skus[index], stock)
+    const { job } = await f.service.claim(device, at + 1, { bulk: true })
+    const input = { jobId: job!.id, leaseId: job!.leaseId }
+    await f.service.prepare(device, input, at + 2)
+    const { job: permit } = await f.service.prepare(device, input, at + 3)
+    expect(permit.rows.map(row => [row.sku, row.quantity])).toEqual([
+      [skus[1], 3], [skus[4], 1], [skus[6], 2],
+    ])
+  } finally { f.sqlite.close() }
+})
+
+it('validates rule edits and takes the saved sales window and target into the next patrol', async () => {
+  const f = fixture()
+  try {
+    const at = Date.parse('2026-12-01T12:00:00Z')
+    const bands = [{ min: 1, max: 5, target: 8 }]
+    await expect(saveSalesRules(f.DB, { days: 2, revision: 1, bands: [...bands, { min: 5, max: 6, target: 10 }] }, at - 1))
+      .rejects.toThrow('销量区间不能重叠')
+    await f.service.configure('admin', { enabled: true, intervalMinutes: 60 }, at - 2)
+    await saveSalesRules(f.DB, { days: 2, bands, revision: 1 }, at - 1)
+    await f.seed(2, 'g1', at)
+    await recordRollingTestSales(f, [
+      { sku: 'SKU-000-JIT', units: 5, purchasedAt: at - 24 * 3600_000 },
+      { sku: 'SKU-001-JIT', units: 1, purchasedAt: at - 60 * 3600_000 },
+    ])
+    f.stocks.set('SKU-000-JIT', 6)
+    await f.service.plan(at)
+    const { job } = await f.service.claim(device, at + 1)
+    const { job: permit } = await f.service.prepare(device, { jobId: job!.id, leaseId: job!.leaseId }, at + 2)
+    expect(permit.rows.map(row => [row.sku, row.quantity])).toEqual([['SKU-000-JIT', 2]])
+  } finally { f.sqlite.close() }
+})
+
+it('waits for the configured sales window to be covered by the order sync', async () => {
+  const f = fixture()
+  try {
+    const at = Date.parse('2026-12-01T12:00:00Z')
+    const { identity } = await sourceConnection(f.env)
+    const sku = 'SKU-000-JIT'
+    const from = new Date(at - 24 * 3600_000).toISOString()
+    const through = new Date(at - 180_000).toISOString()
+    f.sqlite.prepare('INSERT INTO performance_sync_state VALUES(?,?,?,?,?)')
+      .run(identity.seller, identity.revision, from, through, through)
+    await recordRollingTestSales(f, [{ sku, units: 2, purchasedAt: at - 60_000 }])
+    expect(await rollingSalesTargets(f.DB, identity.seller, identity.revision, at)).toEqual(new Map())
+    await saveSalesRules(f.DB, { days: 1, revision: 1, bands: [{ min: 1, max: 4, target: 7 }] }, at)
+    expect(await rollingSalesTargets(f.DB, identity.seller, identity.revision, at)).toEqual(new Map([[sku, 7]]))
+  } finally { f.sqlite.close() }
+})
+
+it('selects exact listed SKUs and protects a claimed batch before giving out a file', async () => {
+  const f = fixture()
+  try {
+    await f.seed(2)
+    f.sqlite.exec('UPDATE inventory_source_rows SET listings_chunk=0')
+    await f.service.configure('admin', { enabled: true, intervalMinutes: 60 }, now - 1)
+    await f.service.plan(now)
+    const { job } = await f.service.claim(device, now + 1)
+    const sku = 'SKU-000-JIT'
+    f.sqlite.exec(`INSERT INTO product_sales_products(seller,marketplace,code,name)
+      VALUES('SELLER','ATVPDKIKX0DER','PRODUCT','统一品名');
+      INSERT INTO product_sales_sku_links VALUES('SELLER','ATVPDKIKX0DER','sku','SKU-000-JIT','PRODUCT');`)
+    expect((await searchListedSkus(f.DB, { query: 'sku-000' })).rows).toEqual([{ sku, name: '统一品名' }])
+    await expect(changeBlockedSkus(f.DB, { seller: 'SELLER', add: ['NONEXISTENT-JIT'] }))
+      .rejects.toThrow('上架清单')
+    expect((await changeBlockedSkus(f.DB, { seller: 'SELLER', add: [sku] })).rows).toEqual([{ sku, appliesToVariants: false }])
+    const { job: previous } = await f.service.prepare(device, { jobId: job!.id, leaseId: job!.leaseId }, now + 2)
+    expect(previous.state).toBe('EXPIRED')
+    const { job: next } = await f.service.claim(device, now + 3)
+    expect(next?.rows.map(row => row.sku)).toEqual(['SKU-001-JIT'])
+    expect((await changeBlockedSkus(f.DB, { seller: 'SELLER', remove: [sku] })).rows).toEqual([])
+  } finally { f.sqlite.close() }
+})
+
+it('selects a carried-forward listing from the current catalog and excludes removed SKUs', async () => {
+  const f = fixture()
+  try {
+    await f.seed(2)
+    await f.seed(0, 'g2', now + 1)
+    f.sqlite.exec(`INSERT INTO inventory_catalog_runs (seq,generation,scope,parent)
+      VALUES(1,'g1','catalog-scope',NULL),(2,'g2','catalog-scope','g1');
+      UPDATE inventory_source_rows SET catalog_scope='catalog-scope',catalog_seq=1,listings_chunk=0;
+      INSERT INTO inventory_source_rows
+        (generation,sku,channel,catalog_scope,catalog_seq,catalog_deleted)
+      VALUES('g2','SKU-001-JIT','JIT','catalog-scope',2,1)`)
+    const current = await searchListedSkus(f.DB, { query: 'sku' })
+    expect(current.rows.map(row => row.sku)).toEqual(['SKU-000-JIT'])
+    await expect(changeBlockedSkus(f.DB, { seller: 'SELLER', add: ['SKU-001-JIT'] }))
+      .rejects.toThrow('上架清单')
+    expect((await changeBlockedSkus(f.DB, { seller: 'SELLER', add: ['SKU-000-JIT'] })).rows)
+      .toEqual([{ sku: 'SKU-000-JIT', appliesToVariants: false }])
+  } finally { f.sqlite.close() }
+})
+
 it('uses rolling sales bands for source planning and the live upload quantity', async () => {
   const f = fixture()
   const at = Date.parse('2026-12-01T12:00:00Z')
@@ -400,7 +516,7 @@ it('uses rolling sales bands for source planning and the live upload quantity', 
   await f.service.prepare(device, command, at + 2)
   const { job: permit } = await f.service.prepare(device, command, at + 3)
   expect(permit.rows.map(row => [row.sku, row.quantity])).toEqual([
-    [skus[0], 1], [skus[1], 2], [skus[2], 2], [skus[3], 2],
+    [skus[1], 2], [skus[2], 2], [skus[3], 2],
   ])
   f.sqlite.close()
 })

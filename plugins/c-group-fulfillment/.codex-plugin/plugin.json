@@ -1,0 +1,16 @@
+{
+  "name": "c-group-fulfillment",
+  "version": "1.4.2",
+  "description": "C 组 ERP 分拣、品名、工厂备货、排版和发布工具。",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "C 组履约",
+    "shortDescription": "分模块生成及验收 C 组备货资料",
+    "longDescription": "按 ERP 工作包和商品主表核对分拣与品名，生成工厂备货资料，运行 Adobe 排版，验收后发布到订单交接共享盘。",
+    "developerName": "HTC 工作台",
+    "category": "Productivity",
+    "capabilities": ["Read", "Write", "Interactive"],
+    "defaultPrompt": ["预检 C 组 ERP 工作包，列出待确认分拣和品名", "按 ERP 工作包批量查询已有印花", "验收 C 组备货暂存，核对工厂 Excel 与官方标签"]
+  }
+}

@@ -1,0 +1,37 @@
+import { salesSkuOwners, salesTeamMembers } from '../store-sales/assignments'
+import { cSalesOwner, cSalesOwners } from '../store-sales/c-team'
+import { dailySalesSkuTeam, skuIsJimei } from '../store-sales/daily'
+import { productAttributeRows, readProductRecords } from './records'
+import { isCGroupProduct } from './sku'
+import { individualSalesOperator, matchSkuTeam, salesSkuTeamPrefixes, type SkuTeamPrefix } from './team-prefixes'
+
+export type ProductSalesAttributions = Record<string, { team?: SkuTeamPrefix['team']; operator?: string }>
+
+export async function productSalesAttributions(db: D1Database, seller: string): Promise<ProductSalesAttributions> {
+  const products = productAttributeRows(await readProductRecords(db)).flatMap(row => {
+    const code = String(row[2] ?? '').trim().toUpperCase()
+    const sku = String(row[3] || code).trim()
+    return code && sku ? [{ row, code, sku }] : []
+  })
+  const keys = [...new Set(products.map(({ sku }) => sku))]
+  const [ownerOf, groups, prefixes, cOwners, confirmed, accounts] = await Promise.all([
+    salesSkuOwners(db, seller, keys), salesTeamMembers(db), salesSkuTeamPrefixes(db, seller), cSalesOwners(db),
+    db.prepare('SELECT sku,team FROM daily_sales_sku_teams').all<{ sku: string; team: SkuTeamPrefix['team'] }>(),
+    db.prepare("SELECT id,username FROM accounts WHERE active=1 AND role IN ('operator','admin')").all<{ id: string; username: string }>(),
+  ])
+  const teamByAccount = new Map(Object.entries(groups).flatMap(([team, ids]) => ids.map(id => [id, team as SkuTeamPrefix['team']] as const)))
+  const legacyTeamBySku = new Map(confirmed.results.map(({ sku, team }) => [sku.toUpperCase(), team]))
+  const accountNames = new Map(accounts.results.map(({ id, username }) => [id, username]))
+  cOwners.sort((a, b) => b.prefix.length - a.prefix.length)
+  return Object.fromEntries(products.map(({ row, code, sku }) => {
+    const key = sku.toUpperCase()
+    const jimei = code.startsWith('HUJM') || skuIsJimei(sku)
+    const account = ownerOf(sku)
+    const priorTeam = account ? teamByAccount.get(account) : legacyTeamBySku.get(key)
+    const fallbackC = isCGroupProduct(code, String(row[0] ?? '').trim().toUpperCase())
+    const team = matchSkuTeam(sku, prefixes) ?? (jimei ? 'c' : dailySalesSkuTeam(sku, priorTeam) ?? (fallbackC ? 'c' : undefined))
+    const operator = individualSalesOperator(typeof row[1] === 'string' ? row[1] : undefined) ??
+      (jimei ? undefined : team === 'c' ? cSalesOwner(sku, cOwners) : accountNames.get(account ?? ''))
+    return [key, { team, operator }]
+  }))
+}

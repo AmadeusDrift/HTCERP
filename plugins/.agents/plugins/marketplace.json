@@ -1,0 +1,12 @@
+{
+  "name": "htc-workbench",
+  "interface": { "displayName": "HTC 工作台" },
+  "plugins": [
+    {
+      "name": "c-group-fulfillment",
+      "source": { "source": "local", "path": "./c-group-fulfillment" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

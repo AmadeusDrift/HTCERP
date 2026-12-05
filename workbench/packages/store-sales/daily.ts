@@ -1,4 +1,5 @@
 import { daysBefore, salesDay, skuIsJit } from './report'
+import type { SalesProductIdentity } from '../product-data/sales-identities'
 import { matchSkuTeam, type SkuTeamPrefix } from './team-rules'
 
 export interface HaulSaleOrder {
@@ -23,7 +24,12 @@ export interface DailySalesReport extends Record<keyof DailySalesGroups, Counts 
   abSkuUnits?: [sku: string, units: number, operator?: string | null][]
   jimeiSkuUnits?: [sku: string, units: number][]
   jitSkuUnits?: [sku: string, units: number, operator?: string | null][]
+  allSkuUnits?: [sku: string, units: number, operator?: string | null][]
+  salesProductIdentitiesBySku?: Record<string, SalesProductIdentity>
   seller?: string
+  productNamesBySku?: Record<string, string>
+  productOperatorsBySku?: Record<string, string>
+  productGapsCaptured?: true
   previousUnits?: number | null
   previousJitUnits?: number | null
   previousCSpecialtyUnits?: number | null
@@ -52,12 +58,28 @@ export const skuIsJimei = (sku: string) => /j1t/i.test(sku)
 export const dailySalesSkuTeam = (sku: string, assignedTeam?: keyof DailySalesGroups) =>
   assignedTeam ?? (/ja/i.test(sku) ? 'b' : undefined)
 
+// UTC equivalents of 05:00, 08:00, 14:00, 20:00 and 23:00 Beijing time.
+const additionalSalesHours = new Set([21, 0, 6, 12, 15])
+
+export function additionalSalesWindow(tick: number, includeRetiredCutoffs = false) {
+  const end = new Date(tick)
+  const hour = end.getUTCHours()
+  // A workflow already created for an old cutoff can still resume.
+  const retired = includeRetiredCutoffs && (hour === 3 || hour === 8)
+  if (end.getUTCMinutes() !== 0 || (!additionalSalesHours.has(hour) && !retired)) return null
+  return cumulativeSalesWindow(end, (hour + 16) % 24 || 24)
+}
+
 export function scheduledSalesWindow(tick: number) {
   const end = new Date(tick)
   const hour = end.getUTCHours() + end.getUTCMinutes() / 60
   // Beijing 08:00 is reserved for the AB ranking. All windows start at Beijing 16:00.
   const hours = new Map([[15, 7], [23, 15], [0, 16], [3.5, 19.5], [8, 24]]).get(hour)
   if (hours === undefined) return null
+  return { ...cumulativeSalesWindow(end, hours), ...(hour === 0 ? { abOnly: true } : {}) }
+}
+
+function cumulativeSalesWindow(end: Date, hours: number) {
   const cutoff = end.setUTCSeconds(0, 0)
   const start = cutoff - hours * 3600000
   const day = 86400000
@@ -65,7 +87,6 @@ export function scheduledSalesWindow(tick: number) {
     start: new Date(start).toISOString(),
     end: end.toISOString(),
     includeDaily: hours === 24,
-    ...(hour === 0 ? { abOnly: true } : {}),
     previous: { start: new Date(start - day).toISOString(), end: new Date(cutoff - day).toISOString() },
   }
 }
@@ -106,18 +127,19 @@ export function aggregateDailySales(
       if (!line.units) continue
       const isJimei = line.sku && skuIsJimei(line.sku)
       const isJit = line.sku && (isJimei || skuIsJit(line.sku))
+      const explicitTeam = line.sku ? matchSkuTeam(line.sku, skuTeamPrefixes) : undefined
       if (isJit && line.sku) {
         jit.units += line.units
         if (jitSkuUnits) jitSkuUnits.set(line.sku, (jitSkuUnits.get(line.sku) ?? 0) + line.units)
       }
-      if (isJimei && line.sku) {
+      if (isJimei && line.sku && (!explicitTeam || explicitTeam === 'c')) {
         jimeiSkuUnits.set(line.sku, (jimeiSkuUnits.get(line.sku) ?? 0) + line.units)
         jimei.units += line.units
         continue
       }
       const owner = line.sku ? ownerOf(line.sku) : null
       const assignedTeam = owner ? teamByAccount.get(owner) : line.sku ? fallbackTeam(line.sku) : undefined
-      const team = line.sku ? matchSkuTeam(line.sku, skuTeamPrefixes) ?? dailySalesSkuTeam(line.sku, assignedTeam) : undefined
+      const team = line.sku ? explicitTeam ?? dailySalesSkuTeam(line.sku, assignedTeam) : undefined
       const total = team && teams[team]
       if (team && total) {
         total.units += line.units

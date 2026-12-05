@@ -1,4 +1,4 @@
-import { visibleOrderRows } from './export-ownership'
+import { orderCsv } from './order-csv'
 import { captainExports } from './captain-exports'
 import { Hono } from 'hono'
 import { z } from 'zod'
@@ -7,7 +7,6 @@ import { PublicError } from '../contracts/errors'
 import { sourceConnection } from '../inventory-sync/source'
 import { u2InventorySeller } from '../inventory-sync/stock-cache'
 import {
-  csvRow,
   inventoryCsv,
   inventoryFile,
   inventoryGenerations,
@@ -95,19 +94,6 @@ exportRoutes.get('/inventory.csv', async (c) => {
   }
   throw new PublicError('DATA_INCOMPLETE', '首份库存 CSV 正在等待后台准备。', 409)
 })
-type OrderLine = {
-  order_id: string
-  item_id: string
-  purchased_at: string
-  updated_at: string
-  sku: string | null
-  asin: string | null
-  title: string
-  status: string | null
-  quantity: number
-  cancelled: number
-  item_cents: number | null
-}
 exportRoutes.get('/orders.csv', async (c) => {
   const day = z.iso.date().safeParse(c.req.query('day'))
   if (!day.success) throw new PublicError('INVALID_INPUT', '请选择美西经营日。', 400)
@@ -120,44 +106,15 @@ exportRoutes.get('/orders.csv', async (c) => {
     .first<{ coverage_from: string; through_at: string | null }>()
   if (!state?.through_at || start < state.coverage_from || start >= state.through_at)
     throw new PublicError('DATA_INCOMPLETE', '该日尚无可导出的订单缓存。', 409)
-  const { results } =
-    await c.env.DB.prepare(`SELECT order_id,item_id,purchased_at,updated_at,sku,asin,title,status,quantity,cancelled,item_cents FROM performance_order_lines
-    WHERE seller=? AND connection_revision=? AND purchased_at>=? AND purchased_at<? ORDER BY purchased_at,order_id,item_id`)
-      .bind(identity.seller, identity.revision, start, end < state.through_at ? end : state.through_at)
-      .all<OrderLine>()
-  const rows = await visibleOrderRows(c.env.DB, c.var.actor, identity.seller, results)
-  const head = csvRow([
-    '订单号',
-    '订单行号',
-    '下单时间（UTC）',
-    '更新时间（UTC）',
-    'SKU',
-    'ASIN',
-    '商品名称',
-    '订单状态',
-    '订购件数',
-    '已取消',
-    '商品金额（USD）',
-  ])
-  const body = rows
-    .map((r) =>
-      csvRow([
-        r.order_id,
-        r.item_id,
-        r.purchased_at,
-        r.updated_at,
-        r.sku,
-        r.asin,
-        r.title,
-        r.status,
-        r.quantity,
-        r.cancelled ? '是' : '否',
-        r.item_cents === null ? null : (r.item_cents / 100).toFixed(2),
-      ]),
-    )
-    .join('')
+  const body = await orderCsv(
+    c.env.DB,
+    c.var.actor,
+    identity,
+    start,
+    end < state.through_at ? end : state.through_at,
+  )
   const partial = end > state.through_at ? '-through-' + state.through_at.replace(/[:.]/g, '-') : ''
-  return new Response('\ufeff' + head + body, {
+  return new Response(body, {
     headers: download(
       'spapi-' + encodeURIComponent(identity.seller) + '-haul-orders-' + day.data + partial + '.csv',
     ),

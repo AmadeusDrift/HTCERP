@@ -14,6 +14,7 @@ import {
   CalendarDays,
   ChevronRight,
   CircleHelp,
+  ClipboardList,
   Compass,
   Download,
   FlaskConical,
@@ -39,8 +40,10 @@ import { Research } from './research'
 import { Settings } from './settings'
 import { StoreHome, StorePerformance } from './store-sales'
 import { TitleAudit } from './title-audit'
+import { TkSales } from './tk-sales'
 import { FeedbackCenter } from './feedback'
 import { OrderSortingPage } from './order-sorting'
+import { ProductDataPage } from './product-data'
 import { Tasks } from './tasks'
 import { Dialog, Empty, PageLink, SearchForm, useData, useGo, useLocation } from './ui'
 import './styles.css'
@@ -57,8 +60,10 @@ const nav = [
 ]
 const homeItem = { url: '/home', name: '首页', icon: House }
 const performanceItem = { url: '/performance', name: '业绩表', icon: Table2 }
+const tkSalesItem = { url: '/tk-sales', name: 'TK 销量汇总', icon: Table2 }
 const feedbackItem = { url: '/feedback', name: '差评专区', icon: ListChecks }
 const orderSortingItem = { url: '/order-sorting', name: '订单分拣', icon: Table2 }
+const productDataItem = { url: '/product-data', name: '产品资料管理', icon: ClipboardList }
 const settingsItem = { url: '/settings', name: '设置', icon: Settings2 }
 function Shell() {
   const { path, params } = useLocation(),
@@ -67,7 +72,7 @@ function Shell() {
     [selectionOpen, setSelectionOpen] = useState(true),
     [help, setHelp] = useState(false),
     s = useData<Session>('/session')
-  const current = [homeItem, ...nav, orderSortingItem, feedbackItem, performanceItem, settingsItem].find((n) => n.url === path) || nav[0]
+  const current = [homeItem, ...nav, orderSortingItem, productDataItem, feedbackItem, performanceItem, tkSalesItem, settingsItem].find((n) => n.url === path) || nav[0]
   function navLink(item: (typeof nav)[number]) {
     const active = current.url === item.url
     return (
@@ -127,7 +132,7 @@ function Shell() {
             {nav.map(navLink)}
           </nav>
           <nav aria-label="业务与工具">
-            {[orderSortingItem, feedbackItem, performanceItem].map(navLink)}
+            {[orderSortingItem, productDataItem, feedbackItem, performanceItem, tkSalesItem].map(navLink)}
             <a href="/software"><Download aria-hidden="true" />软件发布页</a>
             {navLink(settingsItem)}
           </nav>
@@ -265,10 +270,12 @@ const router = createRouter({
   routeTree: rootRoute.addChildren([
     indexRoute,
     createRoute({ getParentRoute: () => rootRoute, path: '/order-sorting', component: OrderSortingPage }),
+    createRoute({ getParentRoute: () => rootRoute, path: '/product-data', component: ProductDataPage }),
     createRoute({ getParentRoute: () => rootRoute, path: '/feedback', component: FeedbackCenter }),
     createRoute({ getParentRoute: () => rootRoute, path: '/title-audit', component: TitleAudit }),
     createRoute({ getParentRoute: () => rootRoute, path: '/home', component: StoreHome }),
     createRoute({ getParentRoute: () => rootRoute, path: '/performance', component: StorePerformance }),
+    createRoute({ getParentRoute: () => rootRoute, path: '/tk-sales', component: TkSales }),
     loginRoute,
     detailRoute,
     researchRoute,

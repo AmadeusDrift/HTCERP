@@ -1,3 +1,4 @@
+import { productAttributeRows, readProductRecords } from '../product-data/records'
 import { PublicError } from '../contracts/errors'
 import { connectionDigest, inventoryDeviceScope } from '../inventory-sync/connection'
 import { fileKey, PrivateFileCache } from '../product-images/cache'
@@ -10,7 +11,7 @@ import { PackOrders } from './pack-service'
 import { parsePackSource } from './pack-source'
 import type { PackBatch } from './pack-types'
 import { PickingSheets } from './picking-service'
-import { type AttributeRow, type OrderRow, sortOrders } from './rules'
+import { type OrderRow, sortOrders } from './rules'
 import { exportGroupWorkbook } from './workbook'
 
 type Env = ImageEnvironment & { ARCHIVE: R2Bucket }
@@ -90,13 +91,11 @@ export class PackFactoryPackages {
       const quantities = new Map(ledger.results.map((r) => [r.identity_key, r.units]))
       if (part.some((r) => quantities.get(identity(r)) !== r[4])) throw conflict()
     }
-    const config = await this.env.DB.prepare(
-      'SELECT revision,rows_json,template_key FROM order_sorting_config WHERE singleton=1',
-    ).first<{ revision: number; rows_json: string; template_key: string }>()
+    const config = await readProductRecords(this.env.DB)
     if (!config) throw new PublicError('INVALID_INPUT', '请先配置产品属性清单和分拣模板。', 409)
     let plan
     try {
-      plan = sortOrders({ date: order.date, rows }, JSON.parse(config.rows_json) as AttributeRow[])
+      plan = sortOrders({ date: order.date, rows }, productAttributeRows(config))
     } catch {
       throw new PublicError('INVALID_INPUT', '产品属性分类存在冲突，请检查属性清单。', 400)
     }

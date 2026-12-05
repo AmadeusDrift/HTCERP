@@ -151,6 +151,7 @@ function Draft({ initial }: { initial: string }) {
 }
 export function TitleAudit() {
   const [tab, setTab] = useState('巡检'),
+    [shop, setShop] = useState('U2'),
     [draft, setDraft] = useState(''),
     [result, setResult] = useState('风险'),
     [state, setState] = useState(''),
@@ -161,6 +162,7 @@ export function TitleAudit() {
     [selectedRun, setSelectedRun] = useState('')
   const haul = tab === 'Haul 新上架'
   const params = new URLSearchParams({ result, state, q: search, term, family, page: String(page) })
+  if (shop === 'U4') params.set('shop', shop)
   if (haul) {
     params.set('scope', 'haul')
     if (selectedRun) params.set('run', selectedRun)
@@ -243,7 +245,7 @@ export function TitleAudit() {
       const url = URL.createObjectURL(blob),
         a = document.createElement('a')
       a.href = url
-      a.download = workbook ? '美国站文字巡检-带图.xlsx' : '美国站文字巡检.csv'
+      a.download = shop + (workbook ? '-美国站文字巡检-带图.xlsx' : '-美国站文字巡检.csv')
       a.click()
       setTimeout(() => URL.revokeObjectURL(url), 1000)
     } catch (e) {
@@ -274,6 +276,18 @@ export function TitleAudit() {
         <>
           <section className="audit-box">
             <h2>{haul ? 'Haul 新上架巡检' : '店铺巡检'}</h2>
+            <label>
+              店铺
+              <select aria-label="店铺" value={shop} disabled={exporting} onChange={(event) => {
+                reset(setShop, event.target.value)
+                setSelectedRun('')
+                setErr('')
+                write.reset()
+              }}>
+                <option value="U2">U2</option>
+                <option value="U4">U4</option>
+              </select>
+            </label>
             {admin && (
               <details>
                 <summary>美国站巡检设置</summary>
@@ -284,7 +298,7 @@ export function TitleAudit() {
                     checked={enabled}
                     onChange={(e) => setEnabled(e.target.checked)}
                   />{' '}
-                  每 30 分钟巡检新上架 Haul 商品
+                  每 30 分钟巡检 U2 和 U4 的新上架 Haul 商品
                 </label>
                 <button
                   className="btn"
@@ -326,7 +340,7 @@ export function TitleAudit() {
               <button
                 className="btn primary"
                 disabled={!data?.store || write.isPending || data.last?.status === 'running'}
-                onClick={() => write.mutate({ path: '/title-audit/run', body: {} })}
+                onClick={() => write.mutate({ path: shop === 'U4' ? '/title-audit/run?shop=U4' : '/title-audit/run', body: {} })}
               >
                 立即巡检
               </button>
@@ -393,7 +407,7 @@ export function TitleAudit() {
             <button className="btn" disabled={!data?.total || exporting} onClick={() => exportCsv()}>
               {exporting ? '导出中…' : '导出筛选结果'}
             </button>{' '}
-            <button className="btn" disabled={!data?.total || exporting} onClick={() => exportCsv(true)}>导出带图 Excel</button>{' '}
+            {shop === 'U2' && <button className="btn" disabled={!data?.total || exporting} onClick={() => exportCsv(true)}>导出带图 Excel</button>}{' '}
             {data?.total ?? 0} 条{err && <p role="alert">{err}</p>}
             {list.error && <ErrorBox error={list.error} />}
             {list.isLoading ? (

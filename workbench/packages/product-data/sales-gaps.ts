@@ -1,0 +1,107 @@
+import { productCode } from '../order-sorting/rules'
+import { abProductName } from '../store-sales/ab-team'
+import { salesSkuOwners } from '../store-sales/assignments'
+import { cSalesOwner, cSalesOwners, cSalesProductName, jimeiProductName } from '../store-sales/c-team'
+import { type DailySalesReport, skuIsJimei } from '../store-sales/daily'
+import { rankingProductName } from '../store-sales/jit-ranking'
+import { skuIsJit } from '../store-sales/report'
+import { readProductSalesAttributes } from './records'
+import { readSalesProductIdentities } from './sales-identities'
+import { individualSalesOperator, matchSkuTeam, salesSkuTeamPrefixes } from './team-prefixes'
+
+type Source = 'c' | 'jimei' | 'ab' | 'ranking'
+const nameResolvers = { c: cSalesProductName, jimei: jimeiProductName, ab: abProductName, ranking: rankingProductName }
+type Observation = { sku: string; units: number; seenAt: string; source: Source }
+
+export type PendingSalesProduct = {
+  sku: string
+  code: string
+  name: string | null
+  units: number
+  seenAt: string
+  missingName: boolean
+  missingOwner: boolean
+}
+
+function reportProducts(id: string, report: DailySalesReport) {
+  const abOnly = id.startsWith('daily-sales-slot-ab-')
+  return [
+    ['c', abOnly ? [] : report.cSkuUnits],
+    ['jimei', abOnly ? [] : report.jimeiSkuUnits],
+    ['ab', abOnly || report.jitSkuUnits ? report.abSkuUnits?.filter(([sku]) => skuIsJit(sku) || skuIsJimei(sku)) : []],
+    ['ranking', report.jitSkuUnits],
+  ] as const
+}
+
+export async function prepareSalesGapWrite(db: D1Database, id: string, seller: string, seenAt: string, report: DailySalesReport) {
+  const cOwners = await cSalesOwners(db)
+  cOwners.sort((a, b) => b.prefix.length - a.prefix.length)
+  const gaps: [string, Source, number][] = []
+  for (const [source, rows] of reportProducts(id, report)) {
+    for (const [sku, units, operator] of rows ?? []) {
+      if (!sku || units <= 0) continue
+      const missingName = !report.salesProductIdentitiesBySku?.[sku]?.name && !report.productNamesBySku?.[sku] && !nameResolvers[source](sku)
+      const missingOwner = !report.productOperatorsBySku?.[sku] &&
+        (source === 'c' ? !cSalesOwner(sku, cOwners) : skuIsJimei(sku) || !individualSalesOperator(operator))
+      if (missingName || missingOwner) gaps.push([sku, source, units])
+    }
+  }
+  if (!gaps.length) return []
+  return [db.prepare(`INSERT INTO product_sales_gaps(seller,sku_key,source,sku,units,seen_at)
+    SELECT ?1,upper(json_extract(value,'$[0]')),json_extract(value,'$[1]'),json_extract(value,'$[0]'),
+      json_extract(value,'$[2]'),?2 FROM json_each(?3) WHERE 1
+    ON CONFLICT(seller,sku_key,source) DO UPDATE SET sku=excluded.sku,units=excluded.units,seen_at=excluded.seen_at
+      WHERE excluded.seen_at>=product_sales_gaps.seen_at`).bind(seller, seenAt, JSON.stringify(gaps))]
+}
+
+export async function pendingSalesProducts(db: D1Database, seller: string, now = new Date()): Promise<PendingSalesProduct[]> {
+  const since = new Date(now.getTime() - 7 * 86_400_000).toISOString()
+  const [history, saved] = await Promise.all([
+    db.prepare(`SELECT id,report_json,updated_at FROM daily_sales_runs
+      WHERE updated_at>=? AND status='ready'
+        AND (id GLOB 'daily-sales-slot-*' OR id GLOB 'daily-sales-auto-*')
+        AND json_extract(report_json,'$.seller')=?`).bind(since, seller)
+      .all<{ id: string; report_json: string; updated_at: string }>(),
+    db.prepare('SELECT sku,source,units,seen_at AS seenAt FROM product_sales_gaps WHERE seller=?')
+      .bind(seller).all<Observation>(),
+  ])
+  const candidates = new Map<string, Omit<Observation, 'source'> & { sources: Set<Source> }>()
+  function add({ sku, units, seenAt, source }: Observation) {
+    if (!sku || units <= 0) return
+    const key = sku.toUpperCase()
+    const existing = candidates.get(key)
+    const sources = existing?.sources ?? new Set<Source>()
+    sources.add(source)
+    if (!existing || seenAt > existing.seenAt) candidates.set(key, { sku, units, seenAt, sources })
+  }
+  for (const row of saved.results) add(row)
+  for (const run of history.results) {
+    const report = JSON.parse(run.report_json) as DailySalesReport
+    for (const [source, rows] of reportProducts(run.id, report)) {
+      for (const [sku, units] of rows ?? []) {
+        add({ sku, units, source, seenAt: report.window?.end ?? run.updated_at })
+      }
+    }
+  }
+  if (!candidates.size) return []
+  const skus = [...candidates.values()].map(({ sku }) => sku)
+  const [attributes, ownerOf, prefixes, cOwners] = await Promise.all([
+    readProductSalesAttributes(db, skus), salesSkuOwners(db, seller, skus),
+    salesSkuTeamPrefixes(db, seller), cSalesOwners(db),
+  ])
+  const identities = await readSalesProductIdentities(db, seller, skus, attributes)
+  cOwners.sort((a, b) => b.prefix.length - a.prefix.length)
+  const pending: PendingSalesProduct[] = []
+  for (const { sku, units, seenAt, sources } of candidates.values()) {
+    const attr = attributes.get(sku)
+    const identity = identities.get(sku)
+    const knownNames = [...sources].map(source => nameResolvers[source](sku))
+    const missingName = !identity?.name && !attr?.name && knownNames.some(name => !name)
+    const team = matchSkuTeam(sku, prefixes)
+    const missingOwner = !attr?.operator && (skuIsJimei(sku) || (sources.has('c') || team === 'c'
+      ? !cSalesOwner(sku, cOwners) : !!team || !ownerOf(sku)))
+    if (missingName || missingOwner) pending.push({ sku, units, seenAt, missingName, missingOwner,
+      code: attr?.code || productCode(sku.toUpperCase()), name: identity?.name || attr?.name || knownNames.find(Boolean) || null })
+  }
+  return pending.sort((a, b) => b.seenAt.localeCompare(a.seenAt) || b.units - a.units || a.sku.localeCompare(b.sku))
+}

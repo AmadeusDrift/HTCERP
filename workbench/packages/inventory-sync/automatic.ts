@@ -32,6 +32,7 @@ type Job = Awaited<ReturnType<ReplenishmentQueue['job']>>
 type Owner = {
   job_id: string
   seller: string
+  generation: string
   connection_revision: string
   scope_json: string
   device_id: string
@@ -188,29 +189,29 @@ export class InventoryAutomatic {
     if (progress.state === 'COMPLETE') return { complete: true, rows: 0 }
     const rolling = activation.rolling_sales_enabled === 1
     const rollingTargets = rolling ? await rollingSalesTargets(this.env.DB, run.seller, run.connection_revision, now) : undefined
-    const ten = JSON.stringify([...(rollingTargets ?? [])].filter(([, target]) => target === 10).map(([sku]) => sku))
-    const fifteen = JSON.stringify([...(rollingTargets ?? [])].filter(([, target]) => target === 15).map(([sku]) => sku))
+    const catalog = run.versioned ? 'inventory_catalog_items' : 'inventory_source_rows'
+    const source = rolling ? `json_each(?5) target JOIN ${catalog} r ON r.sku=target.key` : `${catalog} r`
+    const eligible = rolling
+      ? '(r.sellable IS NULL OR r.sellable < target.value)'
+      : `?5 IS NULL AND (high.sku IS NOT NULL OR r.ordered=1 OR q.ordered_generation IS NOT NULL
+        OR history.id IS NOT NULL OR e.ordered_scan_id IS NOT NULL OR (?4=1 AND (r.new_listing=1 OR q.new_generation IS NOT NULL)))
+        AND (r.sellable IS NULL OR r.sellable < CASE WHEN high.sku IS NOT NULL THEN ${highSalesStockTarget} ELSE 5 END)`
     const page = (
       await this.env.DB.prepare(
         `SELECT r.sku,r.sellable,r.listing_status,r.created_at,r.ordered,r.new_listing,q.ordered_generation,q.new_generation,
            history.id AS history_run,e.ordered_scan_id,high.sku IS NOT NULL AS high_sales
-         FROM ${run.versioned ? 'inventory_catalog_items' : 'inventory_source_rows'} r
+         FROM ${source}
          LEFT JOIN inventory_source_qualifications q ON q.seller=?1 AND q.sku=r.sku
          LEFT JOIN inventory_order_history_qualifications h ON h.seller=?1 AND h.sku=r.sku
          LEFT JOIN inventory_order_history_runs history ON history.id=h.evidence_run AND history.seller=h.seller AND history.state='COMPLETE'
          LEFT JOIN inventory_replenishment_eligibility e ON e.sku_key=json_array(?1,'ATVPDKIKX0DER','A1C5',r.sku)
          LEFT JOIN inventory_high_sales_skus high ON high.seller=?1 AND high.sku=r.sku
          WHERE r.generation=?2 AND r.sku>?3 AND r.listing_status NOT IN('banned','stopped','closed','suppressed')
-         AND (high.sku IS NOT NULL OR r.ordered=1 OR q.ordered_generation IS NOT NULL OR history.id IS NOT NULL OR e.ordered_scan_id IS NOT NULL
-           OR r.sku IN (SELECT value FROM json_each(?5)) OR r.sku IN (SELECT value FROM json_each(?6))
-           OR (?4=1 AND (r.new_listing=1 OR q.new_generation IS NOT NULL)))
-         AND (r.sellable IS NULL OR r.sellable < CASE
-           WHEN r.sku IN (SELECT value FROM json_each(?6)) THEN 15
-           WHEN r.sku IN (SELECT value FROM json_each(?5)) THEN 10
-           WHEN ?7=0 AND high.sku IS NOT NULL THEN ${highSalesStockTarget} ELSE 5 END)
-         ORDER BY r.sku LIMIT ?8`,
+          AND ${eligible}
+          ORDER BY r.sku LIMIT ?6`,
       )
-        .bind(run.seller, run.id, progress.cursor, activation.new_listings_enabled, ten, fifteen, Number(rolling), limit)
+         .bind(run.seller, run.id, progress.cursor, activation.new_listings_enabled,
+           rollingTargets ? JSON.stringify(Object.fromEntries(rollingTargets)) : null, limit)
         .all<{
           sku: string
           sellable: number | null
@@ -231,7 +232,7 @@ export class InventoryAutomatic {
       rolling,
       bySku: rollingTargets ?? new Map(page.filter((r) => r.high_sales).map((r) => [r.sku, highSalesStockTarget])),
     }
-    const targetFive = await fiveUnitNewListings(
+    const targetFive = rolling ? new Set<string>() : await fiveUnitNewListings(
       this.env.DB,
       run.seller,
       page.filter((r) => !isOrdered(r)).map((r) => r.sku),
@@ -488,10 +489,18 @@ export class InventoryAutomatic {
     const { owner, job } = await this.owned(device, input)
     if (job.state !== 'CLAIMED') return { job: this.view(job) }
     const enabled = await this.env.DB.prepare(
-      'SELECT new_listings_enabled,rolling_sales_enabled FROM inventory_automatic_settings WHERE singleton=1 AND enabled=1',
-    ).first<{ new_listings_enabled: number; rolling_sales_enabled: number }>()
+      `SELECT new_listings_enabled,rolling_sales_enabled,r.started_at>s.activated_after AS current_activation
+       FROM inventory_automatic_settings s JOIN inventory_source_runs r ON r.id=?
+       WHERE singleton=1 AND s.enabled=1`,
+    ).bind(owner.generation).first<{
+      new_listings_enabled: number; rolling_sales_enabled: number; current_activation: number
+    }>()
     if (!enabled) throw conflict('自动补库已关闭。')
     if (enabled.rolling_sales_enabled !== owner.rolling_sales_enabled) throw conflict('补库目标规则已更新，请重新领取。')
+    if (!enabled.current_activation) {
+      await this.retireStaleUnsubmitted()
+      return { job: this.view(await this.queue.job(job.id)) }
+    }
     const { identity } = await sourceConnection(this.env, {
       seller: owner.seller,
       revision: owner.connection_revision,
@@ -543,7 +552,7 @@ export class InventoryAutomatic {
       observations.push(reading)
     }
     for (const row of observations) if (stockTargets.bySku.has(row.sku)) row.hasOrdered = true
-    const targetFive = enabled.new_listings_enabled === 1 ? await fiveUnitNewListings(
+    const targetFive = !stockTargets.rolling && enabled.new_listings_enabled === 1 ? await fiveUnitNewListings(
       this.env.DB,
       owner.seller,
       observations.filter((r) => r.hasOrdered !== true).map((r) => r.sku),
@@ -662,7 +671,9 @@ export class InventoryAutomatic {
         OR EXISTS(SELECT 1 FROM inventory_published_rows v WHERE v.generation=? AND v.sku=p.value)`)
       .bind(identity.seller, JSON.stringify(peakStockPrioritySkus), identity.seller, sourceMarket, current.generation)
       .all<{ sku: string; high: number }>()
-    const skus = recentTargets ? [...recentTargets.keys()] : [...new Set(focus.map((r) => r.sku))]
+    const skus = recentTargets
+      ? [...recentTargets].filter(([, target]) => target > 5).map(([sku]) => sku)
+      : [...new Set(focus.map((r) => r.sku))]
     const stockTargets: AutomaticStockTargets = {
       rolling,
       bySku: recentTargets ?? new Map(focus.filter((r) => r.high === 1).map((r) => [r.sku, highSalesStockTarget])),

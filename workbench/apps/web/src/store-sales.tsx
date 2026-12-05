@@ -40,8 +40,8 @@ const usd = (cents: number | null | undefined) => money(cents == null ? null : c
 const percent = (a: number, b: number) => (b ? ((a / b) * 100).toFixed(1) + '%' : '—')
 const knownAmount = (summary?: SalesSummary) =>
   usd(summary?.review.missingAmount && summary.cents === 0 ? null : summary?.cents)
-const performanceUrl = (date: string, simulation: boolean) =>
-  '/performance?' + (simulation ? 'view=preview&' : '') + 'date=' + date
+const performanceUrl = (date: string, simulation: boolean, remote = false) =>
+  '/performance?' + (simulation ? 'view=preview&' : remote ? 'shop=U4&' : '') + 'date=' + date
 
 function Totals({
   summary,
@@ -424,7 +424,7 @@ const westTime = (value: string) =>
     hour12: false,
   }).format(new Date(value))
 
-function SyncStatus({ sync, admin }: { sync?: StoreSales['sync']; admin: boolean }) {
+function SyncStatus({ sync, admin, endpoint }: { sync?: StoreSales['sync']; admin: boolean; endpoint: string }) {
   const mutation = useWrite<{ id: string; status: string }>()
   const status = sync?.status ?? 'idle'
   const busy = mutation.isPending || status === 'queued' || status === 'running'
@@ -449,7 +449,7 @@ function SyncStatus({ sync, admin }: { sync?: StoreSales['sync']; admin: boolean
           <button
             type="button"
             disabled={busy || status === 'not_configured'}
-            onClick={() => mutation.mutate({ path: '/store-sales/sync', body: {} })}
+            onClick={() => mutation.mutate({ path: endpoint + '/sync', body: {} })}
           >
             <RefreshCw size={15} className={busy ? 'spin' : undefined} />
             {mutation.isPending
@@ -487,9 +487,11 @@ function SyncStatus({ sync, admin }: { sync?: StoreSales['sync']; admin: boolean
 function OwnerRow({
   item,
   accounts,
+  endpoint,
 }: {
   item: PerformanceSkuList['items'][number]
   accounts: PerformanceSkuList['accounts']
+  endpoint: string
 }) {
   const [draft, setDraft] = useState<string | null>(null)
   const [notice, setNotice] = useState('')
@@ -501,7 +503,7 @@ function OwnerRow({
   const teamOwned = item.source === 'team-rule'
   function save(accountId: string | null) {
     setNotice('')
-    mutation.mutate({ path: '/store-sales/owner', body: { sku: item.sku, accountId } })
+    mutation.mutate({ path: endpoint + '/owner', body: { sku: item.sku, accountId } })
   }
   return (
     <tr>
@@ -578,10 +580,10 @@ function OwnerRow({
   )
 }
 
-function OwnerManager() {
+function OwnerManager({ endpoint }: { endpoint: string }) {
   const [draft, setDraft] = useState('')
   const [query, setQuery] = useState('')
-  const result = useData<PerformanceSkuList>('/store-sales/skus?q=' + encodeURIComponent(query))
+  const result = useData<PerformanceSkuList>(endpoint + '/skus?q=' + encodeURIComponent(query))
   return (
     <Panel title="SKU 负责人" extra={<span className="sales-tag">当前店铺</span>}>
       <p className="sales-owner-note">
@@ -632,7 +634,7 @@ function OwnerManager() {
             </thead>
             <tbody>
               {result.data.items.map((item) => (
-                <OwnerRow key={item.sku} item={item} accounts={result.data.accounts} />
+                <OwnerRow key={item.sku} item={item} accounts={result.data.accounts} endpoint={endpoint} />
               ))}
             </tbody>
           </table>
@@ -655,8 +657,10 @@ function SalesPage({ home }: { home: boolean }) {
   const [ownersOpen, setOwnersOpen] = useState(false)
   const captain = !home && admin && params.get('source') === 'captainbi'
   const preview = admin && !captain && params.get('view') === 'preview'
+  const remote = !home && !preview && !captain && params.get('shop') === 'U4'
+  const endpoint = remote ? '/operations-exports/u4/performance' : '/store-sales'
   const result = useData<StoreSales>(
-    '/store-sales' + (preview ? '?view=preview' : ''),
+    endpoint + (preview ? '?view=preview' : ''),
     !!session && !captain,
     preview || captain ? false : 15_000,
   )
@@ -690,7 +694,21 @@ function SalesPage({ home }: { home: boolean }) {
         )}
       </Title>
       {!home && !preview && (admin || session?.role === 'operator') && (
-        <PerformanceExports key={[captain,params.get('store'),params.get('date')].join('/')} captainView={captain} initialStore={params.get('store')} selectedDay={params.get('date')} />
+        <PerformanceExports
+          key={[captain,remote,params.get('store'),params.get('date')].join('/')}
+          captainView={captain}
+          initialStore={remote ? '6535' : params.get('store')}
+          selectedDay={params.get('date')}
+          onAmazonShopChange={captain ? undefined : (shop) => {
+            if ((shop === 'U4') === remote) return
+            setOwnersOpen(false)
+            const next = new URLSearchParams()
+            const selected = params.get('date')
+            if (shop === 'U4') next.set('shop', 'U4')
+            if (selected) next.set('date', selected)
+            go('/performance' + (next.size ? '?' + next.toString() : ''))
+          }}
+        />
       )}
       {!home && admin && !preview && !captain && (
         <div className="captain-filters"><PerformanceSource day={params.get('date')} /></div>
@@ -704,7 +722,7 @@ function SalesPage({ home }: { home: boolean }) {
           <div className={'sales-status' + (simulation ? ' simulated' : '')}>
             <CalendarDays size={19} />
             <div>
-              <strong>{simulation ? '管理员模拟样张' : '当前店铺 · 美国站 Haul'}</strong>
+              <strong>{simulation ? '管理员模拟样张' : (remote ? 'U4' : 'U2') + ' · 美国站 Haul'}</strong>
               <p>
                 {simulation
                   ? '以下数字来自虚构订单和刊登，仅供核对计算口径与排版。'
@@ -715,7 +733,7 @@ function SalesPage({ home }: { home: boolean }) {
               {day?.date ?? report?.yesterday} · 美西
             </Badge>
           </div>
-          {!simulation && <SyncStatus sync={report?.sync} admin={admin} />}
+          {!simulation && <SyncStatus key={endpoint} sync={report?.sync} admin={admin} endpoint={endpoint} />}
           {!home && days.length > 0 && (
             <div className="sales-day-picker">
               <Select
@@ -724,7 +742,7 @@ function SalesPage({ home }: { home: boolean }) {
                 aria-label="业绩经营日"
                 value={day?.date}
                 options={days.map((d) => ({ value: d.date, label: d.date }))}
-                onValueChange={(date) => go(performanceUrl(date, !!simulation))}
+                onValueChange={(date) => go(performanceUrl(date, !!simulation, remote))}
               />
             </div>
           )}
@@ -753,7 +771,7 @@ function SalesPage({ home }: { home: boolean }) {
               </button>
               {ownersOpen && (
                 <div id="sales-owners">
-                  <OwnerManager />
+                  <OwnerManager key={endpoint} endpoint={endpoint} />
                 </div>
               )}
             </div>

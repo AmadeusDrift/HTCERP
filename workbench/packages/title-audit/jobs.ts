@@ -2,17 +2,22 @@ import type { WorkflowStep } from 'cloudflare:workers'
 import { AmazonUS } from '../amazon/adapter'
 import { providerCredentials } from '../connections/credentials'
 import type { OpsBindings } from '../operations/model'
+import { remotePerformanceIdentity } from '../remote-amazon/performance'
+import { remoteReadDevice } from '../remote-amazon/read-queue'
+import { remoteWorkflowRead } from '../remote-amazon/read-workflow'
 import { isHaulListing } from '../weekly-feedback/owner-rules'
 import { buildTitleAuditInspector, version } from './context-review'
 import { customTerms } from './catalog'
-import { listingState } from './listings'
+import { auditPage, listingState } from './listings'
 
 const halfHourMs = 30 * 60 * 1000
+export const remoteTitleAuditPrefix = 'remote-u4-title-audit-'
 
 export async function launchAudit(
   env: Pick<OpsBindings, 'DB' | 'RUNNER'>,
   seller: string,
   scheduledTime?: number,
+  prefix = 'title-audit-',
 ) {
   const scope = scheduledTime === undefined ? 'full' : 'haul'
   let windowStart: number | null = null
@@ -28,7 +33,7 @@ export async function launchAudit(
     windowEnd = Math.min(cutoff, through + 2 * halfHourMs)
   }
   const id =
-      'title-audit-' +
+      prefix +
       (scheduledTime === undefined
         ? crypto.randomUUID()
         : 'haul-' + seller + '-' + Math.floor(scheduledTime / halfHourMs)),
@@ -54,7 +59,16 @@ export async function launchAudit(
     throw e
   }
 }
+
+export async function scheduleRemoteTitleAudit(env: OpsBindings, scheduledTime: number) {
+  const enabled = await env.DB.prepare('SELECT enabled FROM title_audit_store WHERE singleton=1 AND enabled=1').first()
+  if (!enabled) return
+  const device = await env.DB.prepare(remoteReadDevice).first<{ seller:string }>()
+  if (device) await launchAudit(env,device.seller,scheduledTime,remoteTitleAuditPrefix)
+}
+
 export async function auditWorkflow(env: OpsBindings, id: string, step: WorkflowStep) {
+  const remote = id.startsWith(remoteTitleAuditPrefix)
   try {
     const run = await step.do('audit-store', async () => {
       const r = await env.DB.prepare(
@@ -63,6 +77,7 @@ export async function auditWorkflow(env: OpsBindings, id: string, step: Workflow
         .bind(id)
         .first<{ seller: string; started: string; scope: 'full' | 'haul'; window_start_ms: number | null; window_end_ms: number | null }>()
       if (!r) throw new Error('巡检未启动')
+      if (remote && (await remotePerformanceIdentity(env.DB))?.seller !== r.seller) throw new Error('U4 店铺连接已变更')
       const terms = await customTerms(env.DB)
       const revision = terms.at(-1)?.id ?? 0
       await env.DB.prepare('UPDATE title_audit_runs SET version=? WHERE id=?')
@@ -85,16 +100,22 @@ export async function auditWorkflow(env: OpsBindings, id: string, step: Workflow
         windowCount = 0
       do {
         const token: string | undefined = cursor
+        const captured = remote ? auditPage.parse(await remoteWorkflowRead(env.DB,step,'u4-audit-read-' + sequence,run.seller,{
+          kind:'audit',from:new Date(start).toISOString(),through:new Date(end).toISOString(),haul,cursor:token,
+        })) : null
         const page: { count: number; size: number; next: string | null } = await step.do(
           'audit-page-' + sequence++,
           { retries: { limit: 4, delay: '5 seconds', backoff: 'exponential' } },
           async () => {
-            if (!api || Date.now() - clientSince > 300000) {
-              const { credentials } = await providerCredentials(env, 'amazon')
-              api = new AmazonUS(credentials, undefined, env.DB)
-              clientSince = Date.now()
+            let result = captured
+            if (!result) {
+              if (!api || Date.now() - clientSince > 300000) {
+                const { credentials } = await providerCredentials(env, 'amazon')
+                api = new AmazonUS(credentials, undefined, env.DB)
+                clientSince = Date.now()
+              }
+              result = await api.auditListings(run.seller, start, end, token, haul)
             }
-            const result = await api.auditListings(run.seller, start, end, token, haul)
             if (result.numberOfResults <= 1000 && result.items.length) {
               const items = haul ? result.items.filter(isHaulListing) : result.items
               if (items.length) await env.DB.batch(

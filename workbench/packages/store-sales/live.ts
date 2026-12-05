@@ -98,31 +98,14 @@ export async function performanceReport(
   now = new Date(),
   expected?: SourceIdentity,
 ): Promise<StoreSales> {
-  const yesterday = daysBefore(salesDay(now), 1)
-  const report: StoreSales = {
-    source: 'pending',
-    yesterday,
-    days: [],
-    policy: provisionalPolicy,
-    listingsStatus: 'pending',
-  }
   const source = await sourceConnection(env, expected).catch(() => null)
-  report.sync = {
-    status: 'not_configured',
-    coverageFrom: null,
-    through: null,
-    updatedAt: null,
-    pages: 0,
-    lines: 0,
-    error: null,
-  }
   if (
     !source ||
     !source.credentials.SP_REFRESH_TOKEN ||
     !source.credentials.SP_CLIENT_ID ||
     !source.credentials.SP_CLIENT_SECRET
   )
-    return report
+    return performanceReportForScope(env.DB, actor, now, null)
   const { identity } = source
   const db = env.DB
   const state = await db
@@ -137,7 +120,7 @@ export async function performanceReport(
     )
     .bind(identity.seller, identity.revision)
     .first<PerformanceSyncRun>()
-  report.sync = {
+  return performanceReportForScope(db, actor, now, identity, {
     status: latest?.status ?? (state?.through_at ? 'complete' : 'idle'),
     coverageFrom: state?.coverage_from ?? null,
     through: state?.through_at ?? null,
@@ -145,20 +128,35 @@ export async function performanceReport(
     pages: latest?.pages ?? 0,
     lines: latest?.line_count ?? 0,
     error: latest?.error ?? null,
-  }
+  }, async (start,end) => !!state?.through_at && state.coverage_from <= start && state.through_at >= end)
+}
+
+export async function performanceReportForScope(
+  db: D1Database,
+  actor: Pick<Actor, 'id' | 'role'>,
+  now: Date,
+  identity: SourceIdentity | null,
+  sync: StoreSales['sync'] = {
+    status: 'not_configured', coverageFrom: null, through: null, updatedAt: null, pages: 0, lines: 0, error: null,
+  },
+  covers: (start: string,end: string) => Promise<boolean> = async () => false,
+): Promise<StoreSales> {
+  const yesterday = daysBefore(salesDay(now), 1)
+  const report: StoreSales = { source: 'pending', yesterday, days: [], policy: provisionalPolicy, listingsStatus: 'pending', sync }
+  if (!identity) return report
   const groups = await Promise.all(
     Array.from({ length: 7 }, async (_, offset) => {
       const date = daysBefore(yesterday, offset)
-      return { date, rows: await dayLines(db, identity, date) }
+      const { start, end } = dailySalesWindow(date)
+      const [rows, complete] = await Promise.all([dayLines(db, identity, date),covers(start,end)])
+      return { date, rows, complete }
     }),
   )
   const skus = [...new Set(groups.flatMap((g) => g.rows.flatMap((r) => (r.sku ? [r.sku] : []))))]
   const [{ owners }, teamMembers] = await Promise.all([
     ownersFor(db, identity.seller, skus), salesTeamMembers(db),
   ])
-  for (const { date, rows } of groups) {
-    const { start, end } = dailySalesWindow(date)
-    const complete = !!state?.through_at && state.coverage_from <= start && state.through_at >= end
+  for (const { date, rows, complete } of groups) {
     if (!complete && !rows.length) continue
     const lines: (SaleLine & { ownerId: string | null; ownerTeam?: SkuTeamPrefix['team'] })[] = rows.map((row) => ({
       title: row.title,
@@ -225,9 +223,10 @@ export async function performanceSkus(
   env: ConnectionBindings,
   actor: Actor,
   query: string,
+  scope?: SourceIdentity,
 ): Promise<PerformanceSkuList> {
   requireAdmin(actor)
-  const { identity } = await connected(env)
+  const identity = scope ?? (await connected(env)).identity
   const filter =
     'seller=? AND connection_revision=? AND sku IS NOT NULL AND instr(upper(sku),upper(?))>0'
   const args = [identity.seller, identity.revision, query]
@@ -262,9 +261,10 @@ export async function setPerformanceOwner(
   actor: Actor,
   sku: string,
   accountId: string | null,
+  scope?: SourceIdentity,
 ) {
   requireAdmin(actor)
-  const { identity } = await connected(env)
+  const identity = scope ?? (await connected(env)).identity
   const db = env.DB
   if (
     !(await db

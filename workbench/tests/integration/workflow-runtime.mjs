@@ -636,7 +636,13 @@ try {
     const id = mode === 'auto' ? 'daily-sales-auto-' + salesDate
       : mode === 'slot' ? 'daily-sales-slot-' + salesTick
         : 'daily-sales-preview-' + salesDate + '-00000000-0000-4000-8000-000000000002'
-    const instance = await RUNNER.create({ id, params: { runId: id, ...(mode === 'preview' ? {} : { salesTick }) } })
+    if (mode === 'auto') {
+      const jobs = await mf.getWorker('jobs')
+      await jobs.scheduled({ scheduledTime: salesTick + 10 * 60000, cron: '*/5 * * * *' })
+    } else {
+      await RUNNER.create({ id, params: { runId: id, ...(mode === 'preview' ? {} : { salesTick }) } })
+    }
+    const instance = await RUNNER.get(id)
     for (let attempt = 0; attempt < 120; attempt++) {
       const result = await instance.status()
       if (result.status === 'complete') return
@@ -701,26 +707,42 @@ try {
   await runScan(tick + 90 * 60000)
   const beforeSlot = salesWindows.length
   await runSales('slot')
-  assert.equal(salesMessages.length, 4)
+  assert.equal(salesMessages.length, 5)
   assert.match(cumulative, /^【美国站 Haul U2 时段销量】\n2026-11-13 16:00 至 2026-11-14 16:00（北京时间）\nHaul U2 总计｜11 件（比昨天同期增加 10\.0%，比去年同期增加 37\.5%）/)
   assert.match(cumulative, /其中 JIT｜5 件（45\.5%）（比昨天同期增加 25\.0%）/)
   assert.match(cumulative, /　　集美｜2 件（18\.2%）｜占总 JIT 40\.0%/)
   assert.ok(Buffer.byteLength(cumulative) < 2048)
   assert.deepEqual(salesMessages[0].text.mentioned_list, ['@all'])
-  assert.match(salesMessages[1].text.content, /^【销量排行榜｜美国站 Haul U2 · JIT TOP 20】/)
-  assert.deepEqual(salesMessages[2], {
+  assert.match(salesMessages[1].text.content, /^【销量排行榜｜美国站 Haul U2 · JIT TOP 30】/)
+  assert.match(salesMessages[2].text.content, /^【销量排行榜｜美国站 Haul U2 · 全商品 TOP 30】/)
+  assert.match(salesMessages[2].text.content, /全店销量：11 件/)
+  assert.deepEqual(salesMessages[3], {
     msgtype: 'text', text: { content: salesReport.preview },
   })
   assert.equal(salesWindows.length, beforeSlot)
-  assert.match(salesMessages[3].text.content, /^【美国站 Haul U2 时段销量】\n2026-11-13 16:00 至 2026-11-13 23:00（北京时间）\nHaul U2 总计｜11 件（昨天同期暂无数据，比去年同期增加 37\.5%）/)
+  assert.match(salesMessages[4].text.content, /^【美国站 Haul U2 时段销量】\n2026-11-13 16:00 至 2026-11-13 23:00（北京时间）\nHaul U2 总计｜11 件（昨天同期暂无数据，比去年同期增加 37\.5%）/)
   assert.equal(await db.prepare("SELECT quantity FROM daily_sales_year_baselines WHERE sale_date='2025-11-13' AND hours=7").first(), null)
   assert.equal(calls.filter(path => path === '/sales/v1/orderMetrics').length, 0)
-  assert.match(salesMessages[3].text.content, /其中 JIT｜5 件（45\.5%）（昨天同期暂无数据）/)
-  assert.doesNotMatch(salesMessages[3].text.content, /销量日报】/)
-  assert.deepEqual(salesMessages[3].text.mentioned_list, ['@all'])
+  assert.match(salesMessages[4].text.content, /其中 JIT｜5 件（45\.5%）（昨天同期暂无数据）/)
+  assert.doesNotMatch(salesMessages[4].text.content, /销量日报】/)
+  assert.deepEqual(salesMessages[4].text.mentioned_list, ['@all'])
   const afterSlot = await admin('/group-notifications/daily-sales')
   assert.equal(afterSlot.delivery.status, 'sent')
   assert.equal(afterSlot.preview, salesReport.preview)
+  const skuIdentityPath = '/order-sorting/product-data/sku-identities'
+  const registered = await admin(skuIdentityPath, {
+    code: 'COASTER-ROUND', name: '圆形杯垫', revision: 0, skus: ['sample-sku-1', 'OTHER-SKU-2'], prefixes: ['SAMPLE'],
+  })
+  assert.deepEqual(registered, {
+    code: 'COASTER-ROUND', name: '圆形杯垫', revision: 1, skus: ['SAMPLE-SKU-1', 'OTHER-SKU-2'], prefixes: ['SAMPLE'],
+  })
+  assert.equal((await json(skuIdentityPath, {
+    code: 'DIFFERENT', name: '另一款', revision: 0, skus: ['OTHER-SKU-2'], prefixes: [],
+  }, ownerCookie)).status, 409)
+  assert.equal((await admin(skuIdentityPath)).length, 1)
+  assert.equal((await admin(skuIdentityPath, { ...registered, name: '圆形木质杯垫', skus: ['OTHER-SKU-2'] })).revision, 2)
+  assert.equal((await json(skuIdentityPath, registered, ownerCookie)).status, 409)
+  assert.deepEqual((await admin(skuIdentityPath))[0].skus, ['OTHER-SKU-2'])
   const created = await json(
     '/accounts',
     { username: 'reader', password, position: 'operations_lead' },
@@ -733,6 +755,7 @@ try {
   const readerCookie = await loginCookie('reader')
   const memberGet = (path) => secure.fetch(site + '/api' + path, { headers: { Cookie: readerCookie } })
   assert.equal((await memberGet('/connections')).status, 403)
+  assert.equal((await memberGet(skuIdentityPath)).status, 403)
   assert.equal((await memberGet('/group-notifications')).status, 403)
   assert.equal((await memberGet('/group-notifications/daily-sales')).status, 403)
   assert.equal((await (await memberGet('/auth/me')).json()).position, 'operations_lead')

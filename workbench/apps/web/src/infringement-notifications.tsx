@@ -10,6 +10,7 @@ const salesPanels = {
   'daily-sales': { robot: '销量日报机器人', preview: '日报预览', input: 'dailySales' },
   'daily-sales-c': { robot: 'C 组专项销量机器人', preview: 'C 组专项预览', input: 'cTeamSales' },
   'daily-sales-ab': { robot: 'AB 组专项销量机器人', preview: 'AB 组专项预览', input: 'abTeamSales' },
+  'daily-sales-extra': { robot: '全公司与 C 组销量机器人', preview: '全公司与 C 组销量预览', input: 'extraSales' },
 } as const
 type SalesService = keyof typeof salesPanels
 
@@ -86,6 +87,7 @@ export function DailySalesNotifications() {
   return <div className="stack">
     <SalesNotifications salesService="daily-sales" />
     <SalesNotifications salesService="daily-sales-c" />
+    <SalesNotifications salesService="daily-sales-extra" />
     <SalesNotifications salesService="daily-sales-ab" />
   </div>
 }
@@ -112,8 +114,10 @@ function SalesNotifications({ salesService }: { salesService: SalesService }) {
       <Panel title={panel.robot}>
         <div className="panel-body stack">
           <p>{salesService === 'daily-sales-ab'
-            ? '北京时间 08:00、16:00 推送从前一天下午 16:00 起的 AB 组 JIT 排行榜。群消息会 @所有人。'
-            : '北京时间 07:00、11:30、16:00、23:00 推送从 16:00 起的累计销量。群消息会 @所有人。'}</p>
+            ? '北京时间 08:00、16:10 启动 AB 组 JIT 排行榜推送，统计从前一天下午 16:00 起。16:10 这轮统计截至当天 16:00。群消息会 @所有人。'
+            : salesService === 'daily-sales-extra'
+              ? '北京时间 05:00、08:00、14:00、20:00、23:00 启动推送。订单同步后推送全公司销量和 C 组专项，群消息会 @所有人。'
+              : '北京时间 07:00、11:30、16:10、23:00 启动累计销量推送，统计从 16:00 起。16:10 这轮统计截至当天 16:00。群消息会 @所有人。'}</p>
           {target ? (
             <div className="infringement-notification-current">
               <strong>{target.name}</strong>

@@ -1,5 +1,6 @@
-import { beijingSalesTime, cTeamProductName } from './c-team'
-import { type DailySalesReport, dailySalesWindow } from './daily'
+import { individualSalesOperator } from '../product-data/team-prefixes'
+import { beijingSalesTime, cTeamProductName, jimeiProductName } from './c-team'
+import { type DailySalesReport, dailySalesWindow, skuIsJimei } from './daily'
 import { addRankedSale, attributeProductName, rankedProductName, type RankedSalesProducts, salesRankingMessage, salesShare } from './jit-ranking'
 import { skuIsJit } from './report'
 import workbookNames from './ab-product-names.json'
@@ -14,6 +15,7 @@ const number = new Intl.NumberFormat('en-US')
 
 export function abProductName(sku: string) {
   const key = sku.toUpperCase()
+  if (skuIsJimei(key)) return jimeiProductName(key)
   const reviewed = cTeamProductName(key) ?? rankedProductName(key)
   if (reviewed) return reviewed
   const exact = exactNames.get(key)
@@ -34,10 +36,11 @@ export function abTeamSalesMessages(report: DailySalesReport, trial = false) {
   const products: RankedSalesProducts = new Map()
   let total = 0
   for (const [sku, units, operator] of report.abSkuUnits) {
-    if (!skuIsJit(sku)) continue
+    if (!skuIsJit(sku) && !skuIsJimei(sku)) continue
     total += units
-    const name = abProductName(sku)
-    if (name) addRankedSale(products, name, units, operator?.replace(/\s+/g, ' ').trim() || '未分配')
+    const identity = report.salesProductIdentitiesBySku?.[sku]
+    const name = identity?.name ?? report.productNamesBySku?.[sku] ?? abProductName(sku)
+    if (name) addRankedSale(products, name, units, report.productOperatorsBySku?.[sku] || individualSalesOperator(operator) || '未分配', identity?.code)
   }
   const { start, end } = report.window ?? dailySalesWindow(report.date)
   const header = [

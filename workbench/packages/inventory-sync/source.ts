@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { acquireSlot, observeLimit } from '../amazon/request-pacing'
+import { inventoryChangeQuery,parseInventoryChanges } from '../amazon/inventory-changes'
 import { type ConnectionBindings, providerCredentials } from '../connections/credentials'
 import { PublicError } from '../contracts/errors'
 import { archiveStream } from '../storage/archive-stream'
@@ -733,16 +734,7 @@ export class AmazonSourceClient {
     }
   }
   async inventoryChanges(from: number, nextToken?: string) {
-    const query = new URLSearchParams({
-      granularityType: 'Marketplace', granularityId: sourceMarket, marketplaceIds: sourceMarket,
-      details: 'true', startDateTime: new Date(from).toISOString(),
-      ...(nextToken ? { nextToken } : {}),
-    })
-    const value = z.object({
-      payload: z.object({ inventorySummaries: z.array(z.record(z.string(), z.unknown())) }),
-      pagination: z.object({ nextToken: z.string().optional() }).optional(),
-    }).parse(await this.json('summaries?' + query, undefined, 'stock-delta'))
-    return { rows: value.payload.inventorySummaries, nextToken: value.pagination?.nextToken ?? null }
+    return parseInventoryChanges(await this.json('summaries?' + inventoryChangeQuery(from,nextToken), undefined, 'stock-delta'))
   }
   async poll(id: string) {
     const r = await this.json('reports/' + encodeURIComponent(id))

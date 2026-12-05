@@ -1,12 +1,14 @@
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { z } from 'zod'
 import type { AppEnv } from '../../apps/api/src/bindings'
 import { PublicError } from '../contracts/errors'
-import { launchAudit } from './jobs'
+import { launchAudit, remoteTitleAuditPrefix } from './jobs'
 import { buildTitleAuditInspector, version } from './context-review'
 import { customTerms, searchTerms } from './catalog'
 import { AmazonUS } from '../amazon/adapter'
 import { providerCredentials } from '../connections/credentials'
+import { remotePerformanceIdentity } from '../remote-amazon/performance'
+import { remoteReadDevice } from '../remote-amazon/read-queue'
 
 export const titleAudit = new Hono<AppEnv>()
 titleAudit.post('/export-images', async c => {
@@ -107,20 +109,32 @@ titleAudit.post('/schedule', async (c) => {
   if (!updated.meta.changes) throw new PublicError('INVALID_INPUT', '请先在 Amazon SP-API 数据连接中保存 Seller ID。', 409)
   return c.json({ ok: true })
 })
-titleAudit.post('/run', async (c) => {
+export async function startTitleAudit(c:Context<AppEnv>) {
+  const shop = z.enum(['U2','U4']).default('U2').parse(c.req.query('shop'))
+  if (shop === 'U4') {
+    const selected = await c.env.DB.prepare(remoteReadDevice).first<{seller:string}>()
+    if (!selected) throw new PublicError('NOT_CONFIGURED','请先启动 U4 异地采集端。',409)
+    await launchAudit(c.env,selected.seller,undefined,remoteTitleAuditPrefix)
+    return c.json({ok:true})
+  }
   const store = await c.env.DB.prepare('SELECT seller FROM title_audit_store WHERE singleton=1').first<{
     seller: string
   }>()
   if (!store) throw new PublicError('INVALID_INPUT', '请先配置美国站 Seller ID。', 409)
   await launchAudit(c.env, store.seller)
   return c.json({ ok: true })
-})
-titleAudit.get('/results', async (c) => {
+}
+titleAudit.post('/run',startTitleAudit)
+
+export async function titleAuditResults(c:Context<AppEnv>) {
   const db = c.env.DB,
     q = c.req.query()
-  const store = await db
+  const shop = z.enum(['U2','U4']).default('U2').parse(q.shop)
+  const configured = await db
     .prepare('SELECT seller,enabled FROM title_audit_store WHERE singleton=1')
     .first<{ seller: string; enabled: number }>()
+  const remote = shop === 'U4' ? await remotePerformanceIdentity(db) : null
+  const store = shop === 'U4' ? (remote && { seller:remote.seller,enabled:configured?.enabled ?? 0 }) : configured
   const seller = store?.seller ?? ''
   const scope = q.scope === 'haul' ? 'haul' : 'full'
   const last = await db
@@ -185,4 +199,5 @@ titleAudit.get('/results', async (c) => {
     total: total.results[0]?.n ?? 0,
     rows: rows.results.map((r) => ({ ...r, hits: JSON.parse(String(r.hits)) })),
   })
-})
+}
+titleAudit.get('/results',titleAuditResults)

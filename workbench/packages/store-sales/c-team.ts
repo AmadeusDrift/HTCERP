@@ -12,6 +12,7 @@ const productNames: [prefix: string, name: string][] = [
   ['HUC.YXYKL', '圆形PET 2件套'],
   ['HUCWKH', '伪框画'],
   ['HUC.WKH', '伪框画'],
+  ['HUC.DKH', '多框画（20cm×20cm）'],
   ['HUC.DFLYH-LV', '多分离药盒'],
   ['HUC.FXTC', '方形陶瓷挂件'],
   ['HUC.FXJP-HEI', '方形军牌（黑色）'],
@@ -84,11 +85,12 @@ const number = new Intl.NumberFormat('en-US')
 const encoder = new TextEncoder()
 const unknownName = (sku: string) => `待确认品名（${[...sku.replace(/\s+/g, ' ')].slice(0, 160).join('')}）`
 type ProductOwner = { prefix: string; owner: string }
+const matchesProduct = (sku: string, prefix: string) => sku === prefix || sku.startsWith(prefix + '-')
 
 export function cTeamProductName(sku: string) {
   const key = sku.toUpperCase()
   if (key === 'HUC.TCGJ-JIT-00241') return '圆形陶瓷挂件'
-  return productNames.find(([prefix]) => key.startsWith(prefix + '-'))?.[1]
+  return productNames.find(([prefix]) => matchesProduct(key, prefix))?.[1]
 }
 
 export function jimeiProductName(sku: string) {
@@ -98,37 +100,60 @@ export function jimeiProductName(sku: string) {
   return jimeiProductNames.get(key.split('-', 1)[0])
 }
 
-export async function renderCTeamSales(db: D1Database, report: DailySalesReport, trial = false) {
+export async function cSalesOwners(db: D1Database) {
   const { results } = await db.prepare(`SELECT prefix.value AS prefix, p.owner_name AS owner
     FROM c_team_sales_product_owners p, json_each(p.prefixes_json) prefix`).all<ProductOwner>()
-  return cTeamSalesMessages(report, trial, results)
+  return results
+}
+
+export function cSalesOwner(sku: string, rules: readonly ProductOwner[]) {
+  const key = sku.toUpperCase()
+  return rules.find(({ prefix }) => matchesProduct(key, prefix))?.owner
+}
+
+export function cSalesProductName(sku: string) {
+  const key = sku.toUpperCase()
+  return specialtyProductNames.find(([prefix]) => key.startsWith(prefix + '-'))?.[1] ?? cTeamProductName(sku)
+}
+
+export async function renderCTeamSales(db: D1Database, report: DailySalesReport, trial = false) {
+  return cTeamSalesMessages(report, trial, await cSalesOwners(db))
 }
 
 export function cTeamSalesMessages(report: DailySalesReport, trial = false, productOwners: readonly ProductOwner[] = []) {
   if (!report.cSkuUnits || !report.c) return null
-  const products = new Map<string, number>()
+  const products = new Map<string, { name: string; units: number }>()
+  function addProduct(key: string, name: string, units: number) {
+    const product = products.get(key) ?? { name, units: 0 }
+    product.units += units
+    products.set(key, product)
+  }
   const rules = [...productOwners].sort((a, b) => b.prefix.length - a.prefix.length)
   const ownerUnits = new Map(rules.map(({ owner }) => [owner, 0]))
   let unassignedUnits = 0
   for (const [sku, units] of report.cSkuUnits) {
-    const key = sku.toUpperCase()
-    const name = specialtyProductNames.find(([prefix]) => key.startsWith(prefix + '-'))?.[1]
-      ?? cTeamProductName(sku) ?? unknownName(sku)
-    products.set(name, (products.get(name) ?? 0) + units)
-    const owner = rules.find(({ prefix }) => key.startsWith(prefix + '-'))?.owner
+    const identity = report.salesProductIdentitiesBySku?.[sku]
+    const name = identity?.name ?? report.productNamesBySku?.[sku] ?? cSalesProductName(sku) ?? unknownName(sku)
+    addProduct(identity?.code ?? name, name, units)
+    const owner = report.productOperatorsBySku?.[sku] ?? cSalesOwner(sku, rules)
     if (owner) ownerUnits.set(owner, (ownerUnits.get(owner) ?? 0) + units)
     else unassignedUnits += units
   }
-  if ([...products.values()].reduce((sum, units) => sum + units, 0) !== report.c.units) return null
+  if ([...products.values()].reduce((sum, product) => sum + product.units, 0) !== report.c.units) return null
   const jimeiUnits = report.jimei?.units ?? 0
   let namedJimeiUnits = 0
+  let unassignedJimeiUnits = 0
   for (const [sku, units] of report.jimeiSkuUnits ?? []) {
-    const name = '集美·' + (jimeiProductName(sku) ?? unknownName(sku))
-    products.set(name, (products.get(name) ?? 0) + units)
+    const identity = report.salesProductIdentitiesBySku?.[sku]
+    const name = '集美·' + (identity?.name ?? report.productNamesBySku?.[sku] ?? jimeiProductName(sku) ?? unknownName(sku))
+    addProduct(identity ? '集美:' + identity.code : name, name, units)
     namedJimeiUnits += units
+    const owner = report.productOperatorsBySku?.[sku]
+    if (owner) ownerUnits.set(owner, (ownerUnits.get(owner) ?? 0) + units)
+    else unassignedJimeiUnits += units
   }
   if (namedJimeiUnits > jimeiUnits) return null
-  if (namedJimeiUnits < jimeiUnits) products.set('集美·待补商品明细', jimeiUnits - namedJimeiUnits)
+  if (namedJimeiUnits < jimeiUnits) addProduct('集美·待补商品明细', '集美·待补商品明细', jimeiUnits - namedJimeiUnits)
   const total = report.c.units + jimeiUnits
   const { start, end } = report.window ?? dailySalesWindow(report.date)
   const comparison = salesComparison(total, '昨天同期', report.previousCSpecialtyUnits)
@@ -142,14 +167,15 @@ export function cTeamSalesMessages(report: DailySalesReport, trial = false, prod
   const footer = '占比按 C 组和集美本时段合计件数计算。'
   const salesRow = ([name, units]: [string, number]) =>
     `${name}｜${number.format(units)} 件｜${((units / total) * 100).toFixed(2)}%`
-  const ownerSummary = rules.length ? [
+  const missingJimeiUnits = unassignedJimeiUnits + jimeiUnits - namedJimeiUnits
+  const ownerSummary = [
     '负责人销量（按专项合计）',
     ...[...ownerUnits].sort(([a, x], [b, y]) => y - x || a.localeCompare(b, 'zh-CN')).map(salesRow),
-    salesRow(['集美', jimeiUnits]),
+    ...(missingJimeiUnits ? [salesRow(['集美待分配运营', missingJimeiUnits])] : []),
     ...(unassignedUnits ? [salesRow(['待分配负责人', unassignedUnits])] : []),
-  ].join('\n') : ''
-  const rows = [...products].sort(([nameA, a], [nameB, b]) => b - a || nameA.localeCompare(nameB, 'zh-CN'))
-    .map(salesRow)
+  ].join('\n')
+  const rows = [...products.values()].sort((a, b) => b.units - a.units || a.name.localeCompare(b.name, 'zh-CN'))
+    .map(({ name, units }) => salesRow([name, units]))
   const chunks: string[][] = [[]]
   let chunk = chunks[0] as string[]
   for (const row of rows) {

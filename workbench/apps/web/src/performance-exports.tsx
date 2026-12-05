@@ -140,10 +140,18 @@ function AmazonExports({ selectedDay }: { selectedDay: string | null }) {
             <Boxes size={19} />
             <div className="perf-export-info">
               <strong>FBA 库存报表</strong>
-              <small>{s.inventoryRefreshState === 'running' || s.inventoryRefreshState === 'queued'
-                ? '正在更新完整报告，可下载当前缓存'
-                : s.inventoryRefreshState === 'failed' ? '本轮完整报告未完成，可下载最近可用缓存' : null}</small>
-              {s.inventoryStockThrough && <small>补库可售增量已查至 {beijing.format(new Date(s.inventoryStockThrough))}（香港时间）</small>}
+              <small>
+                {s.inventoryRefreshState === 'running' || s.inventoryRefreshState === 'queued'
+                  ? '正在更新完整报告，可下载当前缓存'
+                  : s.inventoryRefreshState === 'failed'
+                    ? '本轮完整报告未完成，可下载最近可用缓存'
+                    : null}
+              </small>
+              {s.inventoryStockThrough && (
+                <small>
+                  补库可售增量已查至 {beijing.format(new Date(s.inventoryStockThrough))}（香港时间）
+                </small>
+              )}
               {s.snapshot ? (
                 <>
                   <small>
@@ -172,6 +180,159 @@ function AmazonExports({ selectedDay }: { selectedDay: string | null }) {
         </div>
       )}
     </>
+  )
+}
+
+type U4Status = {
+  day: string
+  yesterday: string
+  device: { id?: string; name: string; online: boolean; protocolVersion: number } | null
+  inventory: { createdAt: string | null; cachedAt: string } | null
+  inventoryWaiting: boolean
+  orders: { ready: boolean; waiting: boolean }
+}
+
+function U4Exports({ selectedDay }: { selectedDay: string | null }) {
+  const { admin } = useAccess()
+  const [day, selectDay] = useState<string | null>(null)
+  const path = '/operations-exports/u4'
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Los_Angeles' }).format(new Date())
+  const requestedDay = day ?? (selectedDay && selectedDay < today ? selectedDay : null)
+  const request = requestedDay
+    ? path + '/status?day=' + encodeURIComponent(requestedDay)
+    : path + '/status'
+  const info = useData<U4Status>(request, true, 15000)
+  const pair = useWrite<{ code: string; expiresAt: number }>()
+  const sync = useWrite(() => void info.refetch())
+  const status = info.data
+  if (info.isError)
+    return (
+      <ErrorBox
+        error={info.error}
+        retry={() => {
+          selectDay('')
+          void info.refetch()
+        }}
+      />
+    )
+  if (!status) return <Loading />
+  const code = !status.device && pair.data && pair.data.expiresAt > Date.now() ? pair.data : null
+  const send = (kind: 'orders' | 'inventory') =>
+    sync.mutate({
+      path: '/connections/remote-amazon/jobs',
+      body: { deviceId: status.device?.id, kind, ...(kind === 'orders' && { day: status.day }) },
+    })
+  const canSync = admin && !!status.device?.id && status.device.protocolVersion >= 2
+  return (
+    <div className="perf-export-rows">
+      <div className="perf-export-filters">
+        <strong>U4 · 异地采集</strong>
+        <span>
+          {status.device
+            ? `${status.device.name} · ${status.device.online ? '在线' : '离线'}`
+            : '等待配对'}
+        </span>
+        {admin && !status.device && (
+          <button
+            className="btn"
+            disabled={pair.isPending}
+            type="button"
+            onClick={() =>
+              pair.mutate({ path: '/connections/remote-amazon/pair', body: { shop: 'U4' } })
+            }
+          >
+            生成 U4 配对码
+          </button>
+        )}
+      </div>
+      {code && (
+        <div className="perf-export-filters perf-export-date">
+          <label>
+            U4 配对码 · 10 分钟有效
+              <input className="perf-pair-code" value={code.code} readOnly onFocus={(e) => e.target.select()} />
+          </label>
+        </div>
+      )}
+      {admin && (
+        <div className="perf-export-filters">
+          <a className="btn" href="/downloads/HTCERP-U4-AmazonCollector-v0.4.3.zip" download>
+            下载 U4 采集端 0.4.3
+          </a>
+        </div>
+      )}
+      <div className="perf-export-row">
+        <ClipboardList size={19} />
+        <div className="perf-export-info">
+          <strong>U4 Haul 订单明细</strong>
+          <small>
+            {status.orders.waiting
+              ? '订单采集中'
+              : status.orders.ready
+                ? '该日订单已回传'
+                : '该日订单等待同步'}
+          </small>
+        </div>
+        <div className="perf-export-date">
+          <label>
+            U4 美西经营日
+            <input
+              type="date"
+              value={status.day}
+              max={status.yesterday}
+              onChange={(e) => selectDay(e.target.value)}
+            />
+          </label>
+        </div>
+        {canSync && (
+          <button
+            className="btn"
+            type="button"
+            disabled={sync.isPending || status.orders.waiting}
+            onClick={() => send('orders')}
+          >
+            采集 U4 订单
+          </button>
+        )}
+        <CsvButton
+          key={status.day}
+          label="下载 U4 订单 CSV"
+          url={status.orders.ready ? '/api' + path + '/orders.csv?day=' + status.day : null}
+        />
+      </div>
+      <div className="perf-export-row">
+        <Boxes size={19} />
+        <div className="perf-export-info">
+          <strong>U4 FBA 库存报表</strong>
+          {status.inventory?.createdAt && (
+            <small>
+              亚马逊创建于 {beijing.format(new Date(status.inventory.createdAt))}（北京时间）
+            </small>
+          )}
+          <small>
+            {status.inventory
+              ? '最近回传于 ' + beijing.format(new Date(status.inventory.cachedAt)) + '（北京时间）'
+              : '等待异地库存报告'}
+          </small>
+          {status.inventoryWaiting && <small>库存采集已排队</small>}
+        </div>
+        {canSync && (
+          <button
+            className="btn"
+            type="button"
+            disabled={sync.isPending || status.inventoryWaiting}
+            onClick={() => send('inventory')}
+          >
+            采集 U4 库存
+          </button>
+        )}
+        <CsvButton
+          label="下载 U4 库存 CSV"
+          url={status.inventory ? '/api' + path + '/inventory.csv' : null}
+        />
+      </div>
+      {pair.isError && <ErrorBox error={pair.error} />}
+      {sync.isError && <ErrorBox error={sync.error} />}
+    </div>
   )
 }
 
@@ -334,12 +495,15 @@ export function PerformanceExports({
   selectedDay,
   captainView,
   initialStore,
+  onAmazonShopChange,
 }: {
   selectedDay: string | null
   captainView: boolean
   initialStore: string | null
+  onAmazonShopChange?: (shop: 'U2' | 'U4') => void
 }) {
   const [source, setSource] = useState(captainView ? 'captain' : 'amazon')
+  const [amazonShop, setAmazonShop] = useState<'U2' | 'U4'>(initialStore === '6535' ? 'U4' : 'U2')
   return (
     <Panel
       title="运营报表下载"
@@ -360,7 +524,29 @@ export function PerformanceExports({
       }
     >
       {source === 'amazon' ? (
-        <AmazonExports selectedDay={selectedDay} />
+        <>
+          <div className="perf-export-filters perf-export-date" aria-label="亚马逊店铺">
+            {(['U2', 'U4'] as const).map((shop) => (
+              <button
+                className="btn"
+                key={shop}
+                type="button"
+                aria-pressed={amazonShop === shop}
+                onClick={() => {
+                  setAmazonShop(shop)
+                  onAmazonShopChange?.(shop)
+                }}
+              >
+                {shop}
+              </button>
+            ))}
+          </div>
+          {amazonShop === 'U4' ? (
+            <U4Exports selectedDay={selectedDay} />
+          ) : (
+            <AmazonExports selectedDay={selectedDay} />
+          )}
+        </>
       ) : (
         <CaptainExports day={selectedDay} store={initialStore} showAmazon={() => setSource('amazon')} />
       )}

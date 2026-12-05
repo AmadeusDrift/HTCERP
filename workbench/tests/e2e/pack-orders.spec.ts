@@ -122,6 +122,10 @@ test('ERP highlights import, submits only selected orders, and downloads a compl
   await page.getByRole('button', { name: '导入去重并分解' }).click()
   await expect(page.getByText('已合并 2 条新明细，跳过 1 条重复。')).toBeVisible()
   await expect(page.getByText('FIRST-SKU', { exact: true })).toBeVisible()
+  await page.getByRole('searchbox', { name: '搜索订单' }).fill(' t2 ', { timeout: 2500 })
+  await expect(page.getByText('SECOND-SKU', { exact: true })).toBeVisible()
+  await expect(page.getByText('FIRST-SKU', { exact: true })).toHaveCount(0)
+  await page.getByRole('searchbox', { name: '搜索订单' }).clear()
   const second = page.getByRole('checkbox', { name: '选择订单 T2 SECOND-SKU' })
   await second.check()
   await page.getByRole('button', { name: '反选筛选结果' }).click()
@@ -190,19 +194,30 @@ test('按 Excel 日期显示并直接导出混有周末时间的订单', async (
   expect(submission).toEqual({ ids: ['SAT', 'SUN'] })
 })
 
-test('分拣设置列出缺规则商品，确认保存后移出待补清单', async ({ page }) => {
+test('从 Pack 按日期进入产品资料补规则，保存后可返回该日订单', async ({ page }) => {
   const date = '2026-11-30'
   let stored: { code: string; factory: string; craft: string; pod: boolean } | null = null
+  let returnedToFreshOrders = false
+  let config = { revision: 1, rows: [] as unknown[][], templateKey: 'fixture', attributeKey: 'fixture' }
   await page.route('**/api/rpc/session', route => route.fulfill({ json: { json: {
     id: 'fixture', username: 'admin', email: 'admin@example.test', role: 'admin', local: true,
   } } }))
-  await page.route('**/api/order-sorting/state', route => route.fulfill({ json: { config: null, runs: [] } }))
+  await page.route('**/api/order-sorting/state', route => route.fulfill({ json: { config, runs: [] } }))
+  await page.route('**/api/order-sorting/config', route => {
+    const input = route.request().postDataJSON()
+    config = { ...config, revision: config.revision + 1, rows: input.rows }
+    stored = input.fulfillmentRule
+    return route.fulfill({ json: { config, runs: [] } })
+  })
   await page.route('**/api/order-sorting/pack/**', route => {
     const path = new URL(route.request().url()).pathname
     if (path.endsWith('/recent-dates')) return route.fulfill({ json: [{ date, batchCount: 2 }] })
     if (path.endsWith('/batches')) return route.fulfill({ json: { batches: [], next: null } })
     if (path.endsWith('/history')) return route.fulfill({ json: [] })
-    if (path.endsWith('/dispatch')) return route.fulfill({ json: { date, lines: [] } })
+    if (path.endsWith('/dispatch')) {
+      returnedToFreshOrders = !!stored
+      return route.fulfill({ json: { date, lines: [] } })
+    }
     return route.fulfill({ json: { date, batches: [] } })
   })
   await page.route('**/api/order-sorting/fulfillment-rules/pending/' + date, route => route.fulfill({ json: stored ? [] : [{
@@ -215,17 +230,29 @@ test('分拣设置列出缺规则商品，确认保存后移出待补清单', as
     return route.fulfill({ json: stored })
   })
   await page.goto('/order-sorting?packDate=' + date)
-  await page.getByRole('button', { name: '分拣设置', exact: true }).click()
+  await page.getByRole('link', { name: '查看分拣规则', exact: true }).click()
+  await expect(page).toHaveURL('/product-data?view=rules&packDate=' + date + '&rulesScope=orders')
   await expect(page.getByText('HUC.FXJP-JIT-GD-02188', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: '补规则', exact: true }).click()
-  await expect(page.getByLabel('产品代码或完整 SKU')).toHaveValue('HUC.FXJP-JIT-GD')
-  await expect(page.getByRole('combobox', { name: '工厂', exact: true })).toHaveValue('高璐工厂')
+  await page.getByRole('button', { name: '维护产品资料', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: '新增产品' })).toBeVisible()
+  await expect(page.getByLabel('产品代码', { exact: true })).toHaveValue('HUC.FXJP-JIT-GD')
+  await expect(page.getByRole('combobox', { name: '生产工厂', exact: true })).toHaveValue('高璐工厂')
   await expect(page.getByRole('combobox', { name: '工艺', exact: true })).toHaveValue('水晶标')
+  await expect(page.getByRole('group', { name: '烫画印花区域' })).toHaveCount(0)
+  await page.getByRole('combobox', { name: '尺寸类型', exact: true }).selectOption('box')
+  await page.getByRole('spinbutton', { name: '印花宽（mm）' }).fill('32')
+  await page.getByRole('spinbutton', { name: '印花高（mm）' }).fill('41')
   expect(stored).toBeNull()
-  await page.getByRole('button', { name: '保存规则', exact: true }).click()
-  await expect(page.getByText('HUC.FXJP-JIT-GD 已保存。', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '保存产品资料', exact: true }).click()
+  await expect(page.getByText('属性清单已保存。', { exact: true })).toBeVisible()
+  expect(config.rows.find(row => row[2] === 'HUC.FXJP-JIT-GD')?.[11]).toBe('32×41 mm')
+  await page.goBack()
   await expect(page.getByText('该日期的 C 组产品已有分拣规则。', { exact: true })).toBeVisible()
   expect(stored).toMatchObject({ code: 'HUC.FXJP-JIT-GD', factory: '高璐工厂', craft: '水晶标' })
+  await page.getByRole('link', { name: '返回订单分拣', exact: true }).click()
+  await expect(page).toHaveURL('/order-sorting?packDate=' + date)
+  await expect(page.getByLabel('Flex 要求发货日')).toHaveValue(date)
+  await expect.poll(() => returnedToFreshOrders).toBe(true)
 })
 
 test('Pack 批次显示去重与冲突，标签收齐后下载完整分拣包', async ({ page }) => {

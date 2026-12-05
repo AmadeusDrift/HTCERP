@@ -1,5 +1,7 @@
 import type { CellValue, Cell as ExcelCell, Workbook, Worksheet } from 'exceljs'
 import type { AttributeRow, Cell, OrderInput, OrderRow, SortGroup, SortPlan } from './rules'
+import { crystalPrintHeader, heatPrintAreaHeader, parseCrystalPrintSize, parseHeatPrintArea } from './crystal-print'
+import { measurementMm, productMeasurements, setProductAttribute, splitLegacyProductMeasurements } from '../product-data/measurements'
 
 // Keep spreadsheet/ZIP implementations out of the server's pure-rule dependency graph.
 async function load(bytes: Uint8Array): Promise<Workbook> {
@@ -78,13 +80,42 @@ export async function parseOrder(bytes: Uint8Array): Promise<OrderInput> {
   return { date, rows }
 }
 
-export async function parseAttributes(bytes: Uint8Array): Promise<{ rows: AttributeRow[] }> {
-  const sheet = (await load(bytes)).worksheets[0]
-  if (!sheet) throw new Error('属性清单缺少工作表')
+const measurementHeaders = productMeasurements.map(({ index, label }) => ({ index, header: label + '（mm）' }))
+const optionalAttributeHeaders = [
+  { index: 11, header: crystalPrintHeader },
+  { index: 12, header: heatPrintAreaHeader },
+  ...measurementHeaders,
+]
+
+export async function parseAttributes(bytes: Uint8Array): Promise<{ rows: AttributeRow[]; columns: number[] }> {
+  return attributeWorkbookRows(await load(bytes))
+}
+
+export function attributeWorkbookRows(book: Workbook): { rows: AttributeRow[]; columns: number[] } {
+  const sheet = book.worksheets[0]
+  const codeHeader = String(sheet && value(sheet.getCell('C1')) || '').split(/[（(]/)[0].trim()
+  if (!sheet || !['产品类别', '产品代码', '商品代码', '产品编码', '代码', 'SKU 前缀', 'SKU前缀'].includes(codeHeader))
+    throw new Error('属性清单 C1 应为产品类别或产品代码，请选择产品属性清单。')
   const rows: AttributeRow[] = []
-  for (let r = 2; r <= sheet.rowCount; r += 1)
-    rows.push(Array.from({ length: 11 }, (_, c) => value(sheet.getCell(r, c + 1), true)))
-  return { rows }
+  const columns = optionalAttributeHeaders.filter(({ index, header }) => value(sheet.getCell(1, index + 1)) === header)
+    .map(({ index }) => index)
+  for (let r = 2; r <= sheet.rowCount; r += 1) {
+    const row = Array.from({ length: 11 }, (_, c) => value(sheet.getCell(r, c + 1), true))
+    for (const index of columns) {
+      const cell = sheet.getCell(r, index + 1)
+      const raw = value(cell)
+      const present = raw != null && raw !== ''
+      if (index === 11 && present && !parseCrystalPrintSize(raw)) throw new Error(`属性清单 ${cell.address} 水晶标尺寸格式不正确`)
+      if (index === 12 && present && !parseHeatPrintArea(raw)) throw new Error(`属性清单 ${cell.address} 烫画印花区域格式不正确`)
+      const next = index >= 13 ? measurementMm(raw) : present ? raw : null
+      if (next === undefined) throw new Error(`属性清单 ${cell.address} 请输入大于 0 的尺寸，单位 mm`)
+      setProductAttribute(row, index, next)
+    }
+    if (row.some(cell => cell != null && cell !== '') && !String(row[2] ?? '').trim())
+      throw new Error(`属性清单第 ${r} 行缺少产品代码。`)
+    rows.push(row)
+  }
+  return { rows, columns }
 }
 
 function templateSheets(book: Workbook): [Worksheet, Worksheet] {
@@ -176,10 +207,26 @@ export async function exportGroupWorkbook(book: Workbook, group: SortGroup, date
   return new Uint8Array(await book.xlsx.writeBuffer())
 }
 
-export async function exportAttributes(bytes: Uint8Array, rows: AttributeRow[]): Promise<Uint8Array> {
+export async function exportAttributes(bytes: Uint8Array, rows: AttributeRow[], separateMeasurements = false): Promise<Uint8Array> {
   const book = await load(bytes)
   const sheet = book.worksheets[0]
   if (!sheet) throw new Error('属性清单缺少工作表')
+  const split = separateMeasurements || measurementHeaders.some(({ index, header }) =>
+    rows.some(row => row[index] != null) || value(sheet.getCell(1, index + 1)) === header)
+  const outputRows = split ? rows.map(row => splitLegacyProductMeasurements(row)) : rows
+  const columns = optionalAttributeHeaders.filter(({ index, header }) => split && index >= 13
+    || value(sheet.getCell(1, index + 1)) === header || outputRows.some(row => row[index] != null))
+  for (const { index, header } of columns) {
+    const cell = sheet.getCell(1, index + 1)
+    const existing = value(cell)
+    if (existing !== null && existing !== header) throw new Error(`属性清单 ${cell.address} 已被其他字段占用`)
+    if (existing === null && Array.from({ length: sheet.rowCount - 1 }, (_, i) => value(sheet.getCell(i + 2, index + 1))).some(item => item !== null))
+      throw new Error(`属性清单 ${cell.address} 所在列已有其他数据`)
+    write(cell, header)
+  }
+  if (split && /^(?:产品)?材质\s*[/／]\s*厚度(?:\s*[(（][A-Z]+列[)）])?$/.test(String(value(sheet.getCell('G1')) ?? ''))) {
+    write(sheet.getCell('G1'), '材质')
+  }
   let last = sheet.rowCount
   while (
     last > 1 &&
@@ -191,23 +238,31 @@ export async function exportAttributes(bytes: Uint8Array, rows: AttributeRow[]):
   const styles = Array.from({ length: Math.max(11, sheet.columnCount) }, (_, c) =>
     structuredClone(sheet.getCell(last, c + 1).style),
   )
-  clearTail(sheet, rows.length + 2)
-  rows.forEach((values, index) => {
+  clearTail(sheet, outputRows.length + 2)
+  outputRows.forEach((values, index) => {
     const row = sheet.getRow(index + 2)
     for (let c = 0; c < 11; c += 1) write(row.getCell(c + 1), values[c] ?? null)
+    for (const { index: column } of columns) write(row.getCell(column + 1), values[column] ?? null)
     if (index + 2 > last && values.some((next) => next !== null))
       styles.forEach((style, c) => {
         row.getCell(c + 1).style = structuredClone(style)
       })
   })
-  const updatedLast = rows.findLastIndex((row) => row.some((next) => next !== null)) + 2
-  if (sheet.autoFilter && updatedLast > last) {
+  const updatedLast = outputRows.findLastIndex((row) => row.some((next) => next !== null)) + 2
+  const filterTo = (address: string) => {
+    if (split) address = address.replace(/(^|:)(\$?)([A-P])(\$?\d+)$/, '$1$2Q$4')
+    return updatedLast > last ? address.replace(/\d+$/, String(updatedLast)) : address
+  }
+  if (sheet.autoFilter && (split || updatedLast > last)) {
     if (typeof sheet.autoFilter === 'string')
-      sheet.autoFilter = sheet.autoFilter.replace(/\d+$/, String(updatedLast))
+      sheet.autoFilter = filterTo(sheet.autoFilter)
     else {
       const filter = sheet.autoFilter
-      if (typeof filter.to === 'string') filter.to = filter.to.replace(/\d+$/, String(updatedLast))
-      else filter.to.row = updatedLast
+      if (typeof filter.to === 'string') filter.to = filterTo(filter.to)
+      else {
+        if (split) filter.to.column = Math.max(filter.to.column, 17)
+        if (updatedLast > last) filter.to.row = updatedLast
+      }
     }
   }
   return new Uint8Array(await book.xlsx.writeBuffer())

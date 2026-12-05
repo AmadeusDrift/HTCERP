@@ -1,0 +1,17 @@
+:root { color-scheme: light; color: #172437; background: #f6f8fa; font: 14px/1.5 system-ui, sans-serif; }
+body { margin: 0; min-width: 320px; }
+main { display: grid; gap: 14px; padding: 20px; }
+h1 { margin: 0; font-size: 20px; }
+p { margin: 0; color: #4a5668; }
+form { display: grid; gap: 8px; background: white; border: 1px solid #dce3ea; border-radius: 8px; padding: 12px; }
+label { font-weight: 600; }
+input, button { font: inherit; border-radius: 5px; padding: 7px 10px; min-width: 0; }
+input { border: 1px solid #8999aa; }
+button { background: #126250; color: white; border: 1px solid transparent; cursor: pointer; }
+button:disabled { background: #526575; cursor: default; }
+a { color: #126250; }
+.actions { display: flex; gap: 8px; }
+.capture-page { max-width: 620px; margin: 48px auto; padding: 24px; }
+.capture-shops { list-style: none; display: grid; gap: 8px; padding: 0; margin: 0; }
+.capture-shops li { display: flex; gap: 16px; flex-wrap: wrap; justify-content: space-between; padding: 12px; background: white; border: 1px solid #dce3ea; border-radius: 8px; }
+.capture-page .actions { align-items: center; flex-wrap: wrap; gap: 16px; }

@@ -18,7 +18,15 @@ type Source = Pick<AmazonUS, 'productMainImage'> & Partial<Pick<AmazonUS, 'produ
 export type OriginalImageLink = { asin: string; url: string }
 const invalid = () =>
   new PublicError('PRODUCT_IMAGE_UNAVAILABLE', '主图缺失或图片文件无法读取，请重试取图。', 502)
-const maxBytes = 8 * 1024 * 1024
+export const productImageMaxBytes = 8 * 1024 * 1024
+
+export function productImageUrl(raw: string) {
+  const url = new URL(raw)
+  if (url.protocol !== 'https:' || url.username || url.password || url.port ||
+    !/(^|\.)(media-amazon\.com|ssl-images-amazon\.com|images-amazon\.com|images\.amazon\.com)$/i.test(url.hostname))
+    throw invalid()
+  return url
+}
 
 export function imageDimensions(bytes: Uint8Array) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -110,24 +118,14 @@ export class ProductImages {
   }
 
   private async fetchImage(result: { asin: string; url: string }, sku?: string) {
-    const url = new URL(result.url)
-    if (
-      url.protocol !== 'https:' ||
-      url.username ||
-      url.password ||
-      url.port ||
-      !/(^|\.)(media-amazon\.com|ssl-images-amazon\.com|images-amazon\.com|images\.amazon\.com)$/i.test(
-        url.hostname,
-      )
-    )
-      throw invalid()
+    const url = productImageUrl(result.url)
     const temporary = (retryAfter?: number) =>
       new PublicError('PRODUCT_IMAGE_CDN_TEMPORARY', 'Amazon 主图暂时下载失败。', 503, 'amazon', true, retryAfter)
     const response = await this.send(url, { redirect: 'manual', signal: AbortSignal.timeout(20_000) })
       .catch(() => { throw temporary() })
     if (response.status === 429 || response.status >= 500)
       throw temporary(amazonRetrySeconds(response.headers, 1))
-    if (!response.ok || !response.body || Number(response.headers.get('content-length')) > maxBytes)
+    if (!response.ok || !response.body || Number(response.headers.get('content-length')) > productImageMaxBytes)
       throw invalid()
     const reader = response.body.getReader(),
       chunks: Uint8Array[] = []
@@ -137,7 +135,7 @@ export class ProductImages {
         const part = await reader.read()
         if (part.done) break
         size += part.value.byteLength
-        if (size > maxBytes) throw invalid()
+        if (size > productImageMaxBytes) throw invalid()
         chunks.push(part.value)
       }
     } catch (e) {

@@ -66,6 +66,26 @@ it('keeps the C sales route separate and sends its report using the encrypted we
     expect(db.prepare('SELECT service,group_id FROM notification_routes ORDER BY service').all()).toEqual([
       { service: 'daily-sales', group_id: salesGroup }, { service: 'daily-sales-c', group_id: id },
     ])
+    db.prepare("UPDATE daily_sales_runs SET report_json=json_set(report_json,'$.haul.units',10,'$.jit.units',3,'$.jimei.units',0,'$.unassignedUnits',0) WHERE id='fixture'").run()
+    const extraHook = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test-extra-group'
+    const extra = await request('/groups', { name: '全公司与 C 组销量', webhookUrl: extraHook, extraSales: true })
+    expect(extra.status).toBe(201)
+    const { id: extraId } = await extra.json() as { id: string }
+    expect((await request('/services/daily-sales-extra', { groupId: id })).status).toBe(409)
+    expect((await request('/services/daily-sales-extra', { groupId: extraId })).status).toBe(409)
+    expect((await request(`/groups/${extraId}/trial`, { service: 'daily-sales-extra' })).status).toBe(202)
+    send.mockClear()
+    await drainGroupNotifications(bindings)
+    expect(send.mock.calls.map(([url, init]) => [String(url), JSON.parse(String(init?.body)).text.content])).toEqual([
+      [extraHook, expect.stringContaining('Haul U2 总计｜10 件')],
+      [extraHook, expect.stringContaining('累计销量：3 件（比昨天同期增加 50.0%）')],
+    ])
+    expect((await request('/services/daily-sales-extra', { groupId: extraId })).ok).toBe(true)
+    expect(db.prepare('SELECT service,group_id FROM notification_routes ORDER BY service').all()).toEqual([
+      { service: 'daily-sales', group_id: salesGroup }, { service: 'daily-sales-c', group_id: id },
+      { service: 'daily-sales-extra', group_id: extraId },
+    ])
+    expect((await request('/services/daily-sales-extra', { groupId: null })).ok).toBe(true)
     expect((await request('/services/daily-sales-c', { groupId: null })).ok).toBe(true)
     expect(db.prepare('SELECT service FROM notification_routes').all()).toEqual([{ service: 'daily-sales' }])
   } finally {

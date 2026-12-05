@@ -18,9 +18,16 @@ import {
 } from '../../../packages/operations/execution'
 import { runSchedule } from '../../../packages/operations/jobs'
 import { dispatchWorkflowPrefix, fulfillmentDispatchWorkflow } from '../../../packages/order-sorting/fulfillment-dispatch'
-import { dailySalesWorkflow, scheduleDailySales } from '../../../packages/store-sales/jobs'
+import { dailySalesWorkflow, needsSalesCacheRefresh, scheduleAdditionalSales, scheduleDailySales } from '../../../packages/store-sales/jobs'
+import { haulHistoryArchivePrefix, haulHistoryArchiveWorkflow } from '../../../packages/store-sales/history-archive'
 import { shirtFeeTick } from '../../../packages/store-sales/c-shirt-fees'
 import { launchPerformanceSync, performanceSyncWorkflow } from '../../../packages/store-sales/sync'
+import { scheduleRemotePerformance } from '../../../packages/remote-amazon/performance'
+import { remoteInventoryWorkflow, remotePatrolPrefix, scheduleRemoteInventory } from '../../../packages/remote-amazon/inventory-snapshot'
+import { scheduleRemoteInventoryExport } from '../../../packages/remote-amazon/inventory-export'
+import { remoteFeePrefix, remoteFeeWorkflow, scheduleRemoteFeeReports } from '../../../packages/remote-amazon/fees'
+import { remoteStockDeltaPrefix, remoteStockDeltaWorkflow, scheduleRemoteStockDelta } from '../../../packages/remote-amazon/stock-delta'
+import { remoteDailySalesPrefix, remoteDailySalesWorkflow, scheduleRemoteDailySales } from '../../../packages/remote-amazon/daily-sales'
 import { prepareCachedInventory } from '../../../packages/store-sales/cached-files'
 import { inventoryReportWorkflow, isU2InventoryReportWorkflow, prepareCachedRollingInventory, scheduleRollingInventory } from '../../../packages/store-sales/inventory-refresh'
 import { schedulePartnerSales } from '../../../packages/partner-api/scheduled'
@@ -29,10 +36,10 @@ import { inventoryOrderHistoryWorkflow,launchInventoryOrderHistory } from '../..
 import { sourceErrorCode } from '../../../packages/inventory-sync/source'
 import { inventoryPatrolWorkflow, scheduleInventoryPatrol, seedInventoryAutomatic } from '../../../packages/inventory-sync/source-jobs'
 import { assessInventoryDelta, inventoryDeltaWorkflow, scheduleInventoryDelta } from '../../../packages/inventory-sync/inventory-delta'
-import { lastSalesDay, scheduledSalesWindow } from '../../../packages/store-sales/daily'
+import { lastSalesDay } from '../../../packages/store-sales/daily'
 import { scheduleCaptainPage } from '../../../packages/captainbi/scheduled'
-import { auditWorkflow, launchAudit } from '../../../packages/title-audit/jobs'
-import { probeWeeklyReviewCounts, scheduleWeeklyFeedback, weeklyFeedbackWorkflow } from '../../../packages/weekly-feedback/jobs'
+import { auditWorkflow, launchAudit, remoteTitleAuditPrefix, scheduleRemoteTitleAudit } from '../../../packages/title-audit/jobs'
+import { probeWeeklyReviewCounts, remoteWeeklyFeedbackPrefix, scheduleRemoteWeeklyFeedback, scheduleWeeklyFeedback, weeklyFeedbackWorkflow } from '../../../packages/weekly-feedback/jobs'
 import { previewWeeklyLowRatings } from '../../../packages/weekly-feedback/low-ratings'
 import type { OpsBindings } from '../../../packages/operations/model'
 import { getRun } from '../../../packages/operations/model'
@@ -63,7 +70,12 @@ export class ResearchWorkflow extends WorkflowEntrypoint<OpsBindings, WorkflowIn
     if (id.startsWith('inventory-delta-')) return inventoryDeltaWorkflow(this.env, id, step)
     if (id.startsWith('inventory-plan-')) return seedInventoryAutomatic(this.env, id.slice('inventory-plan-'.length), step)
     if (id.startsWith('performance-sync-')) return performanceSyncWorkflow(this.env, step, id)
+    if (id.startsWith(haulHistoryArchivePrefix)) return haulHistoryArchiveWorkflow(this.env, step, id)
     if (id.startsWith('inventory-history-')) return inventoryOrderHistoryWorkflow(this.env,id,step)
+    if (id.startsWith(remotePatrolPrefix)) return remoteInventoryWorkflow(this.env,id,step)
+    if (id.startsWith(remoteFeePrefix)) return remoteFeeWorkflow(this.env,step,id)
+    if (id.startsWith(remoteStockDeltaPrefix)) return remoteStockDeltaWorkflow(this.env,id,step)
+    if (id.startsWith(remoteDailySalesPrefix)) return remoteDailySalesWorkflow(this.env,step,id)
     if (id.startsWith('inventory-patrol-')) return inventoryPatrolWorkflow(this.env, id, step)
     if (id === 'weekly-feedback-review-count-probe')
       return probeWeeklyReviewCounts(this.env, step, event.payload.reviewCountQueryId)
@@ -91,7 +103,7 @@ export class ResearchWorkflow extends WorkflowEntrypoint<OpsBindings, WorkflowIn
     const dailySale = /^daily-sales-(auto|preview|backfill)-(\d{4}-\d{2}-\d{2})(?:-([\da-f-]{36}))?$/.exec(id)
     if (dailySale)
       return dailySalesWorkflow(this.env, step, id, dailySale[2], dailySale[1] !== 'preview', event.payload.salesTick)
-    const salesSlot = /^daily-sales-slot-(?:ab-)?(\d{13})$/.exec(id)
+    const salesSlot = /^daily-sales-slot-(?:(?:ab|extra)-)?(\d{13})$/.exec(id)
     if (salesSlot) {
       const tick = Number(salesSlot[1])
       return dailySalesWorkflow(this.env, step, id, lastSalesDay(tick), true, tick)
@@ -115,14 +127,14 @@ export class ResearchWorkflow extends WorkflowEntrypoint<OpsBindings, WorkflowIn
       await step.do('send-group-notifications', () => drainGroupNotifications(this.env))
       return
     }
-    if (id.startsWith('weekly-feedback-'))
+    if (id.startsWith('weekly-feedback-') || id.startsWith(remoteWeeklyFeedbackPrefix))
       return weeklyFeedbackWorkflow(
         this.env, id, step,
         event.payload.repairWeeklyFeedback === true || event.payload.resolveWeeklyFeedbackListings === true,
         event.payload.resolveWeeklyFeedbackListings === true,
         event.payload.filterLowRatings === true,
       )
-    if (id.startsWith('title-audit-')) return auditWorkflow(this.env,id,step)
+    if (id.startsWith('title-audit-') || id.startsWith(remoteTitleAuditPrefix)) return auditWorkflow(this.env,id,step)
     const operation = await step.do(
       'read-explicit-operation-v1',
       async () => JSON.parse((await getRun(this.env.DB, id)).inputs_json).operation ?? null,
@@ -258,15 +270,21 @@ export class ResearchWorkflow extends WorkflowEntrypoint<OpsBindings, WorkflowIn
 export default {
   async scheduled(event: ScheduledController, env: OpsBindings, ctx: ExecutionContext) {
     if (event.cron === '*/5 * * * *') {
+      ctx.waitUntil(scheduleRemoteStockDelta(env,event.scheduledTime))
+      ctx.waitUntil(scheduleRemoteInventoryExport(env.DB,event.scheduledTime))
       ctx.waitUntil(scheduleRollingInventory(env, event.scheduledTime))
       ctx.waitUntil(prepareCachedRollingInventory(env))
       ctx.waitUntil(prepareCachedInventory(env))
       ctx.waitUntil(scheduleCaptainPage(env,event.scheduledTime))
       ctx.waitUntil(shirtFeeTick(env,event.scheduledTime))
       ctx.waitUntil(shirtFeeTick(env,event.scheduledTime,'frame'))
+      // Half-hour sales slots are handled by the separate half-hour cron.
+      if (new Date(event.scheduledTime).getUTCMinutes() % 30 !== 0)
+        ctx.waitUntil(scheduleDailySales(env, event.scheduledTime))
       // The normal half-hour sync stops three minutes before its tick.
-      if (scheduledSalesWindow(event.scheduledTime - 5 * 60000))
-        ctx.waitUntil(launchPerformanceSync(env, event.scheduledTime))
+      ctx.waitUntil(needsSalesCacheRefresh(env, event.scheduledTime - 5 * 60000).then((needed) => {
+        if (needed) return launchPerformanceSync(env, event.scheduledTime)
+      }))
       await scheduleInventoryPatrol(env, event.scheduledTime)
       const automatic=new InventoryAutomatic(env)
       await automatic.plan(event.scheduledTime,500)
@@ -279,10 +297,17 @@ export default {
       return
     }
     if(event.cron==='*/30 * * * *'){
+      ctx.waitUntil(scheduleRemotePerformance(env.DB, event.scheduledTime))
+      ctx.waitUntil(scheduleRemoteInventory(env, event.scheduledTime))
+      ctx.waitUntil(scheduleRemoteTitleAudit(env, event.scheduledTime))
+      ctx.waitUntil(scheduleRemoteWeeklyFeedback(env,event.scheduledTime))
+      ctx.waitUntil(scheduleRemoteFeeReports(env,event.scheduledTime))
+      ctx.waitUntil(scheduleRemoteDailySales(env,event.scheduledTime))
       await Promise.all([
         launchPerformanceSync(env, event.scheduledTime),
         scheduleWeeklyFeedback(env, event.scheduledTime),
         scheduleDailySales(env, event.scheduledTime),
+        scheduleAdditionalSales(env, event.scheduledTime),
         schedulePartnerSales(env, event.scheduledTime),
         (async () => {
           const store=await env.DB.prepare('SELECT seller FROM title_audit_store WHERE singleton=1 AND enabled=1').first<{seller:string}>()

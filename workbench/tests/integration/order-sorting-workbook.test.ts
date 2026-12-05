@@ -1,6 +1,7 @@
 import ExcelJS from 'exceljs'
 import { describe, expect, it } from 'vitest'
 import { sortOrders } from '../../packages/order-sorting/rules'
+import { productOrderAttributes } from '../../packages/product-data/measurements'
 import {
   exportAttributes,
   exportGroup,
@@ -122,6 +123,7 @@ describe('order sorting workbook adapter', () => {
     const book = new ExcelJS.Workbook()
     const sheet = book.addWorksheet('属性')
     sheet.getRow(1).values = Array.from({ length: 11 }, (_, i) => `标题${i}`)
+    sheet.getCell('C1').value = '产品类别(查找键·序号之前)'
     sheet.getRow(2).values = [
       null,
       null,
@@ -175,6 +177,29 @@ describe('order sorting workbook adapter', () => {
     book.addWorksheet('extra')
     await expect(validateTemplate(await bytes(book))).rejects.toThrow()
   })
+  it('separates explicit legacy measurements and round-trips independently editable millimetre fields', async () => {
+    const book = new ExcelJS.Workbook()
+    const sheet = book.addWorksheet('产品资料')
+    sheet.getCell('C1').value = '产品类别'
+    sheet.getCell('G1').value = '产品材质/厚度'
+    sheet.autoFilter = 'A1:K3'
+    const rows = [
+      [null, null, 'HUC.TEST', null, '亚克力', '20*30cm', '亚克力 3mm', null, 'OPP', null, null],
+      [null, null, 'HUC.ROUND', null, '圆形', '18直径', '10', null, null, null, null],
+    ]
+    const output = await exportAttributes(await bytes(book), rows, true)
+    const exported = (await read(output)).worksheets[0]
+    expect(exported.getCell('G1').value).toBe('材质')
+    expect(exported.getRow(1).values).toMatchObject({ 14: '厚度（mm）', 15: '长（mm）', 16: '宽（mm）', 17: '高（mm）' })
+    expect(exported.autoFilter).toBe('A1:Q3')
+    const parsed = await parseAttributes(output)
+    expect(parsed.rows[0].slice(13)).toEqual([3, 200, 300, null])
+    expect(parsed.rows[1].slice(5, 7)).toEqual(['18直径', '10'])
+    expect(parsed.rows[1].slice(13)).toEqual([null, null, null, null])
+    expect(productOrderAttributes(parsed.rows[0]).slice(1, 3)).toEqual(['20×30 cm', '亚克力 / 3 mm'])
+    exported.getCell('Q2').value = -5
+    await expect(parseAttributes(await bytes(exported.workbook))).rejects.toThrow('Q2')
+  })
   it('packages every group under its original filename in ZIP', async () => {
     const JSZip = (await import('jszip')).default
     const plan = sortOrders(
@@ -208,6 +233,20 @@ describe('order sorting workbook adapter', () => {
     const exported = await read(await exportAttributes(original, plan.attributes))
     expect(exported.worksheets[0].autoFilter).toBe('A1:K3')
     expect(exported.worksheets[0].getCell('C3').value).toBe('NEW')
+  })
+  it('round trips heat-transfer print areas alongside crystal dimensions in the product master', async () => {
+    const book = new ExcelJS.Workbook()
+    const sheet = book.addWorksheet('属性')
+    sheet.getRow(1).values = ['分类', null, '代码']
+    const rows = [
+      ['HUC-GL', null, 'HUC.TX-BLACK', ...Array(9).fill(null), '280 × 280 mm'],
+      ['HUC-GL', null, 'HUC.HB', ...Array(8).fill(null), '直径 45 mm', null],
+    ]
+    const output = await exportAttributes(await bytes(book), rows)
+    const exported = (await read(output)).worksheets[0]
+    expect(exported.getCell('M1').value).toBe('烫画印花区域')
+    expect(exported.getCell('M2').value).toBe('280 × 280 mm')
+    expect((await parseAttributes(output)).rows).toEqual(rows)
   })
   it('removes all old template rows when generated groups are shorter than the template', async () => {
     const book = template()

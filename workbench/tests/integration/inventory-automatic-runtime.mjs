@@ -14,6 +14,18 @@ export async function automaticRuntime({ api, db, admin, device, stocks }) {
     return response.json()
   }
   assert.equal((await admin('/automatic/status')).enabled, false)
+  const defaults = await admin('/automatic/sales-rules')
+  assert.deepEqual(defaults.bands, [
+    { min: 1, max: 4, target: 5 },
+    { min: 6, max: 10, target: 10 },
+    { min: 11, max: null, target: 15 },
+  ])
+  const rolling = process.env.HTC_INVENTORY_ROLLING_TEST === '1'
+  if (rolling) {
+    assert.equal((await admin('/automatic/sales-rules', { ...defaults, days: 2 })).days, 2)
+  } else {
+    await db.prepare('UPDATE inventory_automatic_settings SET rolling_sales_enabled=0 WHERE singleton=1').run()
+  }
   assert.equal((await call('/claim')).job, null)
   const settings = await admin('/automatic/settings', {
     enabled: true,
@@ -30,7 +42,6 @@ export async function automaticRuntime({ api, db, admin, device, stocks }) {
     .first()
   const started = Date.now(),
     generation = 'fixture-next-automatic-patrol'
-  const rolling = process.env.HTC_INVENTORY_ROLLING_TEST === '1'
   await db
     .prepare(`INSERT INTO inventory_source_runs(id,seller,started_at,activated_at,order_from,order_through,state,finished_at,connection_revision,inventory_status,listings_status,orders_status)
     VALUES(?,'SELLER1',?,?,?,?,'COMPLETE',?,?,'COMPLETE','COMPLETE','COMPLETE')`)
@@ -68,11 +79,11 @@ export async function automaticRuntime({ api, db, admin, device, stocks }) {
     .run()
   if (rolling) {
     const purchasedAt = new Date(started - 15 * 60_000).toISOString()
-    await db.prepare(`INSERT INTO performance_order_lines
+    await db.batch(Array.from({ length: 12 }, (_, index) => db.prepare(`INSERT INTO performance_order_lines
       (seller,connection_revision,order_id,item_id,purchased_at,updated_at,sku,title,quantity,cancelled,raw_json,observed_at)
-      VALUES('SELLER1',?,'rolling-test','line',?,?,'AUTO-000-JIT','',6,0,'{}',?)`)
-      .bind(previous.connection_revision, purchasedAt, purchasedAt, purchasedAt).run()
-    await db.prepare('UPDATE inventory_automatic_settings SET rolling_sales_enabled=1 WHERE singleton=1').run()
+      VALUES('SELLER1',?,'rolling-test',?,?,?,?, '',?,0,'{}',?)`)
+      .bind(previous.connection_revision, String(index), purchasedAt, purchasedAt,
+        `AUTO-${String(index).padStart(3, '0')}-JIT`, index === 0 ? 6 : 1, purchasedAt)))
     assert.equal((await admin('/automatic/status')).stockPolicy, 'ROLLING_72_HOURS')
   }
   assert.equal((await admin('/automatic/plan', {})).complete, true)
@@ -85,7 +96,7 @@ export async function automaticRuntime({ api, db, admin, device, stocks }) {
   assert.equal((await call('/prepare', keys)).pending, true)
   const prepared = (await call('/prepare', keys)).job
   assert.equal(prepared.rows[0].quantity, rolling ? 2 : 1)
-  assert.equal(prepared.rows.find((row) => row.sku === 'AUTO-001-JIT').quantity, 2)
+  assert.equal(prepared.rows.find((row) => row.sku === 'AUTO-001-JIT').quantity, rolling ? 5 : 2)
   assert.equal(prepared.rows.length, 12)
   assert.equal((await call('/prepare', keys)).job.csv, undefined)
   await call('/dispatched', keys)
@@ -114,7 +125,7 @@ export async function automaticRuntime({ api, db, admin, device, stocks }) {
   assert.equal(blocked.status, 200)
   assert.equal((await blocked.json()).job.csv, undefined)
   for (const row of prepared.rows)
-    stocks.set(row.sku, row.sku === 'AUTO-001-JIT' ? 2 : rolling && row.sku === 'AUTO-000-JIT' ? 10 : 5)
+    stocks.set(row.sku, !rolling && row.sku === 'AUTO-001-JIT' ? 2 : rolling && row.sku === 'AUTO-000-JIT' ? 10 : 5)
   // claim schedules a paced background reconciliation and its two-minute cooldown.
   // Let the mocked ten-listing read finish, then advance only this local fixture's due time.
   await delay(5000)
@@ -136,6 +147,6 @@ export async function automaticRuntime({ api, db, admin, device, stocks }) {
     rollingSales: rolling,
     disabledPermitBlocked: true,
     unknownReconciled: true,
-    newOnlyTargetTwoReconciled: true,
+    newOnlyTargetTwoReconciled: !rolling,
   }
 }

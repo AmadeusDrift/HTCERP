@@ -2,9 +2,57 @@ import { expect, it, vi } from 'vitest'
 import type { WorkflowStep } from 'cloudflare:workers'
 import { investigationFixture } from './assistant-run-fixture'
 import { AmazonUS } from '../../packages/amazon/adapter'
-import { auditWorkflow, launchAudit } from '../../packages/title-audit/jobs'
+import { auditWorkflow, launchAudit, remoteTitleAuditPrefix } from '../../packages/title-audit/jobs'
 import { titleAudit } from '../../packages/title-audit/routes'
 import type { OpsBindings } from '../../packages/operations/model'
+import { remoteAmazonDevice } from '../../packages/remote-amazon/routes'
+
+it('runs the existing Haul title checks on data returned through the U4 Windows queue', async () => {
+  const { db, env } = investigationFixture()
+  const bindings = { ...env, RUNNER: { create: vi.fn(async () => {}) } } as unknown as OpsBindings
+  const noOutbound = vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('Workers cannot request Amazon in the U4 test'))
+  const token = 'a'.repeat(64)
+  const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))
+  const tokenHash = Buffer.from(digest).toString('hex')
+  const request = (path:string,input:unknown) => remoteAmazonDevice.request('https://erp.test' + path,{
+    method:'POST',headers:{authorization:'Bearer ' + token,'content-type':'application/json'},body:JSON.stringify(input),
+  },env as unknown as Parameters<typeof remoteAmazonDevice.request>[2])
+  try {
+    db.exec(`INSERT INTO title_audit_store VALUES(1,'SELLERA',1);
+      INSERT INTO captainbi_connection(singleton,nonce,ciphertext) VALUES(1,'fixture','fixture');
+      INSERT INTO captainbi_stores(revision,id,seller,site_id,title,country,currency,active,channel_hash,channel_nonce,channel_ciphertext,discovery_attempt)
+      VALUES('fixture',6535,'REMOTESELLER',1,'U4','US','USD',1,'fixture','fixture','fixture',1);`)
+    db.prepare(`INSERT INTO remote_amazon_devices(id,token_hash,seller,marketplace,name,last_seen,protocol_version)
+      VALUES('u4-device',?,'REMOTESELLER','ATVPDKIKX0DER','Win10',?,3)`).run(tokenHash,Date.now())
+    await launchAudit(bindings,'REMOTESELLER',Date.now(),remoteTitleAuditPrefix)
+    const runId = String(db.prepare("SELECT id FROM title_audit_runs WHERE seller='REMOTESELLER'").get()?.id)
+    const step = {
+      do:async (_name:string,...args:unknown[]) => (args.at(-1) as () => Promise<unknown>)(),
+      sleep:async () => {
+        const device = await request('/reads/work',{})
+        const {job} = await device.json<{job:{id:string;kind:string;url:string}}>()
+        const url = new URL(job.url)
+        expect(job.kind).toBe('listings')
+        expect(url.pathname).toBe('/listings/2021-08-01/items/REMOTESELLER')
+        expect(url.searchParams.get('includedData')).toBe('summaries,issues,attributes,offers')
+        const receipt = await request('/reads/' + job.id + '/result',{
+          status:200,body:{numberOfResults:1,items:[{sku:'U4-JIT',attributes:{is_value_stores_item:[{value:true}]},summaries:[
+            {marketplaceId:'ATVPDKIKX0DER',itemName:'Spiderman Poster',status:['BUYABLE']},
+          ]}]},
+        })
+        expect(await receipt.json()).toMatchObject({status:'ready'})
+      },
+    } as unknown as WorkflowStep
+    await auditWorkflow(bindings,runId,step)
+    expect(db.prepare('SELECT status FROM title_audit_runs WHERE id=?').get(runId)).toMatchObject({status:'done'})
+    expect(db.prepare('SELECT sku,verdict FROM title_audit_rows WHERE run=?').all(runId)).toEqual([
+      {sku:'U4-JIT',verdict:'重点提醒'},
+    ])
+    expect(await (await titleAudit.request('/results?shop=U4&scope=haul',{},bindings)).json()).toMatchObject({total:1,rows:[{sku:'U4-JIT'}]})
+    expect(await (await titleAudit.request('/results?scope=haul',{},bindings)).json()).toMatchObject({total:0,rows:[]})
+    expect(noOutbound).not.toHaveBeenCalled()
+  } finally { noOutbound.mockRestore(); db.close() }
+})
 it('publishes honest split-scan coverage and recovers a short final page without duplicating SKUs', async () => {
   const { db, env } = investigationFixture()
   const day = 86400000

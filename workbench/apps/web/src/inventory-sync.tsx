@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { InventoryAutomatic } from './inventory-automatic'
 import { InventoryLiveTrial } from './inventory-live'
+import { InventoryReplenishmentSettings } from './inventory-replenishment-settings'
 import { ErrorBox, Field, Form, Loading, Notice, Panel, useData, useWrite } from './ui'
 
 type Run = {
@@ -81,6 +82,7 @@ export function InventorySync() {
   }
   return (
     <div className="stack">
+      <InventoryReplenishmentSettings />
       <InventoryAutomatic />
       <Panel title="库存巡查">
         <Form
@@ -92,11 +94,6 @@ export function InventorySync() {
             })
           }
         >
-          <p>
-            JIT、J1T 出单商品补到 5，未出单新品补到
-            2；两类重叠按出单商品处理，未出单老商品不补。首次纳入最近 7
-            天的新上架商品，之后持续检测新增。
-          </p>
           <label>
             <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />{' '}
             启用定时巡查
@@ -140,8 +137,7 @@ export function InventorySync() {
           )}
           <p>最近完整快照：{current ? time(current.started_at) : '暂无完整快照'}</p>
           <p>
-            补库以 Amazon API 返回的可售库存为准，不因 Seller Flex 页面显示不同而暂停计算。
-            历史订单尚未覆盖的零库存商品保留为资格未知。巡查读取与自动上传可分别开启或暂停。
+            巡查同步 Amazon 订单、可售库存和刊登清单。巡查读取与自动上传可分别开启或暂停。
           </p>
           <p>
             巡查报告的 Inactive

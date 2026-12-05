@@ -1,3 +1,6 @@
+import { isSkuInProductCode } from '../product-data/sku'
+import { productOrderAttributes } from '../product-data/measurements'
+
 export type Cell = string | number | boolean | null
 export type AttributeRow = Cell[]
 export type OrderRow = [Cell, string, string, string, number]
@@ -55,7 +58,7 @@ export function matchAttribute(sku: string, attributes: AttributeRow[]): Attribu
     if (!row[2]) continue
     const code = text(row[2]).trim().toUpperCase()
     const exact = Number(key === text(row[3]).trim().toUpperCase())
-    if (!(exact || key === code || key.startsWith(`${code}-`) || key.startsWith(`${code}.JA-`))) continue
+    if (!exact && !isSkuInProductCode(key, code)) continue
     if (exact > bestExact || (exact === bestExact && code.length > bestLength)) {
       bestExact = exact
       bestLength = code.length
@@ -166,7 +169,7 @@ export function sortOrders(
   const result: SortGroup[] = [...groups.keys()].sort().map((name) => {
     const group = groups.get(name)!
     const detail = [...group.totals.values()].map(({ sku, fnsku, units, attr }, index): Cell[] => {
-      const fields = Array.from({ length: 7 }, (_, i) => attr?.[i + 4] ?? null)
+      const fields = productOrderAttributes(attr)
       const r = index + 4
       return [
         index + 1,

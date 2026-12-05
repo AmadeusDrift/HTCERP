@@ -9,16 +9,54 @@ import { PublicError } from '../contracts/errors'
 import { ManualFactory } from './manual-factory'
 import { fulfillmentRules, saveFulfillmentRule } from './fulfillment-rules'
 import { FulfillmentPackages } from './fulfillment-package'
+import { addSalesSkuTeamPrefix, productOwnerAccounts, productTeamOwners, salesSkuTeamPrefixes, saveProductOwnerAccount } from '../product-data/team-prefixes'
+import { pendingSalesProducts } from '../product-data/sales-gaps'
+import { productSalesAttributions } from '../product-data/effective-sales'
+import { listProductSkuIdentities, saveProductSkuIdentity } from '../product-data/sales-identities'
+import { monthlyCostRoutes } from '../product-data/monthly-cost-routes'
 
 export const orderSortingRoutes = new Hono<AppEnv>()
 orderSortingRoutes.route('/pack', packOrdersRoutes)
+orderSortingRoutes.route('/product-data/monthly-costs', monthlyCostRoutes)
+orderSortingRoutes.get('/product-data/sku-identities', async (c) => {
+  const { sellerAccountId } = await inventoryDeviceScope(c.env.DB)
+  return c.json(await listProductSkuIdentities(c.env.DB, sellerAccountId))
+})
+orderSortingRoutes.post('/product-data/sku-identities', async (c) => {
+  const { sellerAccountId } = await inventoryDeviceScope(c.env.DB)
+  return c.json(await saveProductSkuIdentity(c.env.DB, sellerAccountId, await c.req.json().catch(() => null)))
+})
+orderSortingRoutes.get('/product-data/pending-sales', async (c) => {
+  if (c.var.actor.role === 'viewer') throw new PublicError('FORBIDDEN', '仅运营和管理员可查看待补产品资料。', 403)
+  const scope = await inventoryDeviceScope(c.env.DB).catch((error) => {
+    if (error instanceof PublicError && error.code === 'NOT_CONFIGURED') return null
+    throw error
+  })
+  return c.json(scope ? await pendingSalesProducts(c.env.DB, scope.sellerAccountId) : [])
+})
+orderSortingRoutes.get('/product-data/team-prefixes', async (c) => {
+  const { sellerAccountId } = await inventoryDeviceScope(c.env.DB)
+  return c.json(await salesSkuTeamPrefixes(c.env.DB, sellerAccountId))
+})
+orderSortingRoutes.get('/product-data/team-owners', async (c) => c.json(await productTeamOwners(c.env.DB)))
+orderSortingRoutes.get('/product-data/owner-accounts', async (c) => c.json(await productOwnerAccounts(c.env.DB)))
+orderSortingRoutes.post('/product-data/owner-accounts', async (c) => c.json(await saveProductOwnerAccount(c.env.DB, await c.req.json().catch(() => null))))
+orderSortingRoutes.get('/product-data/sales-attributions', async (c) => {
+  const { sellerAccountId } = await inventoryDeviceScope(c.env.DB)
+  return c.json(await productSalesAttributions(c.env.DB, sellerAccountId))
+})
+orderSortingRoutes.post('/product-data/team-prefixes', async (c) => {
+  if (c.var.actor.role === 'viewer') throw new PublicError('FORBIDDEN', '仅运营和管理员可维护销量归属。', 403)
+  const { sellerAccountId } = await inventoryDeviceScope(c.env.DB)
+  return c.json(await addSalesSkuTeamPrefix(c.env.DB, sellerAccountId, await c.req.json()))
+})
 orderSortingRoutes.get('/fulfillment-rules', async (c) => c.json(await fulfillmentRules(c.env.DB)))
 orderSortingRoutes.get('/fulfillment-rules/pending/:date', async (c) => {
-  if (c.var.actor.role !== 'admin') throw new PublicError('FORBIDDEN', '仅管理员可查看待补分拣规则。', 403)
+  if (c.var.actor.role === 'viewer') throw new PublicError('FORBIDDEN', '仅运营和管理员可查看待补分拣规则。', 403)
   return c.json(await new FulfillmentPackages(c.env).pendingRules(c.req.param('date')))
 })
 orderSortingRoutes.post('/fulfillment-rules', async (c) => {
-  if (c.var.actor.role !== 'admin') throw new PublicError('FORBIDDEN', '仅管理员可保存分拣规则。', 403)
+  if (c.var.actor.role === 'viewer') throw new PublicError('FORBIDDEN', '仅运营和管理员可保存分拣规则。', 403)
   return c.json(await saveFulfillmentRule(c.env.DB, await c.req.json()))
 })
 orderSortingRoutes.get('/state', async (c) => c.json(await new OrderSorting(c.env).state()))

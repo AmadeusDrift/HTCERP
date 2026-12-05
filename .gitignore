@@ -4,6 +4,10 @@ probe-output/
 __pycache__/
 .codex-remote-attachments/
 .vibestart-inspect/
+/.local/
+/.wrangler/
+*.log
+/plugins/c-group-fulfillment/assets/shishi.xlsx
 *.zip
 /bundle-api/
 /bundle-jobs/

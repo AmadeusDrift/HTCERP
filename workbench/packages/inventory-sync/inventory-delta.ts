@@ -18,7 +18,7 @@ const maxWindow = 60 * 60_000
 const lag = 3 * 60_000
 const retry = { retries: { limit: 2, delay: '10 seconds' as const, backoff: 'exponential' as const } }
 
-function lowCostStockObservations(rows: Record<string, unknown>[], through: number): SellableObservation[] {
+export function lowCostStockObservations(rows: Record<string, unknown>[], through: number): SellableObservation[] {
   const unique = new Map<string, SellableObservation | null>()
   for (const row of rows) {
     const sku = row.sellerSku
@@ -95,9 +95,9 @@ export async function recordInventoryDelta(
       : new Map(data.results.filter((r) => r.high_sales).map((r) => [r.sku, highSalesStockTarget])),
   }
   const rows: InventoryObservation[] = data.results
-    .filter(r => lane === 'orders'
-      ? !r.ordered || !r.queued
-      : r.ordered || stockTargets.bySku.has(r.sku) || (valid.new_listings_enabled && r.new_listing))
+    .filter(r => rolling
+      ? stockTargets.bySku.has(r.sku)
+      : lane === 'orders' ? !r.ordered || !r.queued : r.ordered || (valid.new_listings_enabled && r.new_listing))
     .map(r => ({
       sellerAccountId: seller, marketplaceId: sourceMarket, warehouseCode: 'A1C5',
       binCode: 'Default', inventoryType: 'GOOD', sku: r.sku,
@@ -106,7 +106,7 @@ export async function recordInventoryDelta(
       observedAt,
     }))
   if (!rows.length) return 0
-  const targets = valid.new_listings_enabled
+  const targets = !rolling && valid.new_listings_enabled
     ? await fiveUnitNewListings(env.DB, seller, rows.filter(r => r.hasOrdered !== true).map(r => r.sku))
     : undefined
   const scanId = await deltaScanId(generation,lane,rows,targets,stockTargets)

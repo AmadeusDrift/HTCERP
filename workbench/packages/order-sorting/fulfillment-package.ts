@@ -1,4 +1,5 @@
 import JSZip from 'jszip'
+import { productAttributeRows, readProductRecords } from '../product-data/records'
 import { PublicError } from '../contracts/errors'
 import { connectionDigest, inventoryDeviceScope } from '../inventory-sync/connection'
 import { readOriginalProductImages } from '../product-images/original-batch'
@@ -6,12 +7,12 @@ import { ProductImages, type ProductImage } from '../product-images/service'
 import { salesSkuTeamPrefixes } from '../store-sales/team-rules'
 import { buildFulfillmentRows, fulfillmentFactories, fulfillmentRules, pendingFulfillmentRules, type FulfillmentRow } from './fulfillment-rules'
 import { archiveZip } from './fulfillment-archive'
-import { factoryTemplates, populateFactoryTemplate, templateAssetPrefix, type TemplateFactory } from './fulfillment-templates'
+import { factoryTemplates, populateFactoryTemplate, shishiSpecification, templateAssetPrefix, type TemplateFactory } from './fulfillment-templates'
 import { PackApiLabels } from './pack-api-labels'
 import { PackOrders } from './pack-service'
 import { beijingPackDate } from './pack-source'
 import type { PackBatch } from './pack-types'
-import type { SortGroup, SortPlan, OrderRow, AttributeRow } from './rules'
+import type { SortGroup, SortPlan, OrderRow } from './rules'
 import type { Bindings } from '../../apps/api/src/bindings'
 
 export type PackageLine = FulfillmentRow & { batch: number; labelPath?: string; labelPages?: number[] }
@@ -78,13 +79,13 @@ export class FulfillmentPackages {
     return { date: day.date, batches: day.batches.map(batch => this.summary(batch)) }
   }
 
-  private async classification() {
-    const scope = await inventoryDeviceScope(this.env.DB)
+  private async classification(existingScope?: Awaited<ReturnType<typeof inventoryDeviceScope>>) {
+    const scope = existingScope ?? await inventoryDeviceScope(this.env.DB)
     const [config, rules, teams] = await Promise.all([
-      this.env.DB.prepare('SELECT rows_json FROM order_sorting_config WHERE singleton=1').first<{ rows_json: string }>(),
+      readProductRecords(this.env.DB),
       fulfillmentRules(this.env.DB), salesSkuTeamPrefixes(this.env.DB, scope.sellerAccountId),
     ])
-    const attributes: AttributeRow[] = config ? JSON.parse(config.rows_json) : []
+    const attributes = productAttributeRows(config)
     return { scope, attributes, rules, teams }
   }
 
@@ -113,8 +114,21 @@ export class FulfillmentPackages {
     })()
     const batches = selection.batches.filter(batch => batch.newRows > 0)
     if (!batches.length) throw new PublicError('NOT_FOUND', '没有可导出的新增订单。', 404)
-    const { scope, attributes, rules, teams } = await this.classification()
     const batchNumber = batches[0].batchNumber ?? 1
+    const title = 'date' in input ? '当日汇总' : '第' + batchNumber + '批'
+    const name = selection.date + '-' + title + '-C组原始工作包.zip'
+    const scope = await inventoryDeviceScope(this.env.DB)
+    const selectionId = await connectionDigest(JSON.stringify([scope, input, batches.map(batch => batch.id)]))
+    const index = 'order-sorting/fulfillment/work-packages/snapshots/' + selectionId
+    const readSnapshot = async (pointer: R2ObjectBody, cache: 'hit' | 'miss') => {
+      const key = new TextDecoder().decode(await pointer.arrayBuffer())
+      const file = await this.env.ARCHIVE.get(key)
+      if (!file) throw new PublicError('UNAVAILABLE', '已归档的工作包暂时无法读取。', 503)
+      return packageResponse(file, name, cache)
+    }
+    const saved = await this.env.ARCHIVE.get(index)
+    if (saved) return readSnapshot(saved, 'hit')
+    const { attributes, rules, teams } = await this.classification(scope)
     const lines: PackageLine[] = []
     for (const [index, batch] of batches.entries()) {
       const number = batch.batchNumber ?? index + 1
@@ -122,12 +136,12 @@ export class FulfillmentPackages {
         .map(row => ({ ...row, batch: number })))
     }
     if (!lines.length) throw new PublicError('NOT_FOUND', '本次没有可交付的 C 组订单。', 404)
-    const title = 'date' in input ? '当日汇总' : '第' + batchNumber + '批'
-    const name = selection.date + '-' + title + '-C组原始工作包.zip'
-    const artifact = await this.build(scope, selection.date, batches, lines, name, beijingPackDate(now))
-    const ready = await this.env.ARCHIVE.get(artifact.key)
-    if (!ready) throw new PublicError('UNAVAILABLE', '工作包暂时无法读取，请重新下载。', 503)
-    return packageResponse(ready, name, artifact.cached ? 'hit' : 'miss')
+    const artifact = await this.build(scope, selection.date, batches, lines, crypto.randomUUID(), beijingPackDate(now))
+    const acquired = await this.env.ARCHIVE.put(index, new TextEncoder().encode(artifact.key), { onlyIf: { etagDoesNotMatch: '*' } })
+    const winner = await this.env.ARCHIVE.get(index)
+    if (!winner) throw new PublicError('UNAVAILABLE', '工作包暂时无法读取，请重新下载。', 503)
+    if (acquired === null) await this.env.ARCHIVE.delete(artifact.key)
+    return readSnapshot(winner, acquired === null ? 'hit' : 'miss')
   }
 
   async buildDispatch(shipping: ShippingPackage, sourceBatch: string, rows: FulfillmentRow[], scope: Awaited<ReturnType<typeof inventoryDeviceScope>>) {
@@ -148,6 +162,8 @@ export class FulfillmentPackages {
     if (!labelTemplate) throw new PublicError('PRODUCT_LABEL_TEMPLATE_UNAVAILABLE', '固定欧代标签模板尚未配置。', 503)
     const revision = await connectionDigest(JSON.stringify([
       scope, name, preparedDate, batches.map(batch => batch.id), lines, templates.map(entry => entry.etag), labelTemplate.etag,
+      ...lines.some(line => line.factory === '高璐工厂' && line.craft === '水晶标') ? ['crystal-print-v1'] : [],
+      ...lines.some(line => line.craft === '烫画') ? ['heat-print-area-v1'] : [],
     ]))
     const archiveKey = shipping?.archiveKey ?? `order-sorting/fulfillment/work-packages/v3/${revision}.zip`
     const existing = shipping ? await this.env.ARCHIVE.head(archiveKey) : await this.env.ARCHIVE.get(archiveKey)
@@ -212,7 +228,7 @@ export class FulfillmentPackages {
       const rows = lines.filter(row => factory === '8点半' ? row.pod : row.factory === factory)
       const workbookDate = shipping?.factoryOrderDate ?? orderDate
       const result = await populateFactoryTemplate(factory as TemplateFactory, new Uint8Array(await source.arrayBuffer()),
-        workbookDate, rows, pictures)
+        workbookDate, rows, pictures, preparedDate)
       add(factory + '/' + result.filename, result.bytes)
     }
     add('拣货明细.xlsx', await pickingManifest(lines))
@@ -230,8 +246,11 @@ export class FulfillmentPackages {
         const number = shipping ? 1 : batch.batchNumber ?? index + 1
         return {
           number, id: shipping?.id ?? batch.id,
-          rows: lines.filter(line => line.batch === number).map(({ transferId, sku, fnsku, units, labelPath, labelPages }) =>
-            ({ transferId, sku, fnsku, units, labelPath, labelPages })),
+          rows: lines.filter(line => line.batch === number).map(({ transferId, sku, title, fnsku, units, procurementUnits, attributes, labelPath, labelPages, factory, craft, crystalPrintSize, heatPrintArea }) =>
+            ({ transferId, sku, fnsku, units, procurementUnits: procurementUnits ?? units, productName: attributes[0] || null, labelPath, labelPages,
+              ...(factory === '石狮工厂' ? shishiSpecification({ sku, title, attributes }) : {}),
+              ...(factory === '高璐工厂' && craft === '水晶标' ? { crystalPrintSize: crystalPrintSize ?? null } : {}),
+              ...(craft === '烫画' ? { heatPrintArea: heatPrintArea ?? null } : {}) })),
         }
       }),
     }, null, 2))

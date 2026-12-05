@@ -68,10 +68,12 @@ function AssignSku({
   assignment,
   members,
   run,
+  shop,
 }: {
   assignment: FeedbackRow['assignments'][number]
   members: Report['members']
   run: string
+  shop: 'U2' | 'U4'
 }) {
   const [accountId, setAccountId] = useState(assignment.accountId ?? ''),
     write = useWrite()
@@ -98,7 +100,7 @@ function AssignSku({
         disabled={write.isPending || accountId === (assignment.accountId ?? '')}
         onClick={() =>
           write.mutate({
-            path: '/weekly-feedback/assign',
+            path: '/weekly-feedback/assign' + (shop === 'U4' ? '?shop=U4' : ''),
             body: { run, sku: assignment.sku, accountId: accountId || null },
           })
         }
@@ -213,10 +215,12 @@ function TopicHandling({
   row,
   topic,
   run,
+  shop,
 }: {
   row: FeedbackRow
   topic: FeedbackRow['topics'][number]
   run: string
+  shop: 'U2' | 'U4'
 }) {
   const { edit } = useAccess(),
     write = useWrite()
@@ -293,7 +297,7 @@ function TopicHandling({
             onClick={() =>
               write.mutate(
                 {
-                  path: '/weekly-feedback/action',
+                  path: '/weekly-feedback/action' + (shop === 'U4' ? '?shop=U4' : ''),
                   body: { run, asin: row.asin, topic: topic.name, state, note },
                 },
                 { onSuccess: () => setSaved(true) },
@@ -317,6 +321,7 @@ export function FeedbackCenter() {
   const { params } = useLocation(),
     { admin, edit } = useAccess()
   const [runId, setRunId] = useState(params.get('run') ?? ''),
+    [shop, setShop] = useState<'U2' | 'U4'>(params.get('shop') === 'U4' ? 'U4' : 'U2'),
     [q, setQ] = useState(''),
     [status, setStatus] = useState(''),
     [page, setPage] = useState(0),
@@ -328,6 +333,7 @@ export function FeedbackCenter() {
     [draftError, setDraftError] = useState(''),
     [copied, setCopied] = useState(false)
   const query = new URLSearchParams({ run: runId, q, status, owner, page: String(page) })
+  if (shop === 'U4') query.set('shop', shop)
   const reportPath = '/weekly-feedback?' + query
   const list = useQuery<Report>({
       queryKey: [reportPath],
@@ -360,7 +366,17 @@ export function FeedbackCenter() {
           <p>每周整理商品差评原因，核对证据并跟进改进。</p>
         </div>
         <div className="actions">
-          <button
+          <label>
+            店铺{' '}
+            <select aria-label="差评店铺" value={shop} disabled={write.isPending} onChange={(event) => {
+              setShop(event.target.value === 'U4' ? 'U4' : 'U2'); setRunId(''); setPage(0)
+              setDraft(null); setConfigure(false); setDraftError(''); write.reset()
+            }}>
+              <option value="U2">U2</option>
+              <option value="U4">U4</option>
+            </select>
+          </label>
+          {shop === 'U2' && <button
             type="button"
             className="btn"
             disabled={!run || run.status === 'running' || draftLoading}
@@ -368,7 +384,7 @@ export function FeedbackCenter() {
           >
             <FileText size={16} />
             {draftLoading ? '读取中…' : '企业微信草稿'}
-          </button>
+          </button>}
           {edit && (
             <button
               type="button"
@@ -376,7 +392,7 @@ export function FeedbackCenter() {
               disabled={!data?.store || run?.status === 'running' || write.isPending}
               onClick={() =>
                 write.mutate(
-                  { path: '/weekly-feedback/run', body: {} },
+                  { path: '/weekly-feedback/run' + (shop === 'U4' ? '?shop=U4' : ''), body: {} },
                   {
                     onSuccess: (result) => {
                       if (result.id) {
@@ -419,8 +435,8 @@ export function FeedbackCenter() {
           ) : (
             <span>自动汇总：{data?.enabled ? '已开启' : '未开启'}</span>
           )}
-          <Badge>{data?.notifyEnabled ? '自动通知已开启' : '自动通知未开启'}</Badge>
-          {admin && (
+          {shop === 'U2' && <Badge>{data?.notifyEnabled ? '自动通知已开启' : '自动通知未开启'}</Badge>}
+          {admin && shop === 'U2' && (
             <button type="button" onClick={() => setConfigure(!configure)}>
               {configure ? '收起接入设置' : '运营与企业微信设置'}
             </button>
@@ -432,7 +448,7 @@ export function FeedbackCenter() {
       </p>
       {write.error && <ErrorBox error={write.error} />}
       {list.error && <ErrorBox error={list.error} />}
-      {admin && configure && <WecomSettings notifyEnabled={!!data?.notifyEnabled} />}
+      {admin && configure && shop === 'U2' && <WecomSettings notifyEnabled={!!data?.notifyEnabled} />}
       {list.isPending && <p role="status">正在读取差评周报…</p>}
       {draftError && <p role="alert">{draftError}</p>}
       {draft && (
@@ -702,6 +718,7 @@ export function FeedbackCenter() {
                         assignment={assignment}
                         members={data.members ?? []}
                         run={run.id}
+                        shop={shop}
                       />
                     ))}
                   </details>
@@ -716,7 +733,7 @@ export function FeedbackCenter() {
                   </p>
                 ) : (
                   row.topics.map((topic) => (
-                    <TopicHandling key={topic.name} row={row} topic={topic} run={run.id} />
+                    <TopicHandling key={run.id + topic.name} row={row} topic={topic} run={run.id} shop={shop} />
                   ))
                 )}
               </article>

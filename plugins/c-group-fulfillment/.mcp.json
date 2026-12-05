@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "c_group_fulfillment": {
+      "command": "python",
+      "args": ["-B", "-X", "utf8", "./scripts/mcp_server.py"],
+      "cwd": ".",
+      "startup_timeout_sec": 15,
+      "tool_timeout_sec": 3600
+    }
+  }
+}

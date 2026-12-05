@@ -9,6 +9,8 @@ import { reconcileCatalog } from './catalog-workflow'
 import {
   AmazonSourceClient,
   inventorySourceSettings,
+  type ReportPart,
+  type SourceIdentity,
   type SourceRun,
   SourceStore,
   sourceChannel,
@@ -25,10 +27,20 @@ import {
 } from './source-pages'
 
 const retry = { retries: { limit: 4, delay: '30 seconds' as const, backoff: 'exponential' as const } }
-export type SourceDependencies = {
-  client: Pick<AmazonSourceClient, 'create' | 'poll' | 'download'>
-  orders: (start: string, end: string, token?: string) => ReturnType<AmazonUS['haulSalesPage']>
+type SourceClient = Pick<AmazonSourceClient, 'download'> & {
+  create(kind: ReportPart, checkpoint?: string): Promise<string>
+  poll(id: string): Promise<{status:string; documentId:string|null; sourceAt:string|null; sourceReportId?:string|null}>
 }
+type SourceOrders = (start: string, end: string, token?: string) => ReturnType<AmazonUS['haulSalesPage']>
+export type SourceDependencies = { client: SourceClient } & (
+  { orders: SourceOrders; remote?: never } | {
+    orders?: never
+    remote: {
+      scope: () => Promise<SourceIdentity>
+      evidence: (start: string, end: string, cursor?: string) => Promise<{ skus: string[]; nextToken: string | null }>
+    }
+  }
+)
 
 /** Deterministic cron dispatch; durable RUNNING rows can recover a crash before RUNNER.create. */
 export async function launchInventoryPatrol(env: Pick<OpsBindings, 'DB' | 'RUNNER'>, now = Date.now()) {
@@ -129,17 +141,19 @@ export async function inventoryPatrolWorkflow(
         .first<SourceRun>()
       if (!r) throw new Error('SOURCE_RUN_NOT_RUNNING')
       const connection = injected ? null : (await sourceConnection(env)).identity
-      if (connection && connection.seller !== r.seller) throw new Error('SOURCE_CONNECTION_CHANGED')
-      const revision = connection?.revision ?? null
+      const remoteIdentity = await injected?.remote?.scope() ?? null
+      const identity = connection ?? remoteIdentity
+      if (identity && identity.seller !== r.seller) throw new Error('SOURCE_CONNECTION_CHANGED')
+      const revision = identity?.revision ?? null
       const saved = await env.DB.prepare(`UPDATE inventory_source_runs SET connection_revision=? WHERE id=? AND state='RUNNING'
         AND (connection_revision IS NULL OR connection_revision IS ?)`)
         .bind(revision, id, revision)
         .run()
       if (!saved.meta.changes) throw new Error('SOURCE_CONNECTION_CHANGED')
       // Existing Workflows replay a cached start without this field and finish using their old pages.
-      return { ...r, connection, joinReports: true, catalog: await startCatalog(env.DB, id) }
+      return { ...r, connection, remoteIdentity, joinReports: true, catalog: await startCatalog(env.DB, id) }
     })
-    const client = injected?.client ?? new AmazonSourceClient(env, undefined, run.connection!)
+    const client: SourceClient = injected?.client ?? new AmazonSourceClient(env, undefined, run.connection!)
     const orders =
       injected?.orders ??
       (async (start: string, end: string, token?: string) => {
@@ -155,7 +169,7 @@ export async function inventoryPatrolWorkflow(
     for (const kind of ['inventory', 'listings'] as const) {
       // Report creation is read-only but Amazon offers no idempotency key. A crash after Amazon accepts
       // the request may create an extra report; only the checkpointed ID can be ingested or published.
-      let reportId = '', documentId: string | null = null, sourceAt: string | null = null
+      let reportId = '', documentId: string | null = null, sourceAt: string | null = null, sourceReportId: string | null = null
       let failure = 'SOURCE_REPORT_POLL_TIMEOUT'
       for (let attempt = 0; attempt < 3 && !documentId; attempt++) {
         const checkpoint = attempt ? kind + '-retry-' + attempt : kind
@@ -163,13 +177,14 @@ export async function inventoryPatrolWorkflow(
         reportId = await step.do('source-create-' + checkpoint, retry, async () =>
           kind === 'inventory' && run.connection
             ? (await sharedInventoryReport(env.DB,run.connection,sourceMarket,()=>client.create(kind))).id
-            : client.create(kind))
+            : run.remoteIdentity ? client.create(kind, checkpoint) : client.create(kind))
         failure = 'SOURCE_REPORT_POLL_TIMEOUT'
         for (let poll = 0; poll < 120; poll++) {
           const result = await step.do('source-poll-' + checkpoint + '-' + poll, retry, () => client.poll(reportId))
           if (result.status === 'DONE') {
             documentId = result.documentId
             sourceAt = result.sourceAt
+            sourceReportId = result.sourceReportId ?? null
             failure = 'SOURCE_REPORT_DOCUMENT_MISSING'
             break
           }
@@ -188,7 +203,7 @@ export async function inventoryPatrolWorkflow(
         client.download(documentId!, env.ARCHIVE, key + '/raw.tsv'),
       )
       const manifest = await step.do('source-chunk-' + kind, retry, () =>
-        archiveSourcePages(env.ARCHIVE, key, kind, reportId, documentId!, !!run.joinReports),
+        archiveSourcePages(env.ARCHIVE, key, kind, sourceReportId ?? reportId, documentId!, !!run.joinReports),
       )
       const part = { kind, key, manifest, sourceAt }
       parts.push(part)
@@ -228,14 +243,15 @@ export async function inventoryPatrolWorkflow(
         'source-orders-' + pages,
         retry,
         async () => {
-          const page = await orders(
-            new Date(run.order_from).toISOString(),
-            new Date(run.order_through).toISOString(),
-            pageToken,
-          )
-          const skus = page.orders.flatMap((o) =>
-            o.items.filter((i) => i.units > 0 && i.sku && sourceChannel(i.sku)).map((i) => i.sku!),
-          )
+          const start = new Date(run.order_from).toISOString(), end = new Date(run.order_through).toISOString()
+          let page: { skus: string[]; nextToken: string | null }
+          if (injected?.remote) page = await injected.remote.evidence(start,end,pageToken)
+          else {
+            const raw = await orders(start,end,pageToken)
+            page = { nextToken: raw.nextToken, skus: raw.orders.flatMap((o) =>
+              o.items.filter((i) => i.units > 0 && i.sku && sourceChannel(i.sku)).map((i) => i.sku!)) }
+          }
+          const { skus } = page
           const inputs = run.catalog
             ? await archiveOrderInputs(env.ARCHIVE, `inventory-source/${id}/order-inputs`, pages, skus)
             : undefined
@@ -269,6 +285,11 @@ export async function inventoryPatrolWorkflow(
     }
     await step.do('source-publish', retry, async () => {
       if (run.connection) await sourceConnection(env, run.connection)
+      if (injected?.remote) {
+        const identity = await injected.remote.scope()
+        if (identity.seller !== run.remoteIdentity?.seller || identity.revision !== run.remoteIdentity?.revision)
+          throw new Error('SOURCE_CONNECTION_CHANGED')
+      }
       if (run.catalog) {
         const verified = parts.map(({ manifest, sourceAt }) => ({
           report: manifest.reportId, rows: manifest.rows, coverage: manifest.coverage, sourceAt,
@@ -277,12 +298,14 @@ export async function inventoryPatrolWorkflow(
       } else await store.publish(id)
     })
     // Checkpoint every bounded candidate page. A partial seed cannot authorize execution.
-    await seedInventoryAutomatic(env, id, step)
-    for (let batch = 0; batch < 400; batch++) {
-      const removed = await step.do('automatic-prune-' + batch, retry, () =>
-        new InventoryAutomatic(env).prune(),
-      )
-      if (removed.removed < 5000 && removed.scansRemoved < 100) break
+    if (!injected?.remote) {
+      await seedInventoryAutomatic(env, id, step)
+      for (let batch = 0; batch < 400; batch++) {
+        const removed = await step.do('automatic-prune-' + batch, retry, () =>
+          new InventoryAutomatic(env).prune(),
+        )
+        if (removed.removed < 5000 && removed.scansRemoved < 100) break
+      }
     }
     // Keep two completed snapshots; clear older/failed staging in bounded D1 mutations.
     // R2 reports remain archived and all run/qualification metadata is retained.

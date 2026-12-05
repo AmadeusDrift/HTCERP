@@ -5,8 +5,10 @@ import type { AppEnv } from '../../apps/api/src/bindings'
 import { AmazonUS } from '../../packages/amazon/adapter'
 import { PublicError } from '../../packages/contracts/errors'
 import type { OpsBindings } from '../../packages/operations/model'
+import { remoteAmazonDevice } from '../../packages/remote-amazon/routes'
 import {
   launchWeeklyFeedback,
+  remoteWeeklyFeedbackPrefix,
   scheduleWeeklyFeedback,
   weeklyFeedbackWorkflow,
 } from '../../packages/weekly-feedback/jobs'
@@ -29,6 +31,71 @@ const step = {
 } as unknown as WorkflowStep
 const summary = (asin: string) => [{ marketplaceId: 'ATVPDKIKX0DER', asin, itemName: 'Mug' }]
 const relationship = [{ marketplaceId: 'ATVPDKIKX0DER', relationships: [] }]
+
+it('builds the U4 weekly report from remotely downloaded ratings, topics and original images', async () => {
+  const {db,env} = investigationFixture()
+  const archive = new Map<string,ArrayBuffer>()
+  const remoteEnv = {...env,ARCHIVE:{
+    put:async (key:string,data:ArrayBuffer) => {archive.set(key,data)},
+    get:async (key:string) => {const body=archive.get(key); return body ? {body:new Response(body).body,size:body.byteLength} : null},
+    delete:async (key:string) => {archive.delete(key)},
+  }} as unknown as OpsBindings
+  const token='c'.repeat(64)
+  const hash = Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))).toString('hex')
+  const run = remoteWeeklyFeedbackPrefix + 'fixture'
+  const asin = 'B000000001'
+  const remoteDate='2026-11-09'
+  const noNetwork = vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('U4 must go through Windows'))
+  const request = (path:string,body:BodyInit,contentType='application/json') => remoteAmazonDevice.request('https://erp.test'+path,{
+    method:'POST',headers:{authorization:'Bearer '+token,'content-type':contentType},body,
+  },remoteEnv as unknown as Parameters<typeof remoteAmazonDevice.request>[2])
+  const reviews = {reviews:{lowRatingReviewCount:{value:1},totalReviewCount:{value:2}}}
+  const ndjson = Array.from({length:7},(_,i)=>{
+    const date=`2026-11-0${i+2}`
+    return JSON.stringify({startDate:date,endDate:date,totals:reviews,metrics:[{groupByKey:{asin},metrics:reviews}]})
+  }).join('\n')
+  const bytes = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jK5sAAAAASUVORK5CYII=','base64'))
+  const topic = {asin,marketplaceId:'ATVPDKIKX0DER',dateRange:{startDate:'2026-11-01',endDate:'2026-11-08'},topics:{negativeTopics:[{topic:'Print quality',asinMetrics:{numberOfMentions:4,starRatingImpact:-0.5}}]}}
+  const calls: Array<[string,string]> = []
+  try {
+    db.exec(`INSERT INTO title_audit_store VALUES(1,'SELLERA',1);
+      INSERT INTO captainbi_connection(singleton,nonce,ciphertext) VALUES(1,'fixture','fixture');
+      INSERT INTO captainbi_stores(revision,id,seller,site_id,title,country,currency,active,channel_hash,channel_nonce,channel_ciphertext,discovery_attempt)
+      VALUES('fixture',6535,'REMOTESELLER',1,'U4','US','USD',1,'fixture','fixture','fixture',1);`)
+    db.prepare(`INSERT INTO remote_amazon_devices(id,token_hash,seller,marketplace,name,last_seen,protocol_version)
+      VALUES('u4-device',?,'REMOTESELLER','ATVPDKIKX0DER','Win10',?,4)`).run(hash,Date.now())
+    db.prepare("INSERT INTO weekly_feedback_runs(id,seller,marketplace,week,started,status) VALUES(?,'REMOTESELLER','ATVPDKIKX0DER',?,?,'running')")
+      .run(run,remoteDate,new Date().toISOString())
+    const remoteStep = {...step, sleep:async () => {
+      const device=await request('/reads/work','{}')
+      const {job}=await device.json<{job:{id:string;url:string;kind:string;method:string}}>()
+      calls.push([job.kind,job.method])
+      const url=new URL(job.url)
+      let data:unknown
+      if (job.kind==='review-submit') data={queryId:'fixture-query'}
+      else if (job.kind==='review-status') data={processingStatus:'DONE',dataDocumentId:'fixture-document'}
+      else if (job.kind==='review-document') data={documentUrl:'https://kiosk.s3.us-east-1.amazonaws.com/test'}
+      else if (job.kind==='listings') {
+        expect(url.pathname.endsWith('/REMOTESELLER')).toBe(true)
+        data={numberOfResults:1,items:[{sku:'U4-JIT',summaries:[{...summary(asin)[0],mainImage:{link:'https://m.media-amazon.com/render.jpg'}}],relationships:relationship}]}
+      } else if (job.kind==='feedback') data=topic
+      else if (job.kind==='image') data={asin,images:[{marketplaceId:'ATVPDKIKX0DER',images:[{variant:'MAIN',link:'https://m.media-amazon.com/render.jpg'}]}]}
+      const binary = job.kind==='image-file' || job.kind==='review-file'
+      const result = await request('/reads/'+job.id+'/result',binary ? (job.kind==='image-file'?bytes:ndjson) : JSON.stringify({status:200,body:data}),
+        binary?'application/octet-stream':'application/json')
+      expect(await result.json()).toMatchObject({status:'ready'})
+    }} as unknown as WorkflowStep
+    await weeklyFeedbackWorkflow(remoteEnv,run,remoteStep,false,false,true)
+    expect(db.prepare('SELECT status FROM weekly_feedback_runs WHERE id=?').get(run)).toMatchObject({status:'done'})
+    const item=db.prepare('SELECT asin,status,data,image FROM weekly_feedback_items WHERE run=?').get(run)!
+    expect(item).toMatchObject({asin,status:'available',image:expect.stringMatching(/^\/api\/weekly-feedback\/u4\/image\//)})
+    expect(JSON.parse(String(item.data))).toMatchObject({lowRatingCount:7,topics:[{name:'Print quality',mentions:4}]})
+    expect(calls).toContainEqual(['review-submit','POST'])
+    expect(calls).toContainEqual(['review-file','GET'])
+    expect(calls).toContainEqual(['image-file','GET'])
+    expect(noNetwork).not.toHaveBeenCalled()
+  } finally {db.close()}
+})
 
 it('publishes only the ASINs with new low ratings, including those without themes', async () => {
   const { db, env } = investigationFixture()

@@ -1,11 +1,16 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Download, FileSpreadsheet, Image as ImageIcon, Plus, Upload } from 'lucide-react'
+import { Check, Download, FileSpreadsheet, Image as ImageIcon, Search, Upload } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FulfillmentDispatch } from '../../../packages/order-sorting/fulfillment-dispatch'
 import type { FulfillmentPackages } from '../../../packages/order-sorting/fulfillment-package'
 import type { FulfillmentRule } from '../../../packages/order-sorting/fulfillment-rules'
+import type { AttributeRow } from '../../../packages/order-sorting/rules'
+import { isCGroupProduct, isSkuInProductCode } from '../../../packages/product-data/sku'
+import { matchSkuTeam, type SkuTeamPrefix } from '../../../packages/product-data/team-prefixes'
+import { type ProductFactory, resolvedProductFactory } from '../../../packages/product-data/factory'
 import type { PackOrders } from '../../../packages/order-sorting/pack-service'
-import { ErrorBox, Loading, Notice, Panel, request, useAccess, useData, useGo, useLocation } from './ui'
+import { packPath } from './order-sorting-queries'
+import { ErrorBox, Loading, Notice, PageLink, Panel, request, useAccess, useData, useGo, useLocation } from './ui'
 import './fulfillment-pack.css'
 
 type Summary = ReturnType<FulfillmentPackages['summary']>
@@ -14,7 +19,6 @@ type ExportHistory = Awaited<ReturnType<FulfillmentDispatch['history']>>
 type ExportEntry = ExportHistory[number]
 type RecentDates = Awaited<ReturnType<PackOrders['recentDates']>>
 type BatchDate = Awaited<ReturnType<PackOrders['orderDateForBatch']>>
-const packPath = '/order-sorting/pack'
 const exportFile = (id: string) => '/api' + packPath + '/dispatch-files/' + encodeURIComponent(id)
 const orderDate = (value: string | null | undefined) => {
   if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null
@@ -88,6 +92,8 @@ export function FulfillmentPackPanel() {
   const [justImported, setJustImported] = useState<string | null>(null)
   const [checklist, setChecklist] = useState<{ date: string; ids: Set<string> }>({ date: '', ids: new Set() })
   const [craft, setCraft] = useState('')
+  const [factory, setFactory] = useState('')
+  const [orderSearch, setOrderSearch] = useState('')
   const [status, setStatus] = useState<keyof typeof orderStates>('pending')
   const [limit, setLimit] = useState(80)
   const input = useRef<HTMLInputElement>(null)
@@ -95,7 +101,11 @@ export function FulfillmentPackPanel() {
   const orders = day.data?.lines ?? []
   const pendingIds = new Set(orders.filter(row => row.state === 'pending').map(row => row.transferId))
   const selected = checklist.date === date ? new Set([...checklist.ids].filter(id => pendingIds.has(id))) : new Set<string>()
-  const scoped = orders.filter(row => row.state === status && (!craft || craft === (row.craft ?? '待核对')))
+  const term = orderSearch.trim().toLowerCase()
+  const factoryOptions = [...new Set<string>(orders.map(row => row.factory ?? '待核对'))].sort()
+  const scoped = orders.filter(row => row.state === status && (!craft || craft === (row.craft ?? '待核对')) &&
+    (!factory || factory === (row.factory ?? '待核对')) &&
+    (!term || [row.sku, row.fnsku, row.transferId, row.title].some(value => value?.toLowerCase().includes(term))))
   const scopedRows = new Set(scoped)
   const filteredIds = [...new Set(scoped.map(row => row.transferId))]
   const allFilteredSelected = filteredIds.every(id => selected.has(id))
@@ -142,6 +152,9 @@ export function FulfillmentPackPanel() {
   function changeDate(next: string) {
     setChecklist({ date: '', ids: new Set() })
     setStatus('pending')
+    setCraft('')
+    setFactory('')
+    setOrderSearch('')
     setLimit(80)
     setError(null)
     setMessage('')
@@ -182,8 +195,6 @@ export function FulfillmentPackPanel() {
       })
       setSource(null)
       setInputKey(key => key + 1)
-      setStatus('pending')
-      setCraft('')
       changeDate(batch.date)
       setJustImported(batch.date)
       setMessage(batch.newRows ? `已合并 ${batch.newRows} 条新明细，跳过 ${batch.skippedRows} 条重复。` : '订单已核对，本次没有新增明细。')
@@ -247,21 +258,37 @@ export function FulfillmentPackPanel() {
     </form>}
     <section className="panel dispatch-panel" aria-label="订单清单">
       <div className="panel-body stack">
-        <div className="dispatch-filters">
+        <div className="dispatch-filters dispatch-order-filters" role="group" aria-label="订单筛选">
           <label className="dispatch-date">Flex 要求发货日 <input type="date" value={date} disabled={!!busy} onChange={event => changeDate(event.target.value)} /></label>
           {!!recent.data?.length && <label>最近 Flex 日期 <select value={recent.data.some(item => item.date === date) ? date : ''} disabled={!!busy}
             onChange={event => changeDate(event.target.value)}>
             <option value="" disabled>选择日期</option>
             {recent.data.map(item => <option key={item.date} value={item.date}>{item.date}</option>)}
           </select></label>}
+          <label className="product-filter-search">搜索订单 <span><Search size={16} aria-hidden="true" />
+            <input type="search" placeholder="SKU、调拨单号或商品名称" value={orderSearch} disabled={!!busy || !date}
+              onChange={event => { setOrderSearch(event.target.value); setLimit(80) }} />
+          </span></label>
           <label>工艺 <select value={craft} disabled={!!busy || !date} onChange={event => { setCraft(event.target.value); setLimit(80) }}>
             <option value="">全部工艺</option>
             {['UV', '水晶标', '烫画', '帆布画', '待核对'].map(value => <option key={value}>{value}</option>)}
+          </select></label>
+          <label>工厂 <select value={factory} disabled={!!busy || !date}
+            onChange={event => { setFactory(event.target.value); setLimit(80) }}>
+            <option value="">全部工厂</option>
+            {factory && !factoryOptions.includes(factory) && <option>{factory}</option>}
+            {factoryOptions.map(value => <option key={value}>{value}</option>)}
           </select></label>
           <label>状态 <select value={status} disabled={!!busy || !date}
             onChange={event => { setStatus(event.target.value as typeof status); setLimit(80) }}>
             {Object.entries(orderStates).map(([value, name]) => <option value={value} key={value}>{name}</option>)}
           </select></label>
+          {(term || craft || factory || status !== 'pending') && <button type="button" className="secondary" disabled={!!busy} onClick={() => {
+            setOrderSearch(''); setCraft(''); setFactory(''); setStatus('pending'); setLimit(80)
+          }}>清除筛选</button>}
+          {edit && date && <PageLink className="btn secondary" href={'/product-data?view=rules&packDate=' + encodeURIComponent(date) + '&rulesScope=orders'}>
+            查看分拣规则
+          </PageLink>}
         </div>
         {(message || (justImported === date && pendingIds.size > 0)) && <div className="dispatch-next" role="status">
           <Check size={16} aria-hidden="true" /> {message || '订单已分解。勾选要发的订单后下载汇总。'}
@@ -272,8 +299,8 @@ export function FulfillmentPackPanel() {
           <progress aria-label="工作包生成进度" />
         </div>}
         {latestReady && <div className="dispatch-job dispatch-ready">
-          <div><strong>{exportLabel(latestReady)}</strong>
-            <span>{latestReady.count} 个订单已导出</span>
+          <div><strong>工作包已生成</strong>
+            <span>{exportLabel(latestReady)} · {latestReady.count} 个订单</span>
             <a className="btn primary" href={exportFile(latestReady.id)}>
               <Download size={15} aria-hidden="true" /> 下载 ZIP</a>
           </div>
@@ -282,8 +309,7 @@ export function FulfillmentPackPanel() {
         {loading ? <Loading /> : <>
           <div className="dispatch-selection">
             <div className="dispatch-selection-main">
-              <strong>C 组订单</strong>
-              <small>{scoped.length} 条明细 · {filteredIds.length} 个订单</small>
+              <span aria-live="polite"><strong>{filteredIds.length} 个订单</strong><small> · {scoped.length} 条明细</small></span>
               {canSelect && <div className="actions wrap">
                 <button type="button" className={selected.size ? 'secondary' : 'primary'}
                   disabled={allFilteredSelected || !!busy} onClick={() => choose(filteredIds, true)}>全选筛选结果</button>
@@ -342,99 +368,132 @@ export function FulfillmentPackPanel() {
 
 const factories = ['高璐工厂', '王总工厂', '石狮工厂'] as const
 const crafts = ['UV', '水晶标', '烫画', '帆布画'] as const
-const empty: FulfillmentRule = { code: '', factory: null, craft: null, pod: false, excluded: false }
-const rulePath = '/order-sorting/fulfillment-rules'
+export const fulfillmentRulePath = '/order-sorting/fulfillment-rules'
 type PendingRules = Awaited<ReturnType<FulfillmentPackages['pendingRules']>>
 
-export function FulfillmentRulesPanel() {
-  const { admin, session } = useAccess()
+function productRuleRows(products: AttributeRow[], rules: FulfillmentRule[], prefixes: SkuTeamPrefix[]) {
+  const rows = new Map(rules.map(rule => [rule.code, {
+    code: rule.code, name: '', terms: new Set<string>(), rule: rule as FulfillmentRule | undefined,
+    factory: rule.factory as ProductFactory | null | undefined,
+  }]))
+  const matchingRules = [...rules].sort((a, b) => b.code.length - a.code.length)
+  for (const product of products) {
+    const code = String(product[2] ?? '').trim().toUpperCase()
+    const group = String(product[0] ?? '').trim().toUpperCase()
+    if (!isCGroupProduct(code, group, matchSkuTeam(String(product[3] || code).trim(), prefixes))) continue
+    const row = rows.get(code) ?? { code, name: '', terms: new Set<string>(), factory: undefined,
+      rule: matchingRules.find(rule => isSkuInProductCode(code, rule.code)) }
+    const name = String(product[4] ?? '').trim()
+    row.name ||= name
+    row.factory = resolvedProductFactory(product, row.rule) ?? row.factory
+    row.terms.add(name.toUpperCase())
+    row.terms.add(String(product[3] ?? '').trim().toUpperCase())
+    rows.set(code, row)
+  }
+  return [...rows.values()]
+}
+
+export function FulfillmentRulesPanel({ products, prefixes, rules, canMaintain, onMaintain }: {
+  products?: AttributeRow[]
+  prefixes?: SkuTeamPrefix[]
+  rules: ReturnType<typeof useData<FulfillmentRule[]>>
+  canMaintain: boolean
+  onMaintain: (code: string, sample?: string, suggestion?: Pick<FulfillmentRule, 'factory' | 'craft' | 'pod'>) => void
+}) {
+  const { edit, session } = useAccess()
   const { params } = useLocation()
-  const rules = useData<FulfillmentRule[]>(rulePath, admin)
-  const recent = useData<RecentDates>(packPath + '/recent-dates', admin)
+  const recent = useData<RecentDates>(packPath + '/recent-dates', edit)
   const [selectedDate, setSelectedDate] = useState('')
   const recentDates = recent.data ?? []
   const date = selectedDate || (orderDate(params.get('packDate')) ?? storedOrderDate('pack-order-date:' + (session?.id ?? ''))
     ?? recentDates[0]?.date) || ''
-  const pending = useData<PendingRules>(rulePath + '/pending/' + date, admin && Boolean(date))
-  const [draft, setDraft] = useState<FulfillmentRule | null>(null)
-  const [error, setError] = useState<Error | null>(null)
-  const [saving, setSaving] = useState(false)
+  const pending = useData<PendingRules>(fulfillmentRulePath + '/pending/' + date, edit && Boolean(date))
   const [search, setSearch] = useState('')
-  const [message, setMessage] = useState('')
-  if (!admin) return null
-  const list = (rules.data ?? []).filter(rule => [rule.code, rule.factory, rule.craft].join(' ').toUpperCase().includes(search.trim().toUpperCase()))
-  async function submit(event: React.FormEvent) {
-    event.preventDefault()
-    if (!draft) return
-    setSaving(true)
-    setError(null)
-    setMessage('')
-    try {
-      const rule = draft.excluded ? { ...draft, factory: null, craft: null, pod: false } : draft
-      const stored = await request<FulfillmentRule>(rulePath, rule)
-      await Promise.all([rules.refetch(), ...(date ? [pending.refetch()] : [])])
-      setDraft(null)
-      setMessage(stored.code + ' 已保存。')
-    } catch (failure) { setError(failure instanceof Error ? failure : new Error('规则保存失败。')) }
-    finally { setSaving(false) }
-  }
-  return <Panel title="分拣设置" extra={<button type="button" onClick={() => { setDraft(empty); setMessage('') }} disabled={saving}>
-    <Plus size={16} aria-hidden="true" /> 新增分拣规则
-  </button>}>
+  const [factoryFilter, setFactoryFilter] = useState('')
+  const [craftFilter, setCraftFilter] = useState('')
+  const [statusFilter, setStatusFilter] = useState('')
+  const [page, setPage] = useState(0)
+  const [view, setView] = useState<'catalog' | 'pending'>(() => params.get('rulesScope') === 'orders' ? 'pending' : 'catalog')
+  if (!edit) return null
+  const term = search.trim().toUpperCase()
+  const allRules = rules.data ?? []
+  const catalog = productRuleRows(products ?? [], allRules, prefixes ?? [])
+  const filtered = Boolean(term || factoryFilter || craftFilter || statusFilter)
+  const list = catalog.filter(({ code, terms, rule, factory }) =>
+    (!term || code.includes(term) || isSkuInProductCode(term, code) || [...terms].some(value => value.includes(term))) &&
+    (!factoryFilter || factory === factoryFilter) && (!craftFilter || rule?.craft === craftFilter) &&
+    (!statusFilter || (statusFilter === 'missing' && !rule) || (statusFilter === 'saved' && rule) ||
+      (statusFilter === 'excluded' && rule?.excluded) || (statusFilter === 'pod' && rule?.pod && !rule.excluded)))
+  const pageCount = Math.max(1, Math.ceil(list.length / 25))
+  const currentPage = Math.min(page, pageCount - 1)
+  return <Panel title="C 组分拣规则" className="product-rules">
     <div className="panel-body stack">
-      <ErrorBox error={error || rules.error || recent.error || pending.error} />
-      {message && <Notice success>{message}</Notice>}
-      {draft && <form className="stack" onSubmit={submit}>
-        <label>产品代码或完整 SKU <input value={draft.code} maxLength={120} required autoFocus
-          onChange={event => setDraft({ ...draft, code: event.target.value })} /></label>
-        <label>工厂 <select value={draft.factory ?? ''} required={!draft.excluded} disabled={draft.excluded}
-          onChange={event => setDraft({ ...draft, factory: (event.target.value || null) as FulfillmentRule['factory'] })}>
-          <option value="">选择工厂</option>{factories.map(factory => <option key={factory}>{factory}</option>)}
-        </select></label>
-        <label>工艺 <select value={draft.craft ?? ''} required={!draft.excluded} disabled={draft.excluded}
-          onChange={event => {
-            const craft = (event.target.value || null) as FulfillmentRule['craft']
-            setDraft({ ...draft, craft, pod: craft === 'UV' ? true : craft === '帆布画' && draft.pod })
-          }}>
-          <option value="">选择工艺</option>{crafts.map(craft => <option key={craft}>{craft}</option>)}
-        </select></label>
-        <label><input type="checkbox" checked={draft.pod} disabled={draft.excluded || (draft.craft !== 'UV' && draft.craft !== '帆布画')}
-          onChange={event => setDraft({ ...draft, pod: event.target.checked })} /> 同时加入八点半</label>
-        <label><input type="checkbox" checked={!!draft.excluded}
-          onChange={event => setDraft({ ...draft, excluded: event.target.checked })} /> 排除本商品</label>
-        <div className="actions">
-          <button type="submit" disabled={saving}>{saving ? '保存中…' : '保存规则'}</button>
-          <button type="button" className="secondary" disabled={saving} onClick={() => setDraft(null)}>取消</button>
-        </div>
-      </form>}
-      <div className="stack">
-        <h3>待补分拣规则</h3>
+      <ErrorBox error={view === 'pending' ? recent.error || pending.error : rules.error} />
+      <div className="product-segment" role="group" aria-label="分拣规则列表">
+        <button type="button" aria-pressed={view === 'catalog'} onClick={() => setView('catalog')}>按产品查规则</button>
+        <button type="button" aria-pressed={view === 'pending'} onClick={() => setView('pending')}>订单待补规则{pending.data && <span>{pending.data.length}</span>}</button>
+      </div>
+      {view === 'pending' && <div className="stack">
+        <div className="product-filter-bar">
         <label>订单日期 <select value={date} disabled={recent.isLoading || !recentDates.length}
           onChange={event => setSelectedDate(event.target.value)}>
           {!recentDates.some(item => item.date === date) && <option value={date}>{date || '暂无导入日期'}</option>}
           {recentDates.map(item => <option key={item.date} value={item.date}>{item.date}（{item.batchCount} 批）</option>)}
         </select></label>
-        {recent.isLoading || (date && pending.isLoading) ? <Loading /> : pending.data?.length ? <div className="table-wrap"><table>
+        </div>
+        {recent.isLoading || (date && pending.isLoading) ? <Loading /> : pending.data?.length ? <div className="table-wrap product-rule-table"><table>
           <thead><tr><th>产品代码 / SKU</th><th>商品</th><th>件数</th><th>参考规则</th><th>操作</th></tr></thead>
           <tbody>{pending.data.map(item => <tr key={item.code}>
-            <td><strong>{item.code}</strong>{item.skus.map(sku => <div key={sku}>{sku}</div>)}</td><td>{item.name || '—'}</td><td>{item.units}</td>
+            <td><strong className="product-code">{item.code}</strong>{item.skus.filter(sku => sku !== item.code).map(sku => <div className="muted" key={sku}>{sku}</div>)}</td><td>{item.name || '—'}</td><td>{item.units}</td>
             <td>{item.suggestion ? `${item.suggestion.factory} · ${item.suggestion.craft}` : item.relatedCodes.length ? '同系列规则不一致' : '—'}
               {!!item.relatedCodes.length && <div className="muted">{item.relatedCodes.join('、')}</div>}</td>
-            <td><button type="button" className="secondary" disabled={saving} onClick={() => {
-              setDraft({ ...empty, ...item.suggestion, code: item.code }); setMessage('')
-            }}>补规则</button></td>
+            <td><button type="button" className="secondary" disabled={!canMaintain} onClick={() =>
+              onMaintain(item.code, item.skus[0], item.suggestion ?? undefined)}>维护产品资料</button></td>
           </tr>)}</tbody>
         </table></div> : !pending.error && !recent.error && <Notice>{date ? '该日期的 C 组产品已有分拣规则。' : '暂无已导入的订单。'}</Notice>}
+      </div>}
+      {view === 'catalog' && <>
+      <div className="product-filter-bar" role="group" aria-label="规则筛选">
+        <label className="product-filter-search">搜索分拣规则 <span><Search size={16} aria-hidden="true" />
+          <input type="search" placeholder="产品代码、SKU 或名称" value={search}
+            onChange={event => { setSearch(event.target.value); setPage(0) }} />
+        </span></label>
+        <label>工厂 <select aria-label="工厂筛选" value={factoryFilter} onChange={event => { setFactoryFilter(event.target.value); setPage(0) }}>
+          <option value="">全部工厂</option>{factories.map(factory => <option key={factory}>{factory}</option>)}
+        </select></label>
+        <label>工艺 <select aria-label="工艺筛选" value={craftFilter} onChange={event => { setCraftFilter(event.target.value); setPage(0) }}>
+          <option value="">全部工艺</option>{crafts.map(craft => <option key={craft}>{craft}</option>)}
+        </select></label>
+        <label>范围 <select value={statusFilter} onChange={event => { setStatusFilter(event.target.value); setPage(0) }}>
+          <option value="">全部状态</option><option value="missing">待补规则</option><option value="saved">已有规则</option>
+          <option value="pod">包含八点半</option><option value="excluded">已排除</option>
+        </select></label>
+        {filtered && <button type="button" className="secondary" onClick={() => {
+          setSearch(''); setFactoryFilter(''); setCraftFilter(''); setStatusFilter(''); setPage(0)
+        }}>清除筛选</button>}
       </div>
-      <label>搜索分拣规则 <input type="search" value={search} onChange={event => setSearch(event.target.value)} /></label>
-      {rules.isLoading ? <Loading /> : <div className="table-wrap"><table>
-        <thead><tr><th>产品代码</th><th>工厂</th><th>工艺</th><th>八点半</th><th>操作</th></tr></thead>
-        <tbody>{list.map(rule => <tr key={rule.code}>
-          <td>{rule.code}</td><td>{rule.factory ?? '排除'}</td><td>{rule.craft ?? '—'}</td>
-          <td>{rule.pod ? '是' : '—'}</td>
-          <td><button type="button" className="secondary" disabled={saving} onClick={() => { setDraft(rule); setMessage('') }}>编辑</button></td>
+      {rules.isLoading ? <Loading /> : rules.data && <>
+        <div className="product-results" aria-live="polite"><strong>{filtered ? `${list.length} / ${catalog.length}` : list.length}</strong> 条记录</div>
+        <div className="table-wrap product-rule-table"><table aria-label="C 组产品与分拣规则">
+        <thead><tr><th>产品代码</th><th>名称</th><th>工厂</th><th>工艺</th><th>采购件数 / 件</th><th>状态</th><th>操作</th></tr></thead>
+        <tbody>{list.slice(currentPage * 25, (currentPage + 1) * 25).map(({ code, name, rule, factory }) => <tr key={code}>
+          <td className="product-code">{code}</td><td>{name || '—'}</td><td>{factory ?? '—'}</td><td>{rule?.craft ?? '—'}</td>
+          <td>{!rule || rule.excluded ? '—' : rule.piecesPerSale ?? 1}</td>
+          <td>{!rule ? <span className="product-gap-tag">待补规则</span> : <>
+            <span className="dispatch-state" data-state={rule.pod ? 'pending' : undefined}>{rule.excluded ? '已排除' : rule.pod ? '八点半' : '已有规则'}</span>
+            {rule.code !== code && <small className="sorting-filename">匹配 {rule.code}</small>}
+          </>}</td>
+          <td><button type="button" className="secondary" disabled={!canMaintain} onClick={() =>
+            onMaintain(rule?.code ?? code)}>{rule?.code && rule.code !== code ? '维护匹配规则产品' : '维护产品资料'}</button></td>
         </tr>)}</tbody>
-      </table></div>}
+        </table>{!list.length && <p className="sorting-empty">{filtered ? '当前筛选下没有产品或规则' : '暂无 C 组产品和规则'}</p>}</div>
+        {pageCount > 1 && <div className="actions product-rule-actions product-list-footer">
+          <button type="button" className="secondary" disabled={!currentPage} onClick={() => setPage(currentPage - 1)}>上一页</button>
+          <span>{currentPage + 1} / {pageCount}</span>
+          <button type="button" className="secondary" disabled={currentPage + 1 >= pageCount} onClick={() => setPage(currentPage + 1)}>下一页</button>
+        </div>}
+      </>}
+      </>}
     </div>
   </Panel>
 }

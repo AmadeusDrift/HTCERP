@@ -3,8 +3,7 @@ import { AmazonUS } from '../amazon/adapter'
 import type { ConnectionBindings } from '../connections/credentials'
 import { PublicError } from '../contracts/errors'
 import { sourceConnection } from '../inventory-sync/source'
-import { dailySalesWindow } from '../store-sales/daily'
-import { salesDay } from '../store-sales/report'
+import { amazonSalesValue, amazonSalesWindow } from '../store-sales/amazon-metrics'
 import { isHaulListing } from '../weekly-feedback/owner-rules'
 import { cursor, day, marketplace, type Permission, sku, unavailable, validate } from './permissions'
 import type { Client, PartnerStore } from './store'
@@ -66,15 +65,7 @@ export async function sales(
   canRead?: () => Promise<boolean>,
 ) {
   const query = validate(z.object({ date: day, sku: sku.optional() }).strict(), input)
-  const today = salesDay(new Date())
-  if (
-    query.date > today ||
-    query.date < new Date(Date.now() - 700 * 86400000).toISOString().slice(0, 10)
-  )
-    throw new PublicError('INVALID_INPUT', '销售日期超出查询范围。', 400)
-  const window = dailySalesWindow(query.date)
-  const until = Math.min(Date.parse(window.end), Math.floor((Date.now() - 120000) / 300000) * 300000)
-  if (until <= Date.parse(window.start)) throw unavailable()
+  const { window, until, today } = amazonSalesWindow(query.date, Date.now())
   const { amazon, identity } = await partnerAmazon(env, client, canRead)
   const checkedAt = Date.now()
   const scope = JSON.stringify([query.date, query.sku ?? null])
@@ -83,7 +74,7 @@ export async function sales(
     AND connection_revision=? AND checked_at>?`)
       .bind(client.seller, scope, identity.revision, checkedAt - 86400000)
       .first<{ result: string; checked_at: number }>()
-  const previous = cached ? (JSON.parse(cached.result) as ReturnType<typeof salesValue>) : null
+  const previous = cached ? (JSON.parse(cached.result) as ReturnType<typeof amazonSalesValue>) : null
   if (cached && previous && cached.checked_at > checkedAt - (query.date === today ? 300000 : 3600000))
     return previous
   let result: Awaited<ReturnType<AmazonUS['partnerSales']>>
@@ -93,36 +84,13 @@ export async function sales(
     if (previous && error instanceof PublicError && error.retryable) return { ...previous, stale: true }
     throw error
   }
-  const body = salesValue(query, result, window, until, checkedAt)
+  const body = amazonSalesValue(query, result, window, until, checkedAt)
   await env.DB.prepare(`INSERT INTO partner_sales_cache VALUES(?,?,?,?,?) ON CONFLICT(seller,scope) DO UPDATE
     SET connection_revision=excluded.connection_revision,result=excluded.result,checked_at=excluded.checked_at
     WHERE partner_sales_cache.checked_at<=excluded.checked_at`)
     .bind(client.seller, scope, identity.revision, JSON.stringify(body), checkedAt)
     .run()
   return body
-}
-
-function salesValue(
-  query: { date: string; sku?: string },
-  result: Awaited<ReturnType<AmazonUS['partnerSales']>>,
-  window: { start: string; end: string },
-  until: number,
-  checkedAt: number,
-) {
-  return {
-    date: query.date,
-    sku: query.sku ?? null,
-    units: result.unitCount,
-    items: result.orderItemCount,
-    amount: result.totalSales.amount,
-    currency: 'USD',
-    from: window.start,
-    through: new Date(until).toISOString(),
-    complete: until === Date.parse(window.end),
-    stale: false,
-    checkedAt,
-    source: 'amazon-sales',
-  }
 }
 
 const funds = z.object({
@@ -355,7 +323,7 @@ async function partnerListingsPage(
       windows.splice(0, 1, { from: window.from, to: middle }, { from: middle, to: window.to })
       continue
     }
-    const items = listingRows(data, client, window.from, window.to)
+    const items = listingRows(data, client.seller, window.from, window.to)
     if (data.nextToken) {
       const seen = [...(window.seen ?? []), ...(window.token ? [window.token] : [])]
       if (seen.includes(data.nextToken) || seen.length >= 100)
@@ -373,9 +341,9 @@ async function partnerListingsPage(
   return { items: [], complete: true, next_cursor: await resume() }
 }
 
-function listingRows(
+export function listingRows(
   data: Awaited<ReturnType<AmazonUS['partnerListings']>>,
-  client: Client,
+  seller: string,
   since: string,
   until: string,
 ) {
@@ -395,7 +363,7 @@ function listingRows(
       return []
     return [
       {
-        account_id: client.seller,
+        account_id: seller,
         marketplace_id: marketplace,
         sku: r.sku,
         created_at: summary.createdDate,

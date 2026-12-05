@@ -9,7 +9,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "node scripts/package-sellerflex.mjs && vite build apps/web --outDir ../../dist/web --emptyOutDir",
+    "build": "node scripts/package-sellerflex.mjs && node scripts/package-tk-orders.mjs && vite build apps/web --outDir ../../dist/web --emptyOutDir",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "db:local": "node scripts/setup-local.mjs",

@@ -345,23 +345,8 @@ partnerRoutes.get(
     const { amazon } = await partnerAmazon(c.env, client, () =>
       store.allowed(client, 'issues.read').then(() => true),
     )
-    const result = z
-      .object({
-        sku: z.literal(input.sku),
-        issues: z
-          .array(
-            z.object({
-              code: z.string(),
-              severity: z.string(),
-              attributeNames: z.array(z.string()).optional(),
-            }),
-          )
-          .optional(),
-      })
-      .safeParse(await amazon.partnerListing(client.seller, input.sku, 'summaries,issues'))
-    if (!result.success) throw unavailable()
-    const issues = result.data.issues ?? []
-    return { body: { sku: input.sku, issues }, rows: issues.length }
+    const result = await amazon.listingIssues(client.seller, input.sku)
+    return { body: result, rows: result.issues.length }
   }),
 )
 

@@ -104,7 +104,9 @@ export async function feedbackRows(
       error: item.error,
       title: linked[0]?.title || item.asin,
       skus: linked.map((row) => row.sku),
-      image: safeImage(linked.find((row) => row.image)?.image ?? item.image),
+      image: run.id.startsWith('remote-u4-weekly-feedback-')
+        ? (item.image && /^\/api\/weekly-feedback\/u4\/image\/[a-f0-9-]{36}$/.test(item.image) ? item.image : null)
+        : safeImage(linked.find((row) => row.image)?.image ?? item.image),
       imageError: item.image_error,
       assignments: linked.map((row) => ({
         sku: row.sku,

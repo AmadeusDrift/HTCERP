@@ -7,10 +7,120 @@ import { daysBefore, type SaleLine, salesDay, summarize } from '../../packages/s
 import { aggregateDailySales, dailySalesWindow, dailySalesText, scheduledSalesWindow } from '../../packages/store-sales/daily'
 import { cTeamSalesMessages, renderCTeamSales } from '../../packages/store-sales/c-team'
 import { abTeamSalesMessages } from '../../packages/store-sales/ab-team'
-import { jitSalesRankingMessage } from '../../packages/store-sales/jit-ranking'
-import { dailySalesWorkflow, scheduleDailySales } from '../../packages/store-sales/jobs'
+import { allProductSalesRankingMessage, jitSalesRankingMessage } from '../../packages/store-sales/jit-ranking'
+import { dailySalesWorkflow, needsSalesCacheRefresh, scheduleAdditionalSales, scheduleDailySales } from '../../packages/store-sales/jobs'
 import { performanceSkuOwner } from '../../packages/store-sales/live'
+import { pendingSalesProducts, prepareSalesGapWrite } from '../../packages/product-data/sales-gaps'
 import { investigationFixture } from './assistant-run-fixture'
+import { addSalesSkuTeamPrefix, salesSkuTeamPrefixes } from '../../packages/product-data/team-prefixes'
+import { readSalesProductIdentities, saveProductSkuIdentity } from '../../packages/product-data/sales-identities'
+
+it('reads the same centrally maintained product in all sales views while keeping each view’s SKU scope', async () => {
+  const { db, env } = investigationFixture()
+  try {
+    const items = [
+      { id: 'a', sku: 'FRAME-JIT-001', units: 1 },
+      { id: 'b', sku: 'RECT-JIT-002', units: 2 },
+      { id: 'c', sku: 'C.RECT-JIT-003', units: 3 },
+    ]
+    await saveProductSkuIdentity(env.DB, 'SELLERA', {
+      code: 'COASTER-RECT', name: '已确认统一品名', revision: 0,
+      skus: ['RECT-JIT-002'], prefixes: ['FRAME', 'C.RECT'],
+    })
+    const base = aggregateDailySales('2026-11-19', [{ id: 'order', items }],
+      sku => sku.startsWith('C.') ? 'c' : 'a', { a: ['a'], b: ['b'], c: ['c'] }, undefined, true)
+    const report = {
+      ...base, window: dailySalesWindow(base.date),
+      allSkuUnits: items.map(({ sku, units }): [string, number] => [sku, units]),
+      salesProductIdentitiesBySku: Object.fromEntries(await readSalesProductIdentities(env.DB, 'SELLERA', items.map(item => item.sku))),
+    }
+    expect(allProductSalesRankingMessage(report)).toContain('已确认统一品名 | 6 | 100.00%')
+    expect(jitSalesRankingMessage(report)).toContain('已确认统一品名｜6 件｜100.00%')
+    expect(abTeamSalesMessages(report)?.join('\n')).toContain('已确认统一品名｜3 件｜100.00%')
+    expect(cTeamSalesMessages(report)?.join('\n')).toContain('已确认统一品名｜3 件｜100.00%')
+  } finally {
+    db.close()
+  }
+})
+
+it('credits Jimei product sales to their maintained owner and labels genuinely unassigned units', () => {
+  const assigned = 'HUJM.PD020-BLACK-J1T-001'
+  const pending = 'HUJM.PD020-BLACK-J1T-002'
+  const report = aggregateDailySales('2026-12-03', [{ id: 'order', items: [
+    { id: 'a', sku: assigned, units: 3 }, { id: 'b', sku: pending, units: 2 },
+  ] }], () => null, { a: [], b: [], c: ['c'] })
+  const text = cTeamSalesMessages({ ...report, productOperatorsBySku: { [assigned]: '运营甲' } })?.join('\n')
+  expect(text).toContain('运营甲｜3 件｜60.00%')
+  expect(text).toContain('集美待分配运营｜2 件｜40.00%')
+  expect(text).not.toContain('集美｜5 件')
+})
+
+it('uses the selected sales group for the HUWE exception and a reassigned Jimei SKU', () => {
+  const report = aggregateDailySales('2026-12-03', [{ id: 'order', items: [
+    { id: 'huwe', sku: 'HUWE-TH1212-JIT-01039', units: 2 },
+    { id: 'moved', sku: 'HUJM.PD020-BLACK-J1T-001', units: 3 },
+    { id: 'other', sku: 'HUJM.PD020-BROWN-J1T-002', units: 1 },
+  ] }], () => null, { a: [], b: [], c: ['c'] }, undefined, true, [
+    { prefix: 'HUWE-TH1212', team: 'a' }, { prefix: 'HUJM.PD020-BLACK', team: 'b' },
+  ])
+  expect(report).toMatchObject({ a: { units: 2 }, b: { units: 3 }, jimei: { units: 1 }, jit: { units: 6 } })
+  expect(abTeamSalesMessages(report)?.join('\n')).toContain('皮带｜3 件')
+})
+
+it('surfaces unresolved scheduled SKUs once and removes them after the current product data is completed', async () => {
+  const { db, env } = investigationFixture()
+  try {
+    const sku = 'HUC.QA-NEW-JIT-007'
+    const now = new Date('2026-12-03T09:00:00Z')
+    const add = db.prepare("INSERT INTO daily_sales_runs VALUES (?, '2026-12-03', 'ready', ?, NULL, ?)")
+    const report = (seller: string, value: string, units: number) => JSON.stringify({ seller, cSkuUnits: [[value, units]] })
+    add.run('daily-sales-slot-1796277600000', report('SELLERA', sku, 2), '2026-12-03T03:00:00Z')
+    add.run('daily-sales-slot-1796284800000', report('SELLERA', sku, 5), '2026-12-03T08:00:00Z')
+    add.run('daily-sales-slot-ab-1796256000000', report('SELLERB', 'OTHER-JIT-001', 8), '2026-12-03T00:00:00Z')
+    add.run('daily-sales-preview-2026-12-03', report('SELLERA', 'PREVIEW-JIT-001', 9), '2026-12-03T08:00:00Z')
+    await expect(pendingSalesProducts(env.DB, 'SELLERA', now)).resolves.toEqual([expect.objectContaining({
+      sku, code: 'HUC.QA-NEW', units: 5, missingName: true, missingOwner: true,
+    })])
+    const latest = '2026-12-03T08:00:00.000Z'
+    const older = '2026-12-03T03:00:00.000Z'
+    await env.DB.batch(await prepareSalesGapWrite(env.DB, 'daily-sales-slot-1796284800000', 'SELLERA', latest,
+      JSON.parse(report('SELLERA', sku, 5))))
+    await env.DB.batch(await prepareSalesGapWrite(env.DB, 'daily-sales-slot-1796277600000', 'SELLERA', older,
+      JSON.parse(report('SELLERA', sku, 2))))
+    const later = new Date('2026-12-20T09:00:00Z')
+    await expect(pendingSalesProducts(env.DB, 'SELLERA', later)).resolves.toEqual([expect.objectContaining({ sku, units: 5 })])
+    db.exec("INSERT INTO order_sorting_assets VALUES ('attributes','attributes.xlsx','attributes','sha','hash',0), ('template','template.xlsx','template','sha','hash',0)")
+    const save = db.prepare("INSERT INTO order_sorting_config VALUES (1, 1, ?, 'attributes', 'template', 0) ON CONFLICT(singleton) DO UPDATE SET rows_json=excluded.rows_json")
+    save.run(JSON.stringify([['HUC-GL', null, 'HUC.QA-NEW', sku, '新款挂件']]))
+    await expect(pendingSalesProducts(env.DB, 'SELLERA', now)).resolves.toEqual([expect.objectContaining({
+      sku, name: '新款挂件', missingName: false, missingOwner: true,
+    })])
+    save.run(JSON.stringify([['HUC-GL', '运营甲', 'HUC.QA-NEW', sku, '新款挂件']]))
+    await expect(pendingSalesProducts(env.DB, 'SELLERA', later)).resolves.toEqual([])
+  } finally {
+    db.close()
+  }
+})
+
+it('routes A and B sales by a saved prefix without requiring product details', async () => {
+  const { db, env } = investigationFixture()
+  try {
+    db.exec("INSERT INTO sku_team_prefixes VALUES('SELLERA','ATVPDKIKX0DER','HUC.','c')")
+    await expect(addSalesSkuTeamPrefix(env.DB, 'SELLERA', { prefix: ' huab-new- ', team: 'b' }))
+      .resolves.toEqual({ prefix: 'HUAB-NEW-', team: 'b' })
+    await expect(addSalesSkuTeamPrefix(env.DB, 'SELLERA', { prefix: 'HUAB-NEW-', team: 'a' })).rejects.toThrow('与已有分组冲突')
+    await expect(addSalesSkuTeamPrefix(env.DB, 'SELLERA', { prefix: 'HUC.TEST', team: 'a' }))
+      .resolves.toEqual({ prefix: 'HUC.TEST', team: 'a' })
+    const rules = await salesSkuTeamPrefixes(env.DB, 'SELLERA')
+    const report = aggregateDailySales('2026-11-19', [{ id: 'order', items: [{
+      id: 'item', sku: 'HUAB-NEW-JIT-001', units: 2,
+    }] }], () => null, { a: [], b: [], c: [] }, undefined, false, rules)
+    expect(report.b?.units).toBe(2)
+    expect(await salesSkuTeamPrefixes(env.DB, 'SELLERB')).toEqual([])
+  } finally {
+    db.close()
+  }
+})
 
 it('uses the existing A and B ownership and renders combined product quantities and percentages', () => {
   const report = aggregateDailySales('2026-11-19', [{ id: 'order', items: [
@@ -93,7 +203,7 @@ it('combines both PET SKU formats and all Jimei PD models in both sales reports'
   expect(specialty).toContain('集美·皮带｜2 件｜40.00%')
   expect(specialty).toContain('圆形水晶挂件｜1 件｜20.00%')
   expect(ranking).toContain('圆形PET 2件套｜2 件｜40.00%')
-  expect(ranking).toContain('皮带｜2 件｜40.00%｜运营：集美')
+  expect(ranking).toContain('皮带｜2 件｜40.00%｜运营：未分配')
   expect(ranking).toContain('圆形水晶挂件｜1 件｜20.00%')
 })
 
@@ -150,7 +260,7 @@ it('ranks named JIT products using the full-day report totals and excludes non-J
   expect(message).toContain('1. 亚克力杯垫｜4 件｜50.00%｜运营：vita')
   expect(message).toContain('2. 木质杯垫｜2 件｜25.00%｜运营：abby')
   expect(message).not.toContain('餐桌杯垫')
-  expect(message).toContain('皮带｜1 件｜12.50%｜运营：集美')
+  expect(message).toContain('皮带｜1 件｜12.50%｜运营：未分配')
   expect(message).toContain('圆形陶瓷挂件｜1 件｜12.50%｜运营：peter')
   expect(message).toContain('榜单合计：8 件 · 占全部 JIT 销量 100.00%')
   expect(cTeamSalesMessages(fullDay)?.[0]).toContain('圆形陶瓷挂件｜1 件')
@@ -174,6 +284,21 @@ it('renders the full-store top 30 within the WeCom text limit', () => {
   expect(message).toMatch(/^30\. .*｜3 件｜/m)
   expect(message).toContain('榜单合计：525 件 · 占全部 JIT 销量 99.43%')
   expect(new TextEncoder().encode(message).length).toBeLessThanOrEqual(wecomTextBytes)
+
+  const allProducts = allProductSalesRankingMessage({
+    ...report,
+    haul: { units: report.haul.units + 33 },
+    allSkuUnits: [
+      ['HUAB-BD-REGULAR', 33, 'abby'],
+      ...items.map(({ sku, units }): [string, number, string] => [sku, units, '较长的运营人员名称'.repeat(5)]),
+    ],
+    window: dailySalesWindow(report.date),
+  }) ?? ''
+  expect(allProducts.match(/^\d+\. /gm)).toHaveLength(30)
+  expect(allProducts).toContain('1. 木质杯垫｜33 件｜5.88%')
+  expect(allProducts).toMatch(/^30\. .*｜4 件｜/m)
+  expect(allProducts).toContain('榜单合计：555 件 · 占全店销量 98.93%')
+  expect(new TextEncoder().encode(allProducts).length).toBeLessThanOrEqual(wecomTextBytes)
 })
 
 it('sends the C specialty with the same yesterday window and keeps the daily leaderboard at Beijing 16:00', async () => {
@@ -182,18 +307,35 @@ it('sends the C specialty with the same yesterday window and keeps the daily lea
     INSERT INTO notification_groups(id,name,webhook_key,enabled) VALUES('sales','销量日报','fixture',1);
     INSERT INTO notification_groups(id,name,webhook_key,enabled) VALUES('ab-sales','AB组专项','ab-fixture',1);
     INSERT INTO notification_groups(id,name,webhook_key,enabled) VALUES('c-sales','C组专项','c-fixture',1);
+    INSERT INTO notification_groups(id,name,webhook_key,enabled) VALUES('extra-sales','额外销量','extra-fixture',1);
     INSERT INTO notification_routes VALUES('daily-sales','sales','2026-11-13T00:00:00Z');
     INSERT INTO notification_routes VALUES('daily-sales-ab','ab-sales','2026-11-13T00:00:00Z');
     INSERT INTO notification_routes VALUES('daily-sales-c','c-sales','2026-11-13T00:00:00Z');
+    INSERT INTO notification_routes VALUES('daily-sales-extra','extra-sales','2026-11-13T00:00:00Z');
     INSERT INTO accounts(id,username,role,salt,password_hash) VALUES('b-owner','b-owner','operator','','');
     INSERT INTO daily_sales_team_members VALUES('a','bob'),('b','b-owner');
     INSERT INTO weekly_feedback_owners VALUES('SELLERA','ATVPDKIKX0DER','HUAB-BD-JIT-0407','bob','manual','bob','now');
     INSERT INTO sku_team_prefixes(seller,marketplace,prefix,team) VALUES('SELLERA','ATVPDKIKX0DER','HUC.','c');
+    INSERT INTO order_sorting_assets VALUES('attrs','attributes.xlsx','attributes','hash','hash',0);
+    INSERT INTO order_sorting_assets VALUES('template','template.xlsx','template','hash','hash',0);
+    INSERT INTO order_sorting_config VALUES(1,1,'[["HUAB","AB","HUAB-BD",null,"统一木质杯垫",null,null,null,null,null,null]]','attrs','template',0);
+    INSERT INTO product_sales_products(seller,marketplace,code,name) VALUES('SELLERA','ATVPDKIKX0DER','BAMBOO-COASTER','统一木质杯垫');
+    INSERT INTO product_sales_products(seller,marketplace,code,name) VALUES('SELLERA','ATVPDKIKX0DER','OTHER-COASTER','统一木质杯垫');
+    INSERT INTO product_sales_sku_links VALUES('SELLERA','ATVPDKIKX0DER','prefix','HUAB-BD','BAMBOO-COASTER');
+    INSERT INTO product_sales_sku_links VALUES('SELLERA','ATVPDKIKX0DER','sku','ALIAS-BD-REGULAR','BAMBOO-COASTER');
+    INSERT INTO product_sales_sku_links VALUES('SELLERA','ATVPDKIKX0DER','sku','HUAB-BD-OTHER','OTHER-COASTER');
+    INSERT INTO product_sales_products(seller,marketplace,code,name) VALUES('SELLERB','ATVPDKIKX0DER','UNRELATED','另一店铺商品');
+    INSERT INTO product_sales_sku_links VALUES('SELLERB','ATVPDKIKX0DER','sku','HUAB-BD-JIT-0407','UNRELATED');
     INSERT INTO daily_sales_sku_teams(sku,team) VALUES('REVIEWED-C-SKU','c');`)
-  const bindings = { ...env, WECOM_GROUP_WEBHOOKS: JSON.stringify({
+  const archiveGet = vi.fn(async (key: string) => key === 'haul-sales-history/v1/SELLERA/2025-11-13/manifest.json'
+    ? { json: async () => ({ version: 1, seller: 'SELLERA', from: '2025-11-13T08:00:00.000Z',
+      windows: [{ to: '2025-11-14T08:00:00.000Z', units: 8 }] }) }
+    : null)
+  const bindings = { ...env, ARCHIVE: { ...env.ARCHIVE, get: archiveGet } as R2Bucket, WECOM_GROUP_WEBHOOKS: JSON.stringify({
     fixture: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test-ranking',
     'ab-fixture': 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test-ab-report',
     'c-fixture': 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test-c-report',
+    'extra-fixture': 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test-extra-report',
   }) }
   const api = vi.spyOn(AmazonUS.prototype, 'haulSalesPage').mockRejectedValue(new Error('report must not fetch orders'))
   const { identity } = await sourceConnection(bindings)
@@ -210,6 +352,9 @@ it('sends the C specialty with the same yesterday window and keeps the daily lea
     ['yesterday-c', '2026-11-12T09:00:00.000Z', 'REVIEWED-C-SKU', 1],
     ['yesterday-jimei', '2026-11-12T09:00:00.000Z', 'HUJM.AMA017-Brown-J1T-02049', 1],
     ['at-yesterday-cutoff', '2026-11-13T03:30:00.000Z', 'HUC.TCGJ-JIT-00241', 1],
+    ['regular-line', '2026-11-14T05:00:00.000Z', 'ALIAS-BD-REGULAR', 4],
+    ['unassigned-line', '2026-11-14T05:00:00.000Z', 'HUAB-BD-OTHER', 1],
+    ['missing-sku', '2026-11-14T05:00:00.000Z', null, 1],
     ['after-cutoff', '2026-11-14T08:00:00.000Z', 'HUAB-BD-JIT-0407', 99],
   ] as const) orderLine.run(identity.seller, identity.revision, id, date, date, sku, '', units)
   const step = { do: async (_name: string, ...args: unknown[]) =>
@@ -233,22 +378,43 @@ it('sends the C specialty with the same yesterday window and keeps the daily lea
       expect.stringContaining('累计销量：4 件（比昨天同期增加 100.0%）'),
     ])
     send.mockClear()
-    await dailySalesWorkflow(bindings, step, 'full-day', '2026-11-13', true, Date.parse('2026-11-14T08:00:00Z'))
+    const closingTick = Date.parse('2026-11-14T08:00:00Z')
+    await dailySalesWorkflow(bindings, step, `daily-sales-slot-extra-${closingTick}`, '2026-11-13', true, closingTick)
+    expect(send.mock.calls.map(([url, init]) => [url.searchParams.get('key'), JSON.parse(String(init.body)).text.content])).toEqual([
+      ['test-extra-report', expect.stringContaining('比去年同期增加 50.0%')],
+      ['test-extra-report', expect.stringContaining('累计销量：4 件（比昨天同期增加 33.3%）')],
+    ])
+    db.prepare(`INSERT INTO daily_sales_year_baselines
+      (sale_date,hours,source,source_ref,quantity,start_at,end_at,imported_at)
+      VALUES('2025-11-13',24,'amazon','fixture',6,'2025-11-13T08:00:00.000Z','2025-11-14T08:00:00.000Z','now')`).run()
+    send.mockClear()
+    const fullDay = await dailySalesWorkflow(bindings, step, 'full-day', '2026-11-13', true, Date.parse('2026-11-14T08:00:00Z'))
     const sent = send.mock.calls.map(([, init]) => JSON.parse(String(init.body)).text.content)
     expect(sent).toEqual([
       expect.stringContaining('【美国站 Haul U2 时段销量】'),
       expect.stringContaining('【销量排行榜｜美国站 Haul U2 · JIT TOP 30】'),
+      expect.stringContaining('【销量排行榜｜美国站 Haul U2 · 全商品 TOP 30】'),
       expect.stringContaining('累计销量：4 件（比昨天同期增加 33.3%）'),
       expect.stringContaining('【AB组专项｜美国站 Haul U2 · JIT TOP 20】'),
     ])
     expect(sent[0]).toContain('C 组｜1 件')
-    expect(sent[0]).toContain('Haul U2 总计｜6 件（比昨天同期增加 20.0%')
-    expect(sent[1]).toContain('木质杯垫｜2 件｜33.33%｜运营：bob')
-    expect(sent[1]).toContain('圆形陶瓷挂件｜1 件｜16.67%｜运营：C组')
-    expect(sent[2]).toContain('凯歌｜1 件｜25.00%')
-    expect(sent[2]).toContain('集美｜3 件｜75.00%')
-    expect(sent[3]).toContain('木质杯垫｜2 件｜100.00%｜运营：bob')
-    const [abUrl, abRequest] = send.mock.calls[3]
+    expect(sent[0]).toContain('Haul U2 总计｜12 件（比昨天同期增加 140.0%')
+    expect(sent[0]).toContain('比去年同期增加 100.0%')
+    expect(sent[1]).toContain('统一木质杯垫｜2 件｜33.33%｜运营：bob')
+    expect(sent[1]).toContain('圆形陶瓷挂件｜1 件｜16.67%｜运营：凯歌')
+    expect(sent[2]).toContain('1. 统一木质杯垫 (BAMBOO-COASTER) | 6 | 50.00% | 未分配 4、bob 2')
+    expect(sent[2]).toContain('统一木质杯垫 (OTHER-COASTER) | 1 | 8.33%')
+    expect(fullDay.salesProductIdentitiesBySku).toMatchObject({
+      'HUAB-BD-JIT-0407': { code: 'BAMBOO-COASTER', name: '统一木质杯垫' },
+      'ALIAS-BD-REGULAR': { code: 'BAMBOO-COASTER', name: '统一木质杯垫' },
+      'HUAB-BD-OTHER': { code: 'OTHER-COASTER', name: '统一木质杯垫' },
+    })
+    expect(sent[2]).toContain('缺少 SKU：1 件')
+    expect(send.mock.calls[2][0].searchParams.get('key')).toBe('test-ranking')
+    expect(sent[3]).toContain('凯歌｜1 件｜25.00%')
+    expect(sent[3]).toContain('集美待分配运营｜3 件｜75.00%')
+    expect(sent[4]).toContain('统一木质杯垫｜2 件｜100.00%｜运营：bob')
+    const [abUrl, abRequest] = send.mock.calls[4]
     expect(abUrl.searchParams.get('key')).toBe('test-ab-report')
     expect(JSON.parse(String(abRequest.body)).text.mentioned_list).toEqual(['@all'])
     expect(await performanceSkuOwner(env.DB, 'SELLERA', 'HUC.TCGJ-JIT-00241')).toMatchObject({
@@ -257,6 +423,8 @@ it('sends the C specialty with the same yesterday window and keeps the daily lea
     expect(db.prepare("SELECT count(*) AS n FROM notification_deliveries WHERE id='full-day/jit-ranking' AND status='sent'").get()?.n)
       .toBe(1)
     send.mockClear()
+    await dailySalesWorkflow(bindings, step, 'full-day', '2026-11-13', true, closingTick)
+    expect(send).not.toHaveBeenCalled()
     const preview = await dailySalesWorkflow(bindings, step, 'preview', '2026-11-13', false)
     expect(preview.previousCSpecialtyUnits).toBe(3)
     expect(cTeamSalesMessages(preview)?.[0]).toContain('累计销量：4 件（比昨天同期增加 33.3%）')
@@ -343,7 +511,7 @@ it('counts each C sale once by confirmed product owner and keeps Jimei separate'
   expect(message).toContain('负责人销量（按专项合计）')
   expect(message).toContain('家宇｜3 件｜30.00%')
   expect(message).toContain('凯歌｜2 件｜20.00%')
-  expect(message).toContain('集美｜4 件｜40.00%')
+  expect(message).toContain('集美待分配运营｜4 件｜40.00%')
   expect(message).toContain('待分配负责人｜1 件｜10.00%')
   expect(message).toContain('圆形水晶挂件｜5 件｜50.00%')
 })
@@ -358,6 +526,30 @@ it('combines wall-hanging wood sign variants and attributes both sales to Jiayu'
   expect(message).toContain('壁挂木牌｜2 件｜100.00%')
   expect(message).toContain('家宇｜2 件｜100.00%')
   expect(message).not.toContain('待确认品名')
+})
+
+it('names both multi-frame SKUs in sales pushes and attributes C sales to Kaige', async () => {
+  const { db, env } = investigationFixture()
+  const orders = [{ id: 'order', items: [
+    { id: '1', sku: 'HUC.DKH', units: 1 },
+    { id: '2', sku: 'HUC.DKH-JIT-2020', units: 2 },
+    { id: '3', sku: 'HUC.DKH-JIT-2020-001', units: 3 },
+  ] }]
+  const date = '2026-12-02'
+  const product = '多框画（20cm×20cm）'
+  try {
+    const report = aggregateDailySales(date, orders, () => null, { a: [], b: [], c: [] },
+      undefined, true, [{ prefix: 'HUC.', team: 'c' }])
+    const specialty = (await renderCTeamSales(env.DB, report))?.join('\n')
+    expect(specialty).toContain(`${product}｜6 件｜100.00%`)
+    expect(specialty).toContain('凯歌｜6 件｜100.00%')
+    expect(jitSalesRankingMessage({ ...report, window: dailySalesWindow(date) })).toContain(`${product}｜5 件｜100.00%`)
+
+    const abReport = aggregateDailySales(date, orders, () => 'a', { a: ['a'], b: ['b'], c: [] })
+    expect(abTeamSalesMessages(abReport)?.[0]).toContain(`${product}｜5 件｜100.00%`)
+  } finally {
+    db.close()
+  }
 })
 
 it('uses the same deduplicated C group quantities to render named products and shares', () => {
@@ -431,16 +623,20 @@ it('starts the four Beijing slots only when a destination is enabled', async () 
   const create = vi.fn()
   const bindings = { ...env, RUNNER: { create } as unknown as typeof env.RUNNER }
   const tick = Date.parse('2026-11-14T08:00:00Z')
+  const dailyTrigger = tick + 10 * 60000
   try {
-    await scheduleDailySales(bindings, tick)
+    await scheduleDailySales(bindings, dailyTrigger)
     expect(create).not.toHaveBeenCalled()
     db.exec(`INSERT INTO notification_groups(id,name,webhook_key,enabled) VALUES('sales','销量日报','fixture',1);
       INSERT INTO notification_routes VALUES('daily-sales','sales','2026-11-14T00:00:00Z')`)
     await scheduleDailySales(bindings, tick - 1800000)
+    await scheduleDailySales(bindings, tick)
+    await scheduleDailySales(bindings, tick + 5 * 60000)
     await scheduleDailySales(bindings, tick + 1800000)
     expect(create).not.toHaveBeenCalled()
     const slots = [tick - 9 * 3600000, tick - 4.5 * 3600000, tick, tick + 7 * 3600000]
-    for (const time of slots) await scheduleDailySales(bindings, time + 34564)
+    const triggers = slots.map((time) => time === tick ? dailyTrigger : time)
+    for (const time of triggers) await scheduleDailySales(bindings, time + 34564)
     expect(create.mock.calls.map(([argument]) => argument)).toEqual(slots.map((time, index) => {
       const id = index === 2 ? 'daily-sales-auto-2026-11-13' : 'daily-sales-slot-' + time
       return { id, params: { runId: id, salesTick: time } }
@@ -452,8 +648,43 @@ it('starts the four Beijing slots only when a destination is enabled', async () 
     db.exec(`INSERT INTO notification_groups(id,name,webhook_key,enabled) VALUES('ab','AB组专项','ab-fixture',1);
       DELETE FROM notification_routes WHERE service='daily-sales';
       INSERT INTO notification_routes VALUES('daily-sales-ab','ab','2026-11-13T00:00:00Z')`)
-    for (const time of [...slots, morning]) await scheduleDailySales(bindings, time + 34564)
+    for (const time of [...triggers, morning]) await scheduleDailySales(bindings, time + 34564)
     expect(create.mock.calls.map(([argument]) => argument.params.salesTick)).toEqual([tick, morning])
+  } finally {
+    db.close()
+  }
+})
+
+it('uses five independent cutoffs and refreshes the sales cache only for an active additional bot', async () => {
+  const { db, env } = investigationFixture()
+  const create = vi.fn()
+  const bindings = { ...env, RUNNER: { create } as unknown as typeof env.RUNNER }
+  const closing = Date.parse('2026-11-14T08:00:00Z')
+  const cutoffs = [-11, -8, -2, 4, 7].map((hours) => closing + hours * 3600000)
+  const fiveMinutes = 5 * 60000
+  try {
+    db.exec(`INSERT INTO notification_groups(id,name,webhook_key,enabled) VALUES
+      ('legacy','原 C 组机器人','c-fixture',1),('extra','全公司与 C 组销量','extra-fixture',0);
+      INSERT INTO notification_routes VALUES('daily-sales-c','legacy','now'),('daily-sales-extra','extra','now');`)
+    await scheduleAdditionalSales(bindings, cutoffs[0])
+    expect(create).not.toHaveBeenCalled()
+    expect(await needsSalesCacheRefresh(bindings, cutoffs[0])).toBe(false)
+    db.exec("UPDATE notification_groups SET enabled=1 WHERE id='extra'")
+    for (const cutoff of cutoffs) {
+      await scheduleAdditionalSales(bindings, cutoff + fiveMinutes)
+      await scheduleAdditionalSales(bindings, cutoff + 34564)
+      expect(await needsSalesCacheRefresh(bindings, cutoff)).toBe(true)
+    }
+    const removedMorning = closing - 5 * 3600000
+    for (const cutoff of [closing - 9 * 3600000, removedMorning, closing - 4.5 * 3600000, closing, closing + 10 * 60000]) {
+      await scheduleAdditionalSales(bindings, cutoff)
+    }
+    expect(create.mock.calls.map(([argument]) => argument)).toEqual(cutoffs.map((salesTick) => {
+      const id = `daily-sales-slot-extra-${salesTick}`
+      return { id, params: { runId: id, salesTick } }
+    }))
+    expect(await needsSalesCacheRefresh(bindings, removedMorning)).toBe(false)
+    expect(await needsSalesCacheRefresh(bindings, closing)).toBe(true)
   } finally {
     db.close()
   }

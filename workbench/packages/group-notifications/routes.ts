@@ -6,7 +6,7 @@ import { type DailySalesReport, dailySalesTeams, dailySalesText, dailySalesWindo
 import { salesTeamMembers } from '../store-sales/assignments'
 import { abTeamSalesMessages } from '../store-sales/ab-team'
 import { renderCTeamSales } from '../store-sales/c-team'
-import type { DailySalesRun } from '../store-sales/jobs'
+import { additionalSalesMessages, type DailySalesRun } from '../store-sales/jobs'
 import { customTerms } from '../title-audit/catalog'
 import { buildInspector } from '../title-audit/rules'
 import { marketplace, safeImage } from '../weekly-feedback/model'
@@ -30,14 +30,17 @@ const destinationTables = {
   'daily-sales': 'daily_sales_destination',
   'daily-sales-c': 'daily_sales_c_destination',
   'daily-sales-ab': 'daily_sales_ab_destination',
+  'daily-sales-extra': 'daily_sales_extra_destination',
 } satisfies Record<SalesNotificationService, string>
 const specialtySales = {
   'daily-sales-c': { field: 'cSkuUnits', ignoreAbOnly: true },
   'daily-sales-ab': { field: 'abSkuUnits', ignoreAbOnly: false },
+  'daily-sales-extra': { field: 'cSkuUnits', ignoreAbOnly: true },
 } as const
 type SpecialtyService = keyof typeof specialtySales
 
 function renderSpecialtySales(db: D1Database, service: SpecialtyService, report: DailySalesReport, trial = false) {
+  if (service === 'daily-sales-extra') return additionalSalesMessages(db, report, trial)
   return service === 'daily-sales-c' ? renderCTeamSales(db, report, trial) : abTeamSalesMessages(report, trial)
 }
 const memberNotificationService = z.enum(['feedback', 'infringement'])
@@ -56,6 +59,7 @@ const newGroupInput = z.union([
     dailySales: z.literal(true).optional(),
     cTeamSales: z.literal(true).optional(),
     abTeamSales: z.literal(true).optional(),
+    extraSales: z.literal(true).optional(),
   }),
 ])
 
@@ -104,7 +108,8 @@ groupNotificationRoutes.post('/groups', async (c) => {
     ) VALUES(?,?,?,?,?,?,?)`,
   )
     .bind(groupId, input.name, webhook.key, Number(input.enabled), webhook.nonce, webhook.ciphertext, webhook.hint)
-  const sales = 'abTeamSales' in input && input.abTeamSales ? 'daily-sales-ab'
+  const sales = 'extraSales' in input && input.extraSales ? 'daily-sales-extra'
+    : 'abTeamSales' in input && input.abTeamSales ? 'daily-sales-ab'
     : 'cTeamSales' in input && input.cTeamSales ? 'daily-sales-c'
     : 'dailySales' in input && input.dailySales ? 'daily-sales' : null
   const [added] = await db.batch([
@@ -235,21 +240,25 @@ groupNotificationRoutes.get('/daily-sales', async (c) => {
   return c.json({ run, preview: report ? dailySalesText(report) : null, groups, accounts: accounts.results, delivery, target, trial })
 })
 
-async function latestSpecialtySales(db: D1Database, name: SpecialtyService) {
+function specialtySalesRunFilter(name: SpecialtyService) {
   const excludeAb = specialtySales[name].ignoreAbOnly ? "AND id NOT LIKE 'daily-sales-slot-ab-%'" : ''
+  const excludeExtra = name === 'daily-sales-extra' ? '' : "AND id NOT LIKE 'daily-sales-slot-extra-%'"
+  return `${excludeAb} ${excludeExtra}`
+}
+
+async function latestSpecialtySales(db: D1Database, name: SpecialtyService) {
   const ready = await db.prepare(`SELECT report_json FROM daily_sales_runs WHERE status='ready'
-    ${excludeAb} AND json_type(report_json,?)='array' ORDER BY updated_at DESC LIMIT 1`)
+    ${specialtySalesRunFilter(name)} AND json_type(report_json,?)='array' ORDER BY updated_at DESC LIMIT 1`)
     .bind('$.' + specialtySales[name].field).first<{ report_json: string }>()
   return ready ? JSON.parse(ready.report_json) as DailySalesReport : null
 }
 
-for (const name of ['daily-sales-c', 'daily-sales-ab'] as const) {
+for (const name of ['daily-sales-c', 'daily-sales-ab', 'daily-sales-extra'] as const) {
   groupNotificationRoutes.get('/' + name, async (c) => {
     const db = c.env.DB
     const table = destinationTables[name]
-    const excludeAb = specialtySales[name].ignoreAbOnly ? "WHERE id NOT LIKE 'daily-sales-slot-ab-%'" : ''
     const [run, report, target, trial] = await Promise.all([
-      db.prepare(`SELECT status,error FROM daily_sales_runs ${excludeAb} ORDER BY updated_at DESC LIMIT 1`).first(),
+      db.prepare(`SELECT status,error FROM daily_sales_runs WHERE 1=1 ${specialtySalesRunFilter(name)} ORDER BY updated_at DESC LIMIT 1`).first(),
       latestSpecialtySales(db, name),
       db.prepare(`SELECT g.id,g.name,g.webhook_hint AS webhookHint,
         EXISTS(SELECT 1 FROM notification_routes r WHERE r.service=? AND r.group_id=g.id) AS scheduled

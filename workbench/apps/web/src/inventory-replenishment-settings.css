@@ -1,0 +1,66 @@
+.inventory-window {
+  max-width: 12rem;
+}
+
+.inventory-rule-list {
+  max-width: 48rem;
+}
+
+.inventory-rule-row,
+.inventory-sku-search {
+  display: grid;
+  align-items: end;
+  gap: 0.75rem;
+}
+
+.inventory-rule-row {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  min-inline-size: 0;
+  padding: 0;
+  border: 0;
+  margin: 0;
+}
+
+.inventory-sku-search {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.inventory-sku-dialog {
+  width: min(46rem, calc(100% - 2rem));
+}
+
+.inventory-sku-results {
+  max-height: 19rem;
+  overflow: auto;
+}
+
+.inventory-sku-results table {
+  width: 100%;
+}
+
+.inventory-sku-results td {
+  overflow-wrap: anywhere;
+}
+
+.inventory-sku-results input[type="checkbox"] {
+  width: 1rem;
+  height: 1rem;
+}
+
+.inventory-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+  .inventory-rule-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .inventory-rule-row button {
+    justify-self: start;
+  }
+}

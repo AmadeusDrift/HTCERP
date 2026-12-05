@@ -16,6 +16,9 @@ import {
 import type { OpsBindings } from '../../packages/operations/model'
 import { sourceShardPlans, stageSourceShard } from '../../packages/inventory-sync/source-pages'
 import { inventory as readPartnerInventory } from '../../packages/partner-api/reads'
+import { objectKey } from '../../packages/remote-amazon/archive'
+import { remoteInventoryWorkflow, scheduleRemoteInventory } from '../../packages/remote-amazon/inventory-snapshot'
+import { remoteU4Revision } from '../../packages/remote-amazon/performance'
 
 const now = Date.parse('2026-11-16T10:00:00Z')
 function fixture() {
@@ -75,8 +78,8 @@ function fixture() {
   const objects = new Map<string, string>(),
     cache = new Map<string, unknown>()
   const ARCHIVE = {
-    put: async (key: string, value: string) => {
-      objects.set(key, value)
+    put: async (key: string, value: string | Uint8Array) => {
+      objects.set(key, typeof value === 'string' ? value : new TextDecoder().decode(value))
     },
     get: async (key: string) =>
       objects.has(key)
@@ -120,6 +123,51 @@ function fixture() {
   }))
   return { sqlite, DB, env, step, client, orders, cache, objects, create, store: new SourceStore(DB) }
 }
+
+it('publishes a U4 stock snapshot through the shared source workflow using only device reports and U4 orders', async () => {
+  const f = fixture()
+  try {
+    f.sqlite.exec(readFileSync('migrations/0069_captainbi_connection.sql','utf8'))
+    f.sqlite.exec(`INSERT INTO captainbi_connection(singleton,nonce,ciphertext) VALUES(1,'fixture','fixture');
+      INSERT INTO captainbi_stores(revision,id,seller,site_id,title,country,currency,active,channel_hash,channel_nonce,channel_ciphertext,discovery_attempt)
+      VALUES('fixture',6535,'REMOTESELLER',1,'U4','US','USD',1,'fixture','fixture','fixture',1);`)
+    for (const file of ['0101_remote_amazon.sql','0102_remote_amazon_exports.sql','0104_remote_amazon_reads.sql'])
+      f.sqlite.exec(readFileSync('migrations/' + file,'utf8'))
+    f.sqlite.exec(`INSERT INTO remote_amazon_devices(id,token_hash,seller,marketplace,name,last_seen,protocol_version)
+      VALUES('u4-device','fixture','REMOTESELLER','ATVPDKIKX0DER','Win10',${now},3);
+      INSERT INTO remote_amazon_jobs(id,device_id,kind,status,created_at,window_start,window_end,order_basis,performance_sync)
+      VALUES('fixture-orders','u4-device','orders','ready',${now},'2026-11-10T00:00:00.000Z','2026-11-16T09:57:00.000Z','created',1);`)
+    const insert = f.sqlite.prepare(`INSERT INTO performance_order_lines
+      (seller,connection_revision,order_id,item_id,purchased_at,updated_at,sku,title,quantity,status,cancelled,raw_json,observed_at)
+      VALUES(?,?,'order','item','2026-11-15T18:00:00.000Z','2026-11-15T18:00:00.000Z',?,'title',1,'SHIPPED',0,'{}','2026-11-15T19:00:00.000Z')`)
+    insert.run('REMOTESELLER',remoteU4Revision,'U4-JIT')
+    insert.run('SELLER','u2-fixture','U2-JIT')
+    await configureInventorySource(f.DB,'admin',{enabled:true},now)
+    const run = await scheduleRemoteInventory(f.env,now)
+    expect(run).toMatch(/^remote-u4-inventory-patrol-/)
+
+    vi.mocked(f.step.sleep).mockImplementation(async () => {
+      const task = f.sqlite.prepare("SELECT id,kind FROM remote_amazon_jobs WHERE device_id='u4-device' AND status='pending'").get() as { id:string; kind:string }
+      const content = task.kind === 'inventory'
+        ? 'sku\tafn-fulfillable-quantity\tstore\tfnsku\nU4-JIT\t3\tLow-Cost Store\tX000000004\nU4-JIT\t999\tMAIN\tX000000005\n'
+        : 'seller-sku\tstatus\topen-date\nU4-JIT\tActive\t2026-11-14T10:00:00Z\n'
+      f.objects.set(objectKey(task.id,'fixture'),content)
+      f.sqlite.prepare("UPDATE remote_amazon_jobs SET status='ready',report_id=?,report_hash='fixture',report_source_at='2026-11-16T09:59:00Z' WHERE id=?")
+        .run('AMAZON-' + task.kind,task.id)
+    })
+    await remoteInventoryWorkflow(f.env,run!,f.step)
+    const current = f.sqlite.prepare(`SELECT seller,connection_revision AS revision,inventory_count,listings_count,inventory_report
+      FROM inventory_source_runs WHERE id=? AND state='COMPLETE'`).get(run!)
+    expect(current).toMatchObject({seller:'REMOTESELLER',revision:remoteU4Revision,inventory_count:1,listings_count:1,inventory_report:'AMAZON-inventory'})
+    const stock = await readPartnerInventory(f.DB,{ seller:'REMOTESELLER',amazon_revision:remoteU4Revision }, 'U4-JIT')
+    expect(stock).toMatchObject({ item:{ sku:'U4-JIT',sellable:3,fnsku:'X000000004',listing_status:'active' } })
+    expect(f.sqlite.prepare("SELECT sku FROM inventory_source_qualifications WHERE seller='REMOTESELLER' AND ordered_generation IS NOT NULL").all())
+      .toEqual([{sku:'U4-JIT'}])
+    expect(f.sqlite.prepare("SELECT COUNT(*) AS n FROM inventory_source_current WHERE seller='SELLER'").get()).toMatchObject({n:0})
+    expect(f.sqlite.prepare('SELECT COUNT(*) AS n FROM inventory_automatic_generations').get()).toMatchObject({n:0})
+    expect(f.client.create).not.toHaveBeenCalled()
+  } finally { f.sqlite.close() }
+})
 
 it('defaults disabled and preserves first activation when interval or enablement changes', async () => {
   const f = fixture()

@@ -103,7 +103,7 @@ async function fixture(upgrade = true) {
   const sorting = new OrderSorting({ DB, ARCHIVE }),
     service = new PackOrders({ DB, ARCHIVE })
   const template = new ExcelJS.Workbook()
-  template.addWorksheet('Details')
+  template.addWorksheet('Details').getCell('C1').value = '产品类别'
   template.addWorksheet('Raw')
   const file = {
     name: 'template.xlsx',
@@ -137,6 +137,7 @@ it('archives complete original bytes, sorts server rows, and preserves original 
   expect(await f.service.view(batch.id)).toEqual(batch)
   expect((await f.service.list()).batches.map((b) => b.id)).toContain(batch.id)
 })
+
 it('archives 20,000 orders for one day in ten batches and replays without duplicates', async () => {
   const { db, service } = await fixture()
   for (let batchIndex = 0; batchIndex < 10; batchIndex++) {

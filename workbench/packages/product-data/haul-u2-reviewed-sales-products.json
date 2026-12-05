@@ -1,0 +1,46 @@
+[
+  {
+    "code": "ALUMINUM-ART-20X30",
+    "name": "铝皮画2030",
+    "skus": [
+      "LPYX-2020-045",
+      "LPYX-2020-046",
+      "LPYX-2020-047",
+      "LPYX-2020-048",
+      "LPYX-2020-049",
+      "LPYX-2020-050",
+      "LPYX-2020-051",
+      "LPYX-2020-052",
+      "LPYX-2020-053",
+      "LPYX-2020-054",
+      "LPYX-2020-055"
+    ],
+    "prefixes": [
+      "HUNI-FLPH",
+      "HUNI-FLPH2030",
+      "HUNILPH-2030",
+      "HUNILPH-2030SDJ",
+      "HUNILPH-2030WSJ",
+      "LPNI-2030",
+      "LPXG-2030",
+      "LPXG-X2030",
+      "LPXGCS-2030",
+      "LP-SHU2030",
+      "LPSHU2030",
+      "LP-HENG2030"
+    ]
+  },
+  {
+    "code": "ALUMINUM-ART-20-ROUND",
+    "name": "铝皮画20圆形",
+    "prefixes": [
+      "HUNI-YLPH",
+      "HUNI-YLPH2020",
+      "HUNILPH-2020",
+      "HUNILPH-2020WSJ",
+      "HULP.WT",
+      "LPYX-2020",
+      "NILPHYX-2020"
+    ]
+  }
+]
