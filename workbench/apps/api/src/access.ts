@@ -25,19 +25,42 @@ export function requiredRole(method: string, path: string): Role {
   if (
     (method === 'GET' && path === '/api/inventory-sync/connection/session') ||
     (method === 'POST' && path === '/api/inventory-sync/connection/authorize')
-  ) return 'viewer'
-  if (method === 'POST' && /^\/api\/order-sorting\/runs\/[a-f\d-]{36}\/(?:files|group-picking|group-labels)\/[^/]+$/i.test(path))
+  )
+    return 'viewer'
+  if (
+    method === 'POST' &&
+    /^\/api\/order-sorting\/runs\/[a-f\d-]{36}\/(?:files|group-picking|group-labels)\/[^/]+$/i.test(path)
+  )
     return 'operator'
-  if (method === 'POST' && /^\/api\/order-sorting\/pack\/[a-f\d-]{36}\/factory-package$/i.test(path)) return 'operator'
+  if (method === 'POST' && /^\/api\/order-sorting\/pack\/[a-f\d-]{36}\/factory-package$/i.test(path))
+    return 'operator'
   if (method === 'POST' && path === '/api/order-sorting/pack/manual-import') return 'operator'
-  if (method === 'POST' && /^\/api\/order-sorting\/pack\/days\/[^/]+\/dispatch(?:\/skip)?$/.test(path)) return 'operator'
-  if (/^\/api\/order-sorting\/(?:config|fulfillment-rules(?:\/pending\/[^/]+)?|product-data\/(?:pending-sales|team-prefixes|team-owners|sales-attributions|sku-identities))$/.test(path)) return 'operator'
-  if (/^\/api\/order-sorting\/product-data\/(?:owner-accounts|monthly-costs(?:\/(?:lookup|by-products|import-preview|import))?)$/.test(path)) return 'admin'
-  if(method==='POST'&&/^\/api\/order-sorting\/(preview|picking-preview|run)$/.test(path))return 'operator'
+  if (method === 'POST' && /^\/api\/order-sorting\/pack\/days\/[^/]+\/dispatch(?:\/skip)?$/.test(path))
+    return 'operator'
+  if (
+    /^\/api\/order-sorting\/(?:config|fulfillment-rules(?:\/pending\/[^/]+)?|product-data\/(?:pending-sales|team-prefixes|team-owners|sales-attributions|sku-identities))$/.test(
+      path,
+    )
+  )
+    return 'operator'
+  if (
+    /^\/api\/order-sorting\/product-data\/(?:owner-accounts|monthly-costs(?:\/(?:lookup|by-products|import-preview|import))?)$/.test(
+      path,
+    )
+  )
+    return 'admin'
+  if (method === 'POST' && /^\/api\/order-sorting\/(preview|picking-preview|run)$/.test(path))
+    return 'operator'
   if (method === 'POST' && /^\/api\/weekly-feedback\/(?:run|action)$/.test(path)) return 'operator'
-  if(method === 'POST' && path === '/api/title-audit/preview') return 'viewer'
-  if(method === 'POST' && ['/api/title-audit/run','/api/title-audit/terms'].includes(path)) return 'operator'
-  if (/^\/api\/(?:accounts|connections|group-notifications|inventory-sync|partner-admin)(?:\/|$)/.test(path)) return 'admin'
+  if (method === 'POST' && path === '/api/title-audit/preview') return 'viewer'
+  if (method === 'POST' && ['/api/title-audit/run', '/api/title-audit/terms'].includes(path))
+    return 'operator'
+  if (
+    /^\/api\/(?:accounts|connections|group-notifications|inventory-sync|partner-admin)(?:\/|$)/.test(
+      path,
+    )
+  )
+    return 'admin'
   if (
     method === 'POST' &&
     /^\/api\/assistant\/(?:conversations\/[\da-f-]{36}\/investigations|investigations\/[\da-f-]{36}\/(?:pause|resume|cancel|messages)|investigations\/[\da-f-]{36}\/proposals\/[\da-f-]{36}\/reject)$/i.test(

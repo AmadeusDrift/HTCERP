@@ -2,10 +2,16 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import type { AppEnv } from '../../apps/api/src/bindings'
 import { PublicError } from '../contracts/errors'
-import { type DailySalesReport, dailySalesTeams, dailySalesText, dailySalesWindow, lastSalesDay } from '../store-sales/daily'
-import { salesTeamMembers } from '../store-sales/assignments'
 import { abTeamSalesMessages } from '../store-sales/ab-team'
+import { salesTeamMembers } from '../store-sales/assignments'
 import { renderCTeamSales } from '../store-sales/c-team'
+import {
+  type DailySalesReport,
+  dailySalesTeams,
+  dailySalesText,
+  dailySalesWindow,
+  lastSalesDay,
+} from '../store-sales/daily'
 import { additionalSalesMessages, type DailySalesRun } from '../store-sales/jobs'
 import { customTerms } from '../title-audit/catalog'
 import { buildInspector } from '../title-audit/rules'
@@ -18,9 +24,9 @@ import {
   labels,
   type NotificationGroup,
   type NotificationService,
-  salesServices,
-  salesServiceSql,
   type SalesNotificationService,
+  salesServiceSql,
+  salesServices,
 } from './model'
 
 export const groupNotificationRoutes = new Hono<AppEnv>()
@@ -39,9 +45,16 @@ const specialtySales = {
 } as const
 type SpecialtyService = keyof typeof specialtySales
 
-function renderSpecialtySales(db: D1Database, service: SpecialtyService, report: DailySalesReport, trial = false) {
+function renderSpecialtySales(
+  db: D1Database,
+  service: SpecialtyService,
+  report: DailySalesReport,
+  trial = false,
+) {
   if (service === 'daily-sales-extra') return additionalSalesMessages(db, report, trial)
-  return service === 'daily-sales-c' ? renderCTeamSales(db, report, trial) : abTeamSalesMessages(report, trial)
+  return service === 'daily-sales-c'
+    ? renderCTeamSales(db, report, trial)
+    : abTeamSalesMessages(report, trial)
 }
 const memberNotificationService = z.enum(['feedback', 'infringement'])
 const id = z.uuid()
@@ -98,25 +111,47 @@ groupNotificationRoutes.get('/', async (c) => {
 groupNotificationRoutes.post('/groups', async (c) => {
   const input = read(newGroupInput, await c.req.json().catch(() => null))
   const groupId = crypto.randomUUID()
-  const webhook = 'webhookUrl' in input
-    ? await encryptGroupWebhook(c.env, groupId, input.webhookUrl)
-    : { key: input.webhookKey, nonce: null, ciphertext: null, hint: null }
+  const webhook =
+    'webhookUrl' in input
+      ? await encryptGroupWebhook(c.env, groupId, input.webhookUrl)
+      : { key: input.webhookKey, nonce: null, ciphertext: null, hint: null }
   const db = c.env.DB
-  const add = db.prepare(
-    `INSERT OR IGNORE INTO notification_groups(
+  const add = db
+    .prepare(
+      `INSERT OR IGNORE INTO notification_groups(
       id,name,webhook_key,enabled,webhook_nonce,webhook_ciphertext,webhook_hint
     ) VALUES(?,?,?,?,?,?,?)`,
-  )
-    .bind(groupId, input.name, webhook.key, Number(input.enabled), webhook.nonce, webhook.ciphertext, webhook.hint)
-  const sales = 'extraSales' in input && input.extraSales ? 'daily-sales-extra'
-    : 'abTeamSales' in input && input.abTeamSales ? 'daily-sales-ab'
-    : 'cTeamSales' in input && input.cTeamSales ? 'daily-sales-c'
-    : 'dailySales' in input && input.dailySales ? 'daily-sales' : null
+    )
+    .bind(
+      groupId,
+      input.name,
+      webhook.key,
+      Number(input.enabled),
+      webhook.nonce,
+      webhook.ciphertext,
+      webhook.hint,
+    )
+  const sales =
+    'extraSales' in input && input.extraSales
+      ? 'daily-sales-extra'
+      : 'abTeamSales' in input && input.abTeamSales
+        ? 'daily-sales-ab'
+        : 'cTeamSales' in input && input.cTeamSales
+          ? 'daily-sales-c'
+          : 'dailySales' in input && input.dailySales
+            ? 'daily-sales'
+            : null
   const [added] = await db.batch([
     add,
-    ...(sales ? [db.prepare(`INSERT INTO ${destinationTables[sales]}(singleton,group_id)
+    ...(sales
+      ? [
+          db
+            .prepare(`INSERT INTO ${destinationTables[sales]}(singleton,group_id)
       SELECT 1,id FROM notification_groups WHERE id=?
-      ON CONFLICT(singleton) DO UPDATE SET group_id=excluded.group_id`).bind(groupId)] : []),
+      ON CONFLICT(singleton) DO UPDATE SET group_id=excluded.group_id`)
+            .bind(groupId),
+        ]
+      : []),
   ])
   if (!added.meta.changes) throw new PublicError('CONFLICT', '群名称或 Webhook 已经登记。', 409)
   return c.json({ id: groupId }, 201)
@@ -184,12 +219,23 @@ groupNotificationRoutes.post('/services/:service', async (c) => {
   const group = await groupById(db, groupId)
   if (salesService.safeParse(name).success && !(await dailySalesDestination(db, group, name)))
     throw new PublicError('CONFLICT', '请为销量日报启用使用独立 Webhook 的群机器人。', 409)
-  if (salesService.safeParse(name).success && !(await db.prepare(`SELECT 1 FROM notification_deliveries
-    WHERE service=? AND group_id=? AND trial=1 AND status='sent' LIMIT 1`).bind(name, groupId).first()))
+  if (
+    salesService.safeParse(name).success &&
+    !(await db
+      .prepare(`SELECT 1 FROM notification_deliveries
+    WHERE service=? AND group_id=? AND trial=1 AND status='sent' LIMIT 1`)
+      .bind(name, groupId)
+      .first())
+  )
     throw new PublicError('CONFLICT', '请先完成该群的销量日报试发。', 409)
-  if (await db.prepare(
-    `SELECT 1 FROM notification_routes WHERE service IN (${salesServiceSql}) AND service<>? AND group_id=?`,
-  ).bind(name, groupId).first())
+  if (
+    await db
+      .prepare(
+        `SELECT 1 FROM notification_routes WHERE service IN (${salesServiceSql}) AND service<>? AND group_id=?`,
+      )
+      .bind(name, groupId)
+      .first()
+  )
     throw new PublicError('CONFLICT', '这个机器人已用于销量日报，请选择其他群配置。', 409)
   await db.batch([
     db
@@ -208,36 +254,70 @@ groupNotificationRoutes.post('/services/:service', async (c) => {
   return c.json({ ok: true })
 })
 
-async function dailySalesDestination(db: D1Database, group: NotificationGroup, name: NotificationService = 'daily-sales') {
-  return group.enabled && group.webhook_ciphertext && !(await db.prepare(
-    "SELECT 1 FROM notification_routes WHERE group_id=? AND service<>?",
-  ).bind(group.id, name).first())
+async function dailySalesDestination(
+  db: D1Database,
+  group: NotificationGroup,
+  name: NotificationService = 'daily-sales',
+) {
+  return (
+    group.enabled &&
+    group.webhook_ciphertext &&
+    !(await db
+      .prepare('SELECT 1 FROM notification_routes WHERE group_id=? AND service<>?')
+      .bind(group.id, name)
+      .first())
+  )
 }
 
 function latestDailySales(db: D1Database) {
-  return db.prepare("SELECT report_json FROM daily_sales_runs WHERE status='ready' AND id NOT LIKE 'daily-sales-slot-%' ORDER BY report_date DESC,updated_at DESC LIMIT 1")
+  return db
+    .prepare(
+      "SELECT report_json FROM daily_sales_runs WHERE status='ready' AND id NOT LIKE 'daily-sales-slot-%' ORDER BY report_date DESC,updated_at DESC LIMIT 1",
+    )
     .first<{ report_json: string }>()
 }
 
 groupNotificationRoutes.get('/daily-sales', async (c) => {
   const db = c.env.DB
   const [run, ready, groups, accounts, delivery, target, trial] = await Promise.all([
-    db.prepare("SELECT id,report_date,status,error,updated_at FROM daily_sales_runs WHERE id NOT LIKE 'daily-sales-slot-%' ORDER BY updated_at DESC LIMIT 1")
+    db
+      .prepare(
+        "SELECT id,report_date,status,error,updated_at FROM daily_sales_runs WHERE id NOT LIKE 'daily-sales-slot-%' ORDER BY updated_at DESC LIMIT 1",
+      )
       .first<Omit<DailySalesRun, 'report_json'>>(),
     latestDailySales(db),
     salesTeamMembers(db),
-    db.prepare("SELECT id,username FROM accounts WHERE active=1 AND role IN ('operator','admin') ORDER BY username").all(),
-    db.prepare("SELECT status,error FROM notification_deliveries WHERE service='daily-sales' AND trial=0 ORDER BY created_at DESC LIMIT 1")
+    db
+      .prepare(
+        "SELECT id,username FROM accounts WHERE active=1 AND role IN ('operator','admin') ORDER BY username",
+      )
+      .all(),
+    db
+      .prepare(
+        "SELECT status,error FROM notification_deliveries WHERE service='daily-sales' AND trial=0 ORDER BY created_at DESC LIMIT 1",
+      )
       .first<{ status: string; error: string | null }>(),
-    db.prepare(`SELECT g.id,g.name,g.webhook_hint AS webhookHint,
+    db
+      .prepare(`SELECT g.id,g.name,g.webhook_hint AS webhookHint,
       EXISTS(SELECT 1 FROM notification_routes r WHERE r.service='daily-sales' AND r.group_id=g.id) AS scheduled
-      FROM daily_sales_destination d JOIN notification_groups g ON g.id=d.group_id WHERE d.singleton=1`).first(),
-    db.prepare(`SELECT n.status,n.error FROM notification_deliveries n
+      FROM daily_sales_destination d JOIN notification_groups g ON g.id=d.group_id WHERE d.singleton=1`)
+      .first(),
+    db
+      .prepare(`SELECT n.status,n.error FROM notification_deliveries n
       JOIN daily_sales_destination d ON d.group_id=n.group_id
-      WHERE n.service='daily-sales' AND n.trial=1 ORDER BY n.created_at DESC LIMIT 1`).first(),
+      WHERE n.service='daily-sales' AND n.trial=1 ORDER BY n.created_at DESC LIMIT 1`)
+      .first(),
   ])
-  const report = ready && JSON.parse(ready.report_json) as DailySalesReport
-  return c.json({ run, preview: report ? dailySalesText(report) : null, groups, accounts: accounts.results, delivery, target, trial })
+  const report = ready && (JSON.parse(ready.report_json) as DailySalesReport)
+  return c.json({
+    run,
+    preview: report ? dailySalesText(report) : null,
+    groups,
+    accounts: accounts.results,
+    delivery,
+    target,
+    trial,
+  })
 })
 
 function specialtySalesRunFilter(name: SpecialtyService) {
@@ -247,10 +327,12 @@ function specialtySalesRunFilter(name: SpecialtyService) {
 }
 
 async function latestSpecialtySales(db: D1Database, name: SpecialtyService) {
-  const ready = await db.prepare(`SELECT report_json FROM daily_sales_runs WHERE status='ready'
+  const ready = await db
+    .prepare(`SELECT report_json FROM daily_sales_runs WHERE status='ready'
     ${specialtySalesRunFilter(name)} AND json_type(report_json,?)='array' ORDER BY updated_at DESC LIMIT 1`)
-    .bind('$.' + specialtySales[name].field).first<{ report_json: string }>()
-  return ready ? JSON.parse(ready.report_json) as DailySalesReport : null
+    .bind('$.' + specialtySales[name].field)
+    .first<{ report_json: string }>()
+  return ready ? (JSON.parse(ready.report_json) as DailySalesReport) : null
 }
 
 for (const name of ['daily-sales-c', 'daily-sales-ab', 'daily-sales-extra'] as const) {
@@ -258,16 +340,26 @@ for (const name of ['daily-sales-c', 'daily-sales-ab', 'daily-sales-extra'] as c
     const db = c.env.DB
     const table = destinationTables[name]
     const [run, report, target, trial] = await Promise.all([
-      db.prepare(`SELECT status,error FROM daily_sales_runs WHERE 1=1 ${specialtySalesRunFilter(name)} ORDER BY updated_at DESC LIMIT 1`).first(),
+      db
+        .prepare(
+          `SELECT status,error FROM daily_sales_runs WHERE 1=1 ${specialtySalesRunFilter(name)} ORDER BY updated_at DESC LIMIT 1`,
+        )
+        .first(),
       latestSpecialtySales(db, name),
-      db.prepare(`SELECT g.id,g.name,g.webhook_hint AS webhookHint,
+      db
+        .prepare(`SELECT g.id,g.name,g.webhook_hint AS webhookHint,
         EXISTS(SELECT 1 FROM notification_routes r WHERE r.service=? AND r.group_id=g.id) AS scheduled
-        FROM ${table} d JOIN notification_groups g ON g.id=d.group_id WHERE d.singleton=1`).bind(name).first(),
-      db.prepare(`SELECT CASE WHEN sum(n.status IN ('failed','unknown','cancelled'))>0 THEN 'failed'
+        FROM ${table} d JOIN notification_groups g ON g.id=d.group_id WHERE d.singleton=1`)
+        .bind(name)
+        .first(),
+      db
+        .prepare(`SELECT CASE WHEN sum(n.status IN ('failed','unknown','cancelled'))>0 THEN 'failed'
         WHEN sum(n.status IN ('queued','sending'))>0 THEN 'queued' ELSE 'sent' END status, max(n.error) error
         FROM notification_deliveries n JOIN ${table} d ON d.group_id=n.group_id
         WHERE n.service=? AND n.trial=1
-        GROUP BY substr(n.id,1,61) ORDER BY max(n.created_at) DESC LIMIT 1`).bind(name).first(),
+        GROUP BY substr(n.id,1,61) ORDER BY max(n.created_at) DESC LIMIT 1`)
+        .bind(name)
+        .first(),
     ])
     const messages = report ? await renderSpecialtySales(db, name, report) : null
     const preview = messages?.join('\n\n') ?? null
@@ -276,12 +368,19 @@ for (const name of ['daily-sales-c', 'daily-sales-ab', 'daily-sales-extra'] as c
 }
 
 groupNotificationRoutes.post('/daily-sales/teams', async (c) => {
-  const { team, accountIds } = read(z.object({
-    team: z.enum(dailySalesTeams), accountIds: z.array(z.string().min(1).max(120)).max(50),
-  }).strict(), await c.req.json().catch(() => null))
+  const { team, accountIds } = read(
+    z
+      .object({
+        team: z.enum(dailySalesTeams),
+        accountIds: z.array(z.string().min(1).max(120)).max(50),
+      })
+      .strict(),
+    await c.req.json().catch(() => null),
+  )
   const db = c.env.DB
   const ids = [...new Set(accountIds)]
-  const { results } = await db.prepare(`SELECT a.id,t.team FROM accounts a
+  const { results } = await db
+    .prepare(`SELECT a.id,t.team FROM accounts a
     LEFT JOIN daily_sales_team_members t ON t.account_id=a.id
     WHERE a.active=1 AND a.role IN ('operator','admin')`)
     .all<{ id: string; team: string | null }>()
@@ -307,17 +406,22 @@ groupNotificationRoutes.post('/daily-sales/preview', async (c) => {
     SELECT ?,?,'running',? WHERE NOT EXISTS(
       SELECT 1 FROM daily_sales_runs WHERE status='running' AND report_date=? AND updated_at>?
       AND id NOT LIKE 'daily-sales-slot-%') RETURNING id`)
-    .bind(runId, date, new Date(now).toISOString(), date, cutoff).first()
+    .bind(runId, date, new Date(now).toISOString(), date, cutoff)
+    .first()
   if (!launch) {
-    const active = await c.env.DB.prepare(`SELECT id FROM daily_sales_runs WHERE report_date=? AND id NOT LIKE 'daily-sales-slot-%'
-      ORDER BY updated_at DESC LIMIT 1`).bind(date).first<{ id: string }>()
+    const active =
+      await c.env.DB.prepare(`SELECT id FROM daily_sales_runs WHERE report_date=? AND id NOT LIKE 'daily-sales-slot-%'
+      ORDER BY updated_at DESC LIMIT 1`)
+        .bind(date)
+        .first<{ id: string }>()
     return c.json({ id: active?.id }, 202)
   }
   try {
     await c.env.RUNNER.create({ id: runId, params: { runId } })
   } catch {
     await c.env.DB.prepare("UPDATE daily_sales_runs SET status='failed',error=? WHERE id=?")
-      .bind('日报任务启动失败，请稍后重试。', runId).run()
+      .bind('日报任务启动失败，请稍后重试。', runId)
+      .run()
     throw new PublicError('SOURCE_UNAVAILABLE', '日报任务启动失败，请稍后重试。', 503)
   }
   return c.json({ id: runId }, 202)
@@ -328,25 +432,36 @@ groupNotificationRoutes.post('/groups/:id/trial', async (c) => {
   const group = await groupById(db, read(id, c.req.param('id')))
   if (!group.enabled) throw new PublicError('CONFLICT', '请先启用该群。', 409)
   const input = read(
-    z.union([z.object({ service: salesService }).strict(), z
-      .object({
-        service: memberNotificationService,
-        accountId: z.string().min(1).max(120),
-        sku: z.string().min(1).max(120).optional(),
-      })
-      .strict()]),
+    z.union([
+      z.object({ service: salesService }).strict(),
+      z
+        .object({
+          service: memberNotificationService,
+          accountId: z.string().min(1).max(120),
+          sku: z.string().min(1).max(120).optional(),
+        })
+        .strict(),
+    ]),
     await c.req.json().catch(() => null),
   )
   const runId = 'group-notification-trial-' + crypto.randomUUID()
-  const messages = 'accountId' in input ? [await memberTrial(db, group, input)]
-    : input.service === 'daily-sales' ? [await dailySalesTrial(db, group)] : await specialtySalesTrial(db, group, input.service)
-  await db.batch(messages.map((message, index) => enqueueDelivery(db, {
-    id: index ? `${runId}/${String(index).padStart(4, '0')}` : runId,
-    service: input.service,
-    groupId: group.id,
-    ...message,
-    trial: true,
-  })))
+  const messages =
+    'accountId' in input
+      ? [await memberTrial(db, group, input)]
+      : input.service === 'daily-sales'
+        ? [await dailySalesTrial(db, group)]
+        : await specialtySalesTrial(db, group, input.service)
+  await db.batch(
+    messages.map((message, index) =>
+      enqueueDelivery(db, {
+        id: index ? `${runId}/${String(index).padStart(4, '0')}` : runId,
+        service: input.service,
+        groupId: group.id,
+        ...message,
+        trial: true,
+      }),
+    ),
+  )
   try {
     await c.env.RUNNER.create({ id: runId, params: { runId } })
   } catch {
@@ -415,10 +530,9 @@ async function memberTrial(
         404,
       )
     const inspect = buildInspector(await customTerms(db))
-    content = '【测试】' + infringementText(
-      { ...sample, observed_at: new Date().toISOString(), name: member.name },
-      inspect,
-    )
+    content =
+      '【测试】' +
+      infringementText({ ...sample, observed_at: new Date().toISOString(), name: member.name }, inspect)
   }
   return { accountId: input.accountId, content, image }
 }

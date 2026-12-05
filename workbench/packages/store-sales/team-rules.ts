@@ -1,1 +1,6 @@
-export { matchSkuTeam, salesSkuTeamPrefixes, skuTeamNames, type SkuTeamPrefix } from '../product-data/team-prefixes'
+export {
+  matchSkuTeam,
+  type SkuTeamPrefix,
+  salesSkuTeamPrefixes,
+  skuTeamNames,
+} from '../product-data/team-prefixes'

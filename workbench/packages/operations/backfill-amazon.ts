@@ -1,5 +1,5 @@
-import { PublicError } from '../contracts/errors'
 import { amazonComparisonVersion, needsAmazonLookup } from '../amazon/comparison-policy'
+import { PublicError } from '../contracts/errors'
 import { runAmazonComparison } from './amazon-comparison'
 import { storedResult } from './execution'
 import { getRun, now, type OpsBindings } from './model'

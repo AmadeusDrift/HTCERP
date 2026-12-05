@@ -13,7 +13,10 @@ const salesWindows = []
 let rejectImage = true
 let exemption = 'EXEMPT_UNTIL_EXPIRY_DATE'
 let infringementReason = 'Trademark misuse'
-const samplePng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+xMrkAAAAASUVORK5CYII=', 'base64')
+const samplePng = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+xMrkAAAAASUVORK5CYII=',
+  'base64',
+)
 let assistantModelCalls = 0
 const { publicKey, privateKey } = await generateKeyPair('RS256')
 const issuer = 'https://fixture.cloudflareaccess.com'
@@ -40,34 +43,64 @@ async function fixture(request) {
     assert.equal((await request.formData()).get('refresh_token'), 'fixture-refresh')
     return Response.json({ access_token: 'fixture-access' })
   }
-  if (url.origin === 'https://sellingpartnerapi-na.amazon.com' && url.pathname === '/sales/v1/orderMetrics') {
+  if (
+    url.origin === 'https://sellingpartnerapi-na.amazon.com' &&
+    url.pathname === '/sales/v1/orderMetrics'
+  ) {
     const interval = '2025-11-13T08:00:00.000Z--2025-11-13T15:00:00.000Z'
     assert.equal(url.searchParams.get('interval'), interval)
     assert.equal(url.searchParams.get('amazonProgram'), 'AmazonHaul')
-    return Response.json({ payload: [{ interval, unitCount: 22, orderItemCount: 20, totalSales: { amount: 10, currencyCode: 'USD' } }] })
+    return Response.json({
+      payload: [
+        { interval, unitCount: 22, orderItemCount: 20, totalSales: { amount: 10, currencyCode: 'USD' } },
+      ],
+    })
   }
-  if (url.origin === 'https://sellingpartnerapi-na.amazon.com' && url.pathname === '/orders/2026-01-01/orders') {
+  if (
+    url.origin === 'https://sellingpartnerapi-na.amazon.com' &&
+    url.pathname === '/orders/2026-01-01/orders'
+  ) {
     assert.equal(url.searchParams.get('marketplaceIds'), 'ATVPDKIKX0DER')
     assert.equal(url.searchParams.get('includedData'), null)
     const start = url.searchParams.get('createdAfter')
     const end = url.searchParams.get('createdBefore')
     const entry = (id, skus, programs = ['AMAZON_HAUL']) => ({
-      orderId: id, createdTime: start, programs,
+      orderId: id,
+      createdTime: start,
+      programs,
       salesChannel: { marketplaceId: 'ATVPDKIKX0DER' },
       orderItems: skus.map(([sellerSku, quantityOrdered], index) => ({
-        orderItemId: 'i' + index, quantityOrdered, product: { sellerSku },
+        orderItemId: 'i' + index,
+        quantityOrdered,
+        product: { sellerSku },
       })),
     })
-    const mixed = entry('mixed', [['C-JIT-01', start === '2026-11-12T08:00:00.000Z' ? 2 : 3], ['C-02', 1], ['COLLECTION-J1T-1', 2]])
+    const mixed = entry('mixed', [
+      ['C-JIT-01', start === '2026-11-12T08:00:00.000Z' ? 2 : 3],
+      ['C-02', 1],
+      ['COLLECTION-J1T-1', 2],
+    ])
     if (url.searchParams.has('paginationToken')) {
       assert.equal(url.searchParams.get('paginationToken'), 'fixture-next')
-      return Response.json({ orders: [mixed, entry('second', [
-        ['HUNI-01', 2], ['B.JA-01', 1], ['LAFA-DX-XCAR', 1], ['unassigned', 1],
-      ])] })
+      return Response.json({
+        orders: [
+          mixed,
+          entry('second', [
+            ['HUNI-01', 2],
+            ['B.JA-01', 1],
+            ['LAFA-DX-XCAR', 1],
+            ['unassigned', 1],
+          ]),
+        ],
+      })
     }
     salesWindows.push([start, end])
     return Response.json({
-      orders: [mixed, { ...entry('next-window', [['C-JIT-01', 4]]), createdTime: end }, entry('outside-haul', [['C-03', 20]], [])],
+      orders: [
+        mixed,
+        { ...entry('next-window', [['C-JIT-01', 4]]), createdTime: end },
+        entry('outside-haul', [['C-03', 20]], []),
+      ],
       pagination: { nextToken: 'fixture-next' },
     })
   }
@@ -94,9 +127,21 @@ async function fixture(request) {
             },
           ],
           relationships: [{ marketplaceId: 'ATVPDKIKX0DER', relationships: [] }],
-          ...(recent ? { issues: [{ code: '18146', message: infringementReason, attributeNames: ['item_name'], enforcements: {
-            actions: [{ action: 'CATALOG_ITEM_REMOVED' }], exemption: { status: exemption },
-          } }] } : {}),
+          ...(recent
+            ? {
+                issues: [
+                  {
+                    code: '18146',
+                    message: infringementReason,
+                    attributeNames: ['item_name'],
+                    enforcements: {
+                      actions: [{ action: 'CATALOG_ITEM_REMOVED' }],
+                      exemption: { status: exemption },
+                    },
+                  },
+                ],
+              }
+            : {}),
         },
       ],
     })
@@ -337,7 +382,9 @@ const mf = new Miniflare(
         scriptPath: '.local/dry-jobs/index.js',
         bindings: {
           CONNECTIONS_KEY: 'cd'.repeat(32),
-          WECOM_GROUP_WEBHOOKS: JSON.stringify({ trial: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=fixture-group-1122' }),
+          WECOM_GROUP_WEBHOOKS: JSON.stringify({
+            trial: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=fixture-group-1122',
+          }),
         },
         workflows: { RUNNER: binding, ASSISTANT_RUNNER: assistantBinding },
       },
@@ -523,21 +570,35 @@ try {
   }
   const ownerCookie = await loginCookie('owner')
   const admin = async (path, body) => {
-    const response = body === undefined
-      ? await secure.fetch(site + '/api' + path, { headers: { Cookie: ownerCookie } })
-      : await json(path, body, ownerCookie)
+    const response =
+      body === undefined
+        ? await secure.fetch(site + '/api' + path, { headers: { Cookie: ownerCookie } })
+        : await json(path, body, ownerCookie)
     const data = await response.json()
     assert.ok(response.ok, JSON.stringify(data))
     return data
   }
   const group = await admin('/group-notifications/groups', { name: '验收测试群', webhookKey: 'trial' })
-  await db.prepare("INSERT INTO accounts(id,username,role,salt,password_hash) VALUES('wecom-operator','Peter','operator','','')").run()
+  await db
+    .prepare(
+      "INSERT INTO accounts(id,username,role,salt,password_hash) VALUES('wecom-operator','Peter','operator','','')",
+    )
+    .run()
   await admin('/weekly-feedback/wecom-member', { accountId: 'wecom-operator', userid: 'wecom_peter' })
-  await admin(`/group-notifications/groups/${group.id}/members`, { accountId: 'wecom-operator', enabled: true })
-  const trial = await admin(`/group-notifications/groups/${group.id}/trial`, {
-    service: 'infringement', accountId: 'wecom-operator', sku: 'WEEKLY-001',
+  await admin(`/group-notifications/groups/${group.id}/members`, {
+    accountId: 'wecom-operator',
+    enabled: true,
   })
-  assert.match((await db.prepare('SELECT content FROM notification_deliveries WHERE id=?').bind(trial.id).first()).content, /商品标题：Printed Mug/)
+  const trial = await admin(`/group-notifications/groups/${group.id}/trial`, {
+    service: 'infringement',
+    accountId: 'wecom-operator',
+    sku: 'WEEKLY-001',
+  })
+  assert.match(
+    (await db.prepare('SELECT content FROM notification_deliveries WHERE id=?').bind(trial.id).first())
+      .content,
+    /商品标题：Printed Mug/,
+  )
   let delivery
   for (let attempt = 0; attempt < 100; attempt++) {
     const { deliveries } = await admin(`/group-notifications/groups/${group.id}/deliveries`)
@@ -545,12 +606,20 @@ try {
     if (delivery?.phase === 'image' && delivery?.error) break
     await delay(100)
   }
-  assert.equal(delivery?.status, 'queued', JSON.stringify({ delivery, calls: calls.slice(-8), wecomMessages }))
+  assert.equal(
+    delivery?.status,
+    'queued',
+    JSON.stringify({ delivery, calls: calls.slice(-8), wecomMessages }),
+  )
   assert.equal(wecomMessages.length, 2)
   assert.deepEqual(wecomMessages[0].text.mentioned_list, ['wecom_peter'])
   assert.match(wecomMessages[0].text.content, /SKU：WEEKLY-001/)
   assert.deepEqual(wecomMessages[1], {
-    msgtype: 'image', image: { base64: samplePng.toString('base64'), md5: createHash('md5').update(samplePng).digest('hex') },
+    msgtype: 'image',
+    image: {
+      base64: samplePng.toString('base64'),
+      md5: createHash('md5').update(samplePng).digest('hex'),
+    },
   })
   const { RUNNER } = await mf.getBindings('jobs')
   const tick = Date.now()
@@ -566,13 +635,23 @@ try {
     assert.fail('Group notification scan did not complete')
   }
   await runScan(tick)
-  assert.deepEqual(wecomMessages.map((message) => message.msgtype), ['text', 'image', 'image'])
+  assert.deepEqual(
+    wecomMessages.map((message) => message.msgtype),
+    ['text', 'image', 'image'],
+  )
   assert.deepEqual(wecomMessages[2], wecomMessages[1])
-  assert.equal((await admin(`/group-notifications/groups/${group.id}/deliveries`)).deliveries[0].status, 'sent')
+  assert.equal(
+    (await admin(`/group-notifications/groups/${group.id}/deliveries`)).deliveries[0].status,
+    'sent',
+  )
   const infringement = await admin('/group-notifications/infringements')
   assert.equal(infringement.rows[0].asin, 'B000000001')
   assert.equal(infringement.scan.error, null)
-  await admin('/weekly-feedback/assign', { run: weekly.id, sku: 'WEEKLY-001', accountId: 'wecom-operator' })
+  await admin('/weekly-feedback/assign', {
+    run: weekly.id,
+    sku: 'WEEKLY-001',
+    accountId: 'wecom-operator',
+  })
   await admin('/group-notifications/services/infringement', { groupId: group.id })
   await runScan(tick + 30 * 60000)
   assert.equal(wecomMessages.length, 3)
@@ -581,30 +660,52 @@ try {
   assert.equal(wecomMessages.length, 3)
   infringementReason = 'Trademark misuse in the title'
   await runScan(tick + 60 * 60000)
-  assert.deepEqual(wecomMessages.map((message) => message.msgtype), ['text', 'image', 'image', 'text', 'image'])
+  assert.deepEqual(
+    wecomMessages.map((message) => message.msgtype),
+    ['text', 'image', 'image', 'text', 'image'],
+  )
   assert.match(wecomMessages[3].text.content, /涉及运营：Peter/)
   assert.match(wecomMessages[3].text.content, /亚马逊原文：Trademark misuse in the title/)
   assert.match(wecomMessages[3].text.content, /亚马逊位置字段：商品标题（item_name）/)
   assert.equal((await admin('/group-notifications')).groups[0].webhookHint, '1122')
   await admin('/group-notifications/daily-sales/teams', { team: 'c', accountIds: ['wecom-operator'] })
-  await db.prepare(`INSERT INTO accounts(id,username,role,salt,password_hash)
-    VALUES('test-nick','Nick','operator','',''),('test-jack','Jack','operator','','')`).run()
-  await db.prepare(`INSERT INTO weekly_feedback_owner_rules VALUES
+  await db
+    .prepare(`INSERT INTO accounts(id,username,role,salt,password_hash)
+    VALUES('test-nick','Nick','operator','',''),('test-jack','Jack','operator','','')`)
+    .run()
+  await db
+    .prepare(`INSERT INTO weekly_feedback_owner_rules VALUES
     ('SELLERA','ATVPDKIKX0DER','prefix','C-',0,'wecom-operator','wecom-operator'),
     ('SELLERA','ATVPDKIKX0DER','prefix','HUNI',1,'test-nick','wecom-operator'),
-    ('SELLERA','ATVPDKIKX0DER','contains_suffix','.JA-',1,'test-jack','wecom-operator')`).run()
+    ('SELLERA','ATVPDKIKX0DER','contains_suffix','.JA-',1,'test-jack','wecom-operator')`)
+    .run()
   await admin('/group-notifications/daily-sales/teams', { team: 'a', accountIds: ['test-nick'] })
   await admin('/group-notifications/daily-sales/teams', { team: 'b', accountIds: ['test-jack'] })
-  await db.prepare("INSERT INTO daily_sales_sku_teams(sku,team) VALUES ('LAFA-DX-XCAR','a') ON CONFLICT DO NOTHING").run()
-  assert.equal((await json('/group-notifications/daily-sales/teams', {
-    team: 'a', accountIds: ['test-nick', 'test-jack'],
-  }, ownerCookie)).status, 409)
+  await db
+    .prepare(
+      "INSERT INTO daily_sales_sku_teams(sku,team) VALUES ('LAFA-DX-XCAR','a') ON CONFLICT DO NOTHING",
+    )
+    .run()
+  assert.equal(
+    (
+      await json(
+        '/group-notifications/daily-sales/teams',
+        {
+          team: 'a',
+          accountIds: ['test-nick', 'test-jack'],
+        },
+        ownerCookie,
+      )
+    ).status,
+    409,
+  )
   const mainAPI = await mf.getWorker('api')
   const registerSales = await mainAPI.fetch(site + '/api/group-notifications/groups', {
     method: 'POST',
     headers: { Origin: site, 'Content-Type': 'application/json', Cookie: ownerCookie },
     body: JSON.stringify({
-      name: '销量验收群', webhookUrl: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=fixture-sales-3344',
+      name: '销量验收群',
+      webhookUrl: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=fixture-sales-3344',
       dailySales: true,
     }),
   })
@@ -612,30 +713,52 @@ try {
   const sales = await registerSales.json()
   assert.equal((await admin('/group-notifications/daily-sales')).target.id, sales.id)
   assert.equal((await admin('/group-notifications/daily-sales')).target.scheduled, 0)
-  assert.equal((await json('/group-notifications/services/daily-sales', { groupId: sales.id }, ownerCookie)).status, 409)
-  assert.equal((await json('/group-notifications/services/daily-sales', { groupId: group.id }, ownerCookie)).status, 409)
+  assert.equal(
+    (await json('/group-notifications/services/daily-sales', { groupId: sales.id }, ownerCookie)).status,
+    409,
+  )
+  assert.equal(
+    (await json('/group-notifications/services/daily-sales', { groupId: group.id }, ownerCookie)).status,
+    409,
+  )
   const salesDate = '2026-11-13'
-  const salesCredentials = await db.prepare("SELECT nonce FROM connection_credentials WHERE provider='amazon'").first()
-  const salesRevision = createHash('sha256').update(JSON.stringify([
-    salesCredentials.nonce, 'fixture-id', 'fixture-secret', 'fixture-refresh',
-  ])).digest('hex')
+  const salesCredentials = await db
+    .prepare("SELECT nonce FROM connection_credentials WHERE provider='amazon'")
+    .first()
+  const salesRevision = createHash('sha256')
+    .update(JSON.stringify([salesCredentials.nonce, 'fixture-id', 'fixture-secret', 'fixture-refresh']))
+    .digest('hex')
   const cacheStart = '2026-11-13T08:00:00.000Z'
   const cacheEnd = '2026-11-14T08:00:00.000Z'
-  await db.prepare("INSERT INTO performance_sync_state VALUES('SELLERA',?,?,?,?)")
-    .bind(salesRevision, cacheStart, cacheEnd, cacheEnd).run()
+  await db
+    .prepare("INSERT INTO performance_sync_state VALUES('SELLERA',?,?,?,?)")
+    .bind(salesRevision, cacheStart, cacheEnd, cacheEnd)
+    .run()
   const cachedLine = db.prepare(`INSERT INTO performance_order_lines
     (seller,connection_revision,order_id,item_id,purchased_at,updated_at,sku,title,quantity,cancelled,raw_json,observed_at)
     VALUES('SELLERA',?,'cached-order',?,?,?,?,'Fixture product',?,0,'{}',?)`)
-  await db.batch([
-    ['C-JIT-01', 3], ['C-02', 1], ['COLLECTION-J1T-1', 2], ['HUNI-01', 2],
-    ['B.JA-01', 1], ['LAFA-DX-XCAR', 1], ['unassigned', 1],
-  ].map(([sku, quantity], index) => cachedLine.bind(salesRevision, String(index), cacheStart, cacheStart, sku, quantity, cacheEnd)))
+  await db.batch(
+    [
+      ['C-JIT-01', 3],
+      ['C-02', 1],
+      ['COLLECTION-J1T-1', 2],
+      ['HUNI-01', 2],
+      ['B.JA-01', 1],
+      ['LAFA-DX-XCAR', 1],
+      ['unassigned', 1],
+    ].map(([sku, quantity], index) =>
+      cachedLine.bind(salesRevision, String(index), cacheStart, cacheStart, sku, quantity, cacheEnd),
+    ),
+  )
   const beforeSales = salesWindows.length
   async function runSales(mode) {
     const salesTick = Date.parse(mode === 'slot' ? '2026-11-13T15:00:00Z' : '2026-11-14T08:00:00Z')
-    const id = mode === 'auto' ? 'daily-sales-auto-' + salesDate
-      : mode === 'slot' ? 'daily-sales-slot-' + salesTick
-        : 'daily-sales-preview-' + salesDate + '-00000000-0000-4000-8000-000000000002'
+    const id =
+      mode === 'auto'
+        ? 'daily-sales-auto-' + salesDate
+        : mode === 'slot'
+          ? 'daily-sales-slot-' + salesTick
+          : 'daily-sales-preview-' + salesDate + '-00000000-0000-4000-8000-000000000002'
     if (mode === 'auto') {
       const jobs = await mf.getWorker('jobs')
       await jobs.scheduled({ scheduledTime: salesTick + 10 * 60000, cron: '*/5 * * * *' })
@@ -656,40 +779,69 @@ try {
   assert.deepEqual(salesMessages, [])
   const salesReport = await admin('/group-notifications/daily-sales')
   assert.equal(salesReport.run.status, 'ready')
-  assert.match(salesReport.preview, /^【美国站 Haul U2 销量日报】2026-11-13（美西）\nHaul U2 总计｜11 件\n　└ 其中 JIT｜5 件（45.5%）/)
+  assert.match(
+    salesReport.preview,
+    /^【美国站 Haul U2 销量日报】2026-11-13（美西）\nHaul U2 总计｜11 件\n　└ 其中 JIT｜5 件（45.5%）/,
+  )
   assert.match(salesReport.preview, /　　A 组｜3 件（27.3%）｜含 JIT 0 件（组内 0.0%，占总 JIT 0.0%）/)
   assert.match(salesReport.preview, /　　B 组｜1 件（9.1%）｜含 JIT 0 件（组内 0.0%，占总 JIT 0.0%）/)
   assert.match(salesReport.preview, /　　C 组｜4 件（36.4%）｜含 JIT 3 件（组内 75.0%，占总 JIT 60.0%）/)
   assert.match(salesReport.preview, /　　集美｜2 件（18\.2%）｜占总 JIT 40\.0%/)
   assert.match(salesReport.preview, /　　未归类｜1 件（9.1%）/)
-  const salesTrial = await admin(`/group-notifications/groups/${sales.id}/trial`, { service: 'daily-sales' })
+  const salesTrial = await admin(`/group-notifications/groups/${sales.id}/trial`, {
+    service: 'daily-sales',
+  })
   for (let attempt = 0; attempt < 120; attempt++) {
     if ((await admin('/group-notifications/daily-sales')).trial?.status === 'sent') break
     await delay(100)
   }
-  assert.deepEqual(salesMessages.splice(0), [{
-    msgtype: 'text', text: { content: '【测试】' + salesReport.preview, mentioned_list: ['@all'] },
-  }])
-  const trialRow = await db.prepare('SELECT trial FROM notification_deliveries WHERE id=?').bind(salesTrial.id).first()
+  assert.deepEqual(salesMessages.splice(0), [
+    {
+      msgtype: 'text',
+      text: { content: '【测试】' + salesReport.preview, mentioned_list: ['@all'] },
+    },
+  ])
+  const trialRow = await db
+    .prepare('SELECT trial FROM notification_deliveries WHERE id=?')
+    .bind(salesTrial.id)
+    .first()
   assert.equal(trialRow.trial, 1)
   await admin('/group-notifications/services/daily-sales', { groupId: sales.id })
-  await db.prepare(`INSERT INTO daily_sales_year_baselines
+  await db
+    .prepare(`INSERT INTO daily_sales_year_baselines
     (sale_date,hours,source,source_ref,quantity,start_at,end_at,imported_at) VALUES
     ('2025-11-13',24,'workbook','unverified',999,NULL,NULL,'2026-11-13T08:00:00.000Z'),
-    ('2025-11-13',24,'amazon-orders','fixture',8,'2025-11-13T08:00:00.000Z','2025-11-14T08:00:00.000Z','2026-11-13T08:00:00.000Z')`).run()
+    ('2025-11-13',24,'amazon-orders','fixture',8,'2025-11-13T08:00:00.000Z','2025-11-14T08:00:00.000Z','2026-11-13T08:00:00.000Z')`)
+    .run()
   const cachedReport = {
-    seller: 'SELLERA', haul: { units: 10 }, jit: { units: 4 }, jimei: { includedInJit: true },
+    seller: 'SELLERA',
+    haul: { units: 10 },
+    jit: { units: 4 },
+    jimei: { includedInJit: true },
     window: { start: '2026-11-12T08:00:00.000Z', end: '2026-11-13T08:00:00.000Z' },
   }
-  const persistSales = db.prepare(`INSERT INTO daily_sales_runs(id,report_date,status,report_json,updated_at)
+  const persistSales =
+    db.prepare(`INSERT INTO daily_sales_runs(id,report_date,status,report_json,updated_at)
     VALUES(?,'2026-11-12','ready',?,'2026-11-13T08:05:00.000Z')`)
   await persistSales.bind('daily-sales-auto-2026-11-12', JSON.stringify(cachedReport)).run()
-  await persistSales.bind('daily-sales-slot-' + Date.parse('2026-11-12T15:00:00Z'), JSON.stringify(cachedReport)).run()
-  await persistSales.bind('daily-sales-slot-' + Date.parse('2025-11-13T15:00:00Z'), JSON.stringify({
-    ...cachedReport, haul: { units: 8 },
-    window: { start: '2025-11-13T08:00:00.000Z', end: '2025-11-13T15:00:00.000Z' },
-  })).run()
-  assert.equal((await json('/group-notifications/services/infringement', { groupId: sales.id }, ownerCookie)).status, 409)
+  await persistSales
+    .bind('daily-sales-slot-' + Date.parse('2026-11-12T15:00:00Z'), JSON.stringify(cachedReport))
+    .run()
+  await persistSales
+    .bind(
+      'daily-sales-slot-' + Date.parse('2025-11-13T15:00:00Z'),
+      JSON.stringify({
+        ...cachedReport,
+        haul: { units: 8 },
+        window: { start: '2025-11-13T08:00:00.000Z', end: '2025-11-13T15:00:00.000Z' },
+      }),
+    )
+    .run()
+  assert.equal(
+    (await json('/group-notifications/services/infringement', { groupId: sales.id }, ownerCookie))
+      .status,
+    409,
+  )
   const beforeAuto = salesWindows.length
   await runSales('auto')
   assert.equal(salesWindows.length, beforeAuto)
@@ -708,7 +860,10 @@ try {
   const beforeSlot = salesWindows.length
   await runSales('slot')
   assert.equal(salesMessages.length, 5)
-  assert.match(cumulative, /^【美国站 Haul U2 时段销量】\n2026-11-13 16:00 至 2026-11-14 16:00（北京时间）\nHaul U2 总计｜11 件（比昨天同期增加 10\.0%，比去年同期增加 37\.5%）/)
+  assert.match(
+    cumulative,
+    /^【美国站 Haul U2 时段销量】\n2026-11-13 16:00 至 2026-11-14 16:00（北京时间）\nHaul U2 总计｜11 件（比昨天同期增加 10\.0%，比去年同期增加 37\.5%）/,
+  )
   assert.match(cumulative, /其中 JIT｜5 件（45\.5%）（比昨天同期增加 25\.0%）/)
   assert.match(cumulative, /　　集美｜2 件（18\.2%）｜占总 JIT 40\.0%/)
   assert.ok(Buffer.byteLength(cumulative) < 2048)
@@ -717,12 +872,23 @@ try {
   assert.match(salesMessages[2].text.content, /^【销量排行榜｜美国站 Haul U2 · 全商品 TOP 30】/)
   assert.match(salesMessages[2].text.content, /全店销量：11 件/)
   assert.deepEqual(salesMessages[3], {
-    msgtype: 'text', text: { content: salesReport.preview },
+    msgtype: 'text',
+    text: { content: salesReport.preview },
   })
   assert.equal(salesWindows.length, beforeSlot)
-  assert.match(salesMessages[4].text.content, /^【美国站 Haul U2 时段销量】\n2026-11-13 16:00 至 2026-11-13 23:00（北京时间）\nHaul U2 总计｜11 件（昨天同期暂无数据，比去年同期增加 37\.5%）/)
-  assert.equal(await db.prepare("SELECT quantity FROM daily_sales_year_baselines WHERE sale_date='2025-11-13' AND hours=7").first(), null)
-  assert.equal(calls.filter(path => path === '/sales/v1/orderMetrics').length, 0)
+  assert.match(
+    salesMessages[4].text.content,
+    /^【美国站 Haul U2 时段销量】\n2026-11-13 16:00 至 2026-11-13 23:00（北京时间）\nHaul U2 总计｜11 件（昨天同期暂无数据，比去年同期增加 37\.5%）/,
+  )
+  assert.equal(
+    await db
+      .prepare(
+        "SELECT quantity FROM daily_sales_year_baselines WHERE sale_date='2025-11-13' AND hours=7",
+      )
+      .first(),
+    null,
+  )
+  assert.equal(calls.filter((path) => path === '/sales/v1/orderMetrics').length, 0)
   assert.match(salesMessages[4].text.content, /其中 JIT｜5 件（45\.5%）（昨天同期暂无数据）/)
   assert.doesNotMatch(salesMessages[4].text.content, /销量日报】/)
   assert.deepEqual(salesMessages[4].text.mentioned_list, ['@all'])
@@ -731,16 +897,41 @@ try {
   assert.equal(afterSlot.preview, salesReport.preview)
   const skuIdentityPath = '/order-sorting/product-data/sku-identities'
   const registered = await admin(skuIdentityPath, {
-    code: 'COASTER-ROUND', name: '圆形杯垫', revision: 0, skus: ['sample-sku-1', 'OTHER-SKU-2'], prefixes: ['SAMPLE'],
+    code: 'COASTER-ROUND',
+    name: '圆形杯垫',
+    revision: 0,
+    skus: ['sample-sku-1', 'OTHER-SKU-2'],
+    prefixes: ['SAMPLE'],
   })
   assert.deepEqual(registered, {
-    code: 'COASTER-ROUND', name: '圆形杯垫', revision: 1, skus: ['SAMPLE-SKU-1', 'OTHER-SKU-2'], prefixes: ['SAMPLE'],
+    code: 'COASTER-ROUND',
+    name: '圆形杯垫',
+    revision: 1,
+    skus: ['SAMPLE-SKU-1', 'OTHER-SKU-2'],
+    prefixes: ['SAMPLE'],
   })
-  assert.equal((await json(skuIdentityPath, {
-    code: 'DIFFERENT', name: '另一款', revision: 0, skus: ['OTHER-SKU-2'], prefixes: [],
-  }, ownerCookie)).status, 409)
+  assert.equal(
+    (
+      await json(
+        skuIdentityPath,
+        {
+          code: 'DIFFERENT',
+          name: '另一款',
+          revision: 0,
+          skus: ['OTHER-SKU-2'],
+          prefixes: [],
+        },
+        ownerCookie,
+      )
+    ).status,
+    409,
+  )
   assert.equal((await admin(skuIdentityPath)).length, 1)
-  assert.equal((await admin(skuIdentityPath, { ...registered, name: '圆形木质杯垫', skus: ['OTHER-SKU-2'] })).revision, 2)
+  assert.equal(
+    (await admin(skuIdentityPath, { ...registered, name: '圆形木质杯垫', skus: ['OTHER-SKU-2'] }))
+      .revision,
+    2,
+  )
   assert.equal((await json(skuIdentityPath, registered, ownerCookie)).status, 409)
   assert.deepEqual((await admin(skuIdentityPath))[0].skus, ['OTHER-SKU-2'])
   const created = await json(

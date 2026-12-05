@@ -6,10 +6,10 @@ import {
   type ProductImage,
   ProductImages,
 } from '../product-images/service'
-import type { SortGroup } from './rules'
-import type { OrderOutputBatch } from './pack-types'
 import { orderOutputScope } from './output-scope'
+import type { OrderOutputBatch } from './pack-types'
 import { exportPickingSheet, pickingFilename, pickingMime } from './picking-workbook'
+import type { SortGroup } from './rules'
 
 export class PickingSheets {
   private images: ProductImages
@@ -102,7 +102,9 @@ export class PickingSheets {
       group = batch.plan?.groups.find((g) => g.name === name)
     if (!group) throw new PublicError('NOT_FOUND', '没有找到该分组。', 404)
     if (cachedOnly) {
-      const file = await new PrivateFileCache(this.env).read(await this.key(scope, batch.id, group, batch.date))
+      const file = await new PrivateFileCache(this.env).read(
+        await this.key(scope, batch.id, group, batch.date),
+      )
       if (!file) throw new PublicError('PICKING_UNAVAILABLE', '带图备货单尚未生成，请重试生成。', 503)
       return pickingResponse(file.bytes, pickingFilename(group))
     }

@@ -21,8 +21,14 @@ it('automatically splits valid large Receive CSVs into deterministic files with 
   const inspect = runInNewContext(
     readFileSync(new URL('preflight.js', directory), 'utf8') + '\nInventoryFiles.inspect',
     { File, TextDecoder, TextEncoder, crypto: webcrypto },
-  ) as (file: File, mode: string) => Promise<{
-    rows: number; hash: string; issueCount: number; parts?: { file: File; rows: number; hash: string }[]
+  ) as (
+    file: File,
+    mode: string,
+  ) => Promise<{
+    rows: number
+    hash: string
+    issueCount: number
+    parts?: { file: File; rows: number; hash: string }[]
   }>
   const header = (await receiveFile(rows)).csv.split('\r\n')[0]
   const record = 'Default,"SKU,quoted ""name""",1,GOOD,,'
@@ -94,7 +100,10 @@ function harness(state: State = {}, allowLocalTest = false) {
       }
     if (!url.endsWith('/pair') && authStatus) return { ok: false, status: authStatus }
     if (url.endsWith('/heartbeat'))
-      return { ok: true, json: async () => ({ mode: heartbeatMode, status: 'ACTIVE', capability: heartbeatCapability }) }
+      return {
+        ok: true,
+        json: async () => ({ mode: heartbeatMode, status: 'ACTIVE', capability: heartbeatCapability }),
+      }
     if (url.endsWith('/work')) return { ok: true, json: async () => ({ job: work }) }
     if (url.endsWith('/results')) {
       results.push(JSON.parse(options.body))
@@ -137,14 +146,23 @@ function harness(state: State = {}, allowLocalTest = false) {
     mode: (value: string) => {
       heartbeatMode = value
     },
-    capability: (value: string) => { heartbeatCapability = value },
+    capability: (value: string) => {
+      heartbeatCapability = value
+    },
   }
 }
 it('checks Pack order connection health without requesting any inventory work or sending results', async () => {
-  const h = harness({ 'sf-erp-v2': { baseUrl: 'https://htcerp.app', token: 'scoped-token', deviceId: 'orders-device', capability: 'pack_orders' } })
+  const h = harness({
+    'sf-erp-v2': {
+      baseUrl: 'https://htcerp.app',
+      token: 'scoped-token',
+      deviceId: 'orders-device',
+      capability: 'pack_orders',
+    },
+  })
   h.capability('pack_orders')
   expect(await h.connector.poll()).toMatchObject({ connected: true, mode: 'PACK_ORDERS', error: '' })
-  expect(h.calls.map(call => new URL(call.url).pathname)).toEqual(['/api/inventory-device/heartbeat'])
+  expect(h.calls.map((call) => new URL(call.url).pathname)).toEqual(['/api/inventory-device/heartbeat'])
   expect(h.results).toEqual([])
 })
 const pair = (h: ReturnType<typeof harness>, baseUrl = 'https://htcerp.app') =>

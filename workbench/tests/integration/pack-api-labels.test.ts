@@ -1,9 +1,9 @@
-import { streamPackLabelResult } from '../../packages/order-sorting/pack-routes'
 import { createHash } from 'node:crypto'
 import { PDFDocument } from 'pdf-lib'
 import { expect, it, vi } from 'vitest'
 import { connectionDigest } from '../../packages/inventory-sync/connection'
 import { PackApiLabels } from '../../packages/order-sorting/pack-api-labels'
+import { streamPackLabelResult } from '../../packages/order-sorting/pack-routes'
 import type { PackBatch } from '../../packages/order-sorting/pack-types'
 import { sortOrders } from '../../packages/order-sorting/rules'
 
@@ -11,8 +11,8 @@ async function fixture() {
   const scope = { sellerAccountId: 'seller', marketplaceId: 'ATVPDKIKX0DER', warehouseCode: 'A1C5' }
   let storedScope = await connectionDigest(JSON.stringify(Object.values(scope)))
   const objects = new Map<string, Uint8Array>()
-  const reads: string[]=[]
-  const etag=(bytes:Uint8Array)=>createHash('sha256').update(bytes).digest('hex')
+  const reads: string[] = []
+  const etag = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
   objects.set('product-labels/eu-rep-ceramic-80mm-v1.pdf', new Uint8Array([1, 2, 3]))
   const env = {
     DB: {
@@ -22,7 +22,10 @@ async function fixture() {
       }),
     },
     ARCHIVE: {
-      head: async(key:string)=>{const b=objects.get(key);return b?{size:b.length,etag:etag(b)}:null},
+      head: async (key: string) => {
+        const b = objects.get(key)
+        return b ? { size: b.length, etag: etag(b) } : null
+      },
       get: async (key: string) => {
         reads.push(key)
         const bytes = objects.get(key)
@@ -42,7 +45,7 @@ async function fixture() {
             ? new TextEncoder().encode(bytes)
             : new Uint8Array(bytes instanceof Uint8Array ? bytes : bytes).slice(),
         )
-        return {etag:etag(objects.get(key)!)}
+        return { etag: etag(objects.get(key)!) }
       },
     },
   }
@@ -90,7 +93,8 @@ async function fixture() {
   })
   const service = new PackApiLabels(env as never, generate)
   return {
-    objects, reads,
+    objects,
+    reads,
     batch,
     generate,
     service,
@@ -164,21 +168,28 @@ it('splits groups exceeding 1000 labels without losing quantities or order', asy
   expect((await PDFDocument.load(bytes)).getPageCount()).toBe(1001)
 })
 
-it('checks history readiness without downloading cached PDF bodies', async()=>{
- const f=await fixture();await f.service.prepare(f.batch);f.reads.length=0
- expect((await f.service.view(f.batch)).state).toBe('READY')
- expect(f.reads.filter(key=>key.startsWith('order-sorting/pack/api-labels/')&&key.endsWith('.pdf'))).toEqual([])
+it('checks history readiness without downloading cached PDF bodies', async () => {
+  const f = await fixture()
+  await f.service.prepare(f.batch)
+  f.reads.length = 0
+  expect((await f.service.view(f.batch)).state).toBe('READY')
+  expect(
+    f.reads.filter((key) => key.startsWith('order-sorting/pack/api-labels/') && key.endsWith('.pdf')),
+  ).toEqual([])
 })
 
-it('sends response headers and JSON whitespace before slow label generation finishes', async()=>{
- const f=await fixture();let finish!:(batch:PackBatch)=>void
- const pending=new Promise<PackBatch>(resolve=>{finish=resolve})
- const response=streamPackLabelResult(()=>pending)
- const reader=response.body!.getReader()
- const first=await reader.read()
- expect(new TextDecoder().decode(first.value).trim()).toBe('')
- finish(f.batch)
- const last=await reader.read()
- expect(JSON.parse(new TextDecoder().decode(last.value)).id).toBe(f.batch.id)
- expect((await reader.read()).done).toBe(true)
+it('sends response headers and JSON whitespace before slow label generation finishes', async () => {
+  const f = await fixture()
+  let finish!: (batch: PackBatch) => void
+  const pending = new Promise<PackBatch>((resolve) => {
+    finish = resolve
+  })
+  const response = streamPackLabelResult(() => pending)
+  const reader = response.body!.getReader()
+  const first = await reader.read()
+  expect(new TextDecoder().decode(first.value).trim()).toBe('')
+  finish(f.batch)
+  const last = await reader.read()
+  expect(JSON.parse(new TextDecoder().decode(last.value)).id).toBe(f.batch.id)
+  expect((await reader.read()).done).toBe(true)
 })

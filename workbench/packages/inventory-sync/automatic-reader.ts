@@ -27,37 +27,57 @@ export function amazonAutomaticReader(
     const { credentials: c } = await sourceConnection(env, identity)
     if (!c.SP_CLIENT_ID || !c.SP_CLIENT_SECRET || !c.SP_REFRESH_TOKEN)
       throw Error('SOURCE_CONNECTION_INCOMPLETE')
-    async function authenticate(credentials: typeof c & {
-      SP_CLIENT_ID: string; SP_CLIENT_SECRET: string; SP_REFRESH_TOKEN: string
-    }) {
-      if (bulk && request === defaultRequest && cachedToken?.revision === identity.revision
-        && Date.now() < cachedToken.expiresAt) return cachedToken.value
+    async function authenticate(
+      credentials: typeof c & {
+        SP_CLIENT_ID: string
+        SP_CLIENT_SECRET: string
+        SP_REFRESH_TOKEN: string
+      },
+    ) {
+      if (
+        bulk &&
+        request === defaultRequest &&
+        cachedToken?.revision === identity.revision &&
+        Date.now() < cachedToken.expiresAt
+      )
+        return cachedToken.value
       const auth = await request('https://api.amazon.com/auth/o2/token', {
-      method: 'POST',
-      body: new URLSearchParams({
-        grant_type: 'refresh_token',
-        client_id: credentials.SP_CLIENT_ID,
-        client_secret: credentials.SP_CLIENT_SECRET,
-        refresh_token: credentials.SP_REFRESH_TOKEN,
-      }),
-      redirect: 'manual',
-      signal: AbortSignal.timeout(15000),
-    })
+        method: 'POST',
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          client_id: credentials.SP_CLIENT_ID,
+          client_secret: credentials.SP_CLIENT_SECRET,
+          refresh_token: credentials.SP_REFRESH_TOKEN,
+        }),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(15000),
+      })
       if (!auth.ok) throw Error('SOURCE_AUTH_FAILED')
-      const { access_token, expires_in } = z.object({
-        access_token: z.string().min(1), expires_in: z.number().positive().optional(),
-      }).parse(await auth.json())
+      const { access_token, expires_in } = z
+        .object({
+          access_token: z.string().min(1),
+          expires_in: z.number().positive().optional(),
+        })
+        .parse(await auth.json())
       if (bulk && request === defaultRequest)
-        cachedToken = { revision: identity.revision, value: access_token,
-          expiresAt: Date.now() + Math.max(0, (expires_in ?? 300) - 60) * 1000 }
+        cachedToken = {
+          revision: identity.revision,
+          value: access_token,
+          expiresAt: Date.now() + Math.max(0, (expires_in ?? 300) - 60) * 1000,
+        }
       return access_token
     }
-    const token = await authenticate({ ...c, SP_CLIENT_ID: c.SP_CLIENT_ID,
-      SP_CLIENT_SECRET: c.SP_CLIENT_SECRET, SP_REFRESH_TOKEN: c.SP_REFRESH_TOKEN })
+    const token = await authenticate({
+      ...c,
+      SP_CLIENT_ID: c.SP_CLIENT_ID,
+      SP_CLIENT_SECRET: c.SP_CLIENT_SECRET,
+      SP_REFRESH_TOKEN: c.SP_REFRESH_TOKEN,
+    })
     const headers = { 'x-amz-access-token': token }
     const signal = bulk ? AbortSignal.timeout(20_000) : undefined
     const inventoryPath = 'https://sellingpartnerapi-na.amazon.com/fba/inventory/v1/summaries?'
-    const listingsPath = 'https://sellingpartnerapi-na.amazon.com/listings/2021-08-01/items/' +
+    const listingsPath =
+      'https://sellingpartnerapi-na.amazon.com/listings/2021-08-01/items/' +
       encodeURIComponent(identity.seller)
     const inventoryResult = z.object({
       payload: z.object({ inventorySummaries: z.array(z.record(z.string(), z.unknown())) }),
@@ -78,7 +98,9 @@ export function amazonAutomaticReader(
         if (next) query.set('nextToken', next)
         if (bulk) await acquireSlot(env.DB, 'inventory-read', 2500)
         const response = await request(inventoryPath + query, {
-          headers, redirect: 'manual', signal: signal ?? AbortSignal.timeout(20000),
+          headers,
+          redirect: 'manual',
+          signal: signal ?? AbortSignal.timeout(20000),
         })
         if (bulk) await observeLimit(env.DB, 'inventory-read', response.headers, response.status === 429)
         if (response.status === 401) cachedToken = undefined
@@ -96,21 +118,31 @@ export function amazonAutomaticReader(
     }
     async function listingGroup(group: string[]) {
       const query = new URLSearchParams({
-        marketplaceIds: sourceMarket, includedData: 'summaries,issues,attributes',
-        issueLocale: 'en_US', identifiersType: 'SKU', identifiers: group.join(','), pageSize: '20',
+        marketplaceIds: sourceMarket,
+        includedData: 'summaries,issues,attributes',
+        issueLocale: 'en_US',
+        identifiersType: 'SKU',
+        identifiers: group.join(','),
+        pageSize: '20',
       })
       const records = new Map<string, Record<string, unknown>>()
       const pages = new Set<string>()
       for (;;) {
         await acquireSlot(env.DB, 'listings', 4500)
-        const response = await request(listingsPath + '?' + query, { headers, redirect: 'manual', signal })
+        const response = await request(listingsPath + '?' + query, {
+          headers,
+          redirect: 'manual',
+          signal,
+        })
         await observeLimit(env.DB, 'listings', response.headers, response.status === 429)
         if (response.status === 401) cachedToken = undefined
         if (!response.ok) throw Error('SOURCE_LISTING_READ_FAILED')
-        const page = z.object({
-          items: z.array(z.object({ sku: z.string() }).passthrough()),
-          pagination: z.object({ nextToken: z.string().optional() }).optional(),
-        }).parse(await response.json())
+        const page = z
+          .object({
+            items: z.array(z.object({ sku: z.string() }).passthrough()),
+            pagination: z.object({ nextToken: z.string().optional() }).optional(),
+          })
+          .parse(await response.json())
         for (const item of page.items) {
           if (!group.includes(item.sku) || records.has(item.sku))
             throw Error('SOURCE_LISTING_SCOPE_CHANGED')
@@ -124,17 +156,23 @@ export function amazonAutomaticReader(
       }
     }
     const [inventory, firstListings, secondListings] = await Promise.all([
-      stockRows(), bulk ? listingGroup(skus.slice(0, 20)) : null,
+      stockRows(),
+      bulk ? listingGroup(skus.slice(0, 20)) : null,
       bulk && skus.length > 20 ? listingGroup(skus.slice(20)) : null,
     ])
     const packet = JSON.stringify(skus)
-    const ordered = new Set((await env.DB.prepare(`SELECT q.sku FROM inventory_source_qualifications q
+    const ordered = new Set(
+      (
+        await env.DB.prepare(`SELECT q.sku FROM inventory_source_qualifications q
       JOIN inventory_source_runs r ON r.id=q.ordered_generation AND r.state='COMPLETE' AND r.seller=q.seller
       WHERE q.seller=? AND q.sku IN(SELECT value FROM json_each(?))
       UNION SELECT q.sku FROM inventory_order_history_qualifications q
       JOIN inventory_order_history_runs r ON r.id=q.evidence_run AND r.state='COMPLETE' AND r.seller=q.seller
       WHERE q.seller=? AND q.sku IN(SELECT value FROM json_each(?))`)
-      .bind(identity.seller, packet, identity.seller, packet).all<{ sku: string }>()).results.map(r=>r.sku))
+          .bind(identity.seller, packet, identity.seller, packet)
+          .all<{ sku: string }>()
+      ).results.map((r) => r.sku),
+    )
     const observations: InventoryObservation[] = [],
       evidence: unknown[] = []
     const updatedAt: Record<string, number | null> = {}
@@ -158,17 +196,20 @@ export function amazonAutomaticReader(
         if (!bulk) {
           await acquireSlot(env.DB, 'listings')
           const listingResponse = await request(
-          listingsPath + '/' + encodeURIComponent(sku) + '?' +
-            new URLSearchParams({
-              marketplaceIds: sourceMarket,
-              includedData: 'summaries,issues,attributes',
-              issueLocale: 'en_US',
-            }),
-          { headers, redirect: 'manual', signal: AbortSignal.timeout(20000) },
-        )
+            listingsPath +
+              '/' +
+              encodeURIComponent(sku) +
+              '?' +
+              new URLSearchParams({
+                marketplaceIds: sourceMarket,
+                includedData: 'summaries,issues,attributes',
+                issueLocale: 'en_US',
+              }),
+            { headers, redirect: 'manual', signal: AbortSignal.timeout(20000) },
+          )
           await observeLimit(env.DB, 'listings', listingResponse.headers, listingResponse.status === 429)
           if (!listingResponse.ok) throw Error('SOURCE_LISTING_READ_FAILED')
-          listingRaw = await listingResponse.json() as Record<string, unknown>
+          listingRaw = (await listingResponse.json()) as Record<string, unknown>
         }
         const listing = liveListing(listingRaw, sku, now)
         Object.assign(row, {

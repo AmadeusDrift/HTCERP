@@ -24,7 +24,9 @@ export async function automaticRuntime({ api, db, admin, device, stocks }) {
   if (rolling) {
     assert.equal((await admin('/automatic/sales-rules', { ...defaults, days: 2 })).days, 2)
   } else {
-    await db.prepare('UPDATE inventory_automatic_settings SET rolling_sales_enabled=0 WHERE singleton=1').run()
+    await db
+      .prepare('UPDATE inventory_automatic_settings SET rolling_sales_enabled=0 WHERE singleton=1')
+      .run()
   }
   assert.equal((await call('/claim')).job, null)
   const settings = await admin('/automatic/settings', {
@@ -79,11 +81,23 @@ export async function automaticRuntime({ api, db, admin, device, stocks }) {
     .run()
   if (rolling) {
     const purchasedAt = new Date(started - 15 * 60_000).toISOString()
-    await db.batch(Array.from({ length: 12 }, (_, index) => db.prepare(`INSERT INTO performance_order_lines
+    await db.batch(
+      Array.from({ length: 12 }, (_, index) =>
+        db
+          .prepare(`INSERT INTO performance_order_lines
       (seller,connection_revision,order_id,item_id,purchased_at,updated_at,sku,title,quantity,cancelled,raw_json,observed_at)
       VALUES('SELLER1',?,'rolling-test',?,?,?,?, '',?,0,'{}',?)`)
-      .bind(previous.connection_revision, String(index), purchasedAt, purchasedAt,
-        `AUTO-${String(index).padStart(3, '0')}-JIT`, index === 0 ? 6 : 1, purchasedAt)))
+          .bind(
+            previous.connection_revision,
+            String(index),
+            purchasedAt,
+            purchasedAt,
+            `AUTO-${String(index).padStart(3, '0')}-JIT`,
+            index === 0 ? 6 : 1,
+            purchasedAt,
+          ),
+      ),
+    )
     assert.equal((await admin('/automatic/status')).stockPolicy, 'ROLLING_72_HOURS')
   }
   assert.equal((await admin('/automatic/plan', {})).complete, true)
@@ -112,7 +126,11 @@ export async function automaticRuntime({ api, db, admin, device, stocks }) {
   }
   assert.equal((await call('/results', receipt)).receipt.state, 'RECORDED')
   assert.equal((await call('/results', receipt)).replay, true)
-  const next = await call('/claim', { previousJobId: keys.jobId, previousLeaseId: keys.leaseId, bulk: true })
+  const next = await call('/claim', {
+    previousJobId: keys.jobId,
+    previousLeaseId: keys.leaseId,
+    bulk: true,
+  })
   assert.equal(next.previousJob.state, 'RECORDED')
   assert.equal(next.previousJob.eventId, receipt.eventId)
   assert.equal(next.job, null)
@@ -125,7 +143,10 @@ export async function automaticRuntime({ api, db, admin, device, stocks }) {
   assert.equal(blocked.status, 200)
   assert.equal((await blocked.json()).job.csv, undefined)
   for (const row of prepared.rows)
-    stocks.set(row.sku, !rolling && row.sku === 'AUTO-001-JIT' ? 2 : rolling && row.sku === 'AUTO-000-JIT' ? 10 : 5)
+    stocks.set(
+      row.sku,
+      !rolling && row.sku === 'AUTO-001-JIT' ? 2 : rolling && row.sku === 'AUTO-000-JIT' ? 10 : 5,
+    )
   // claim schedules a paced background reconciliation and its two-minute cooldown.
   // Let the mocked ten-listing read finish, then advance only this local fixture's due time.
   await delay(5000)

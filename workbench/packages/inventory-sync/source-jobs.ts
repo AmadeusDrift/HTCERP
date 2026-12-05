@@ -1,4 +1,3 @@
-import { sharedInventoryReport, forgetInventoryReport } from './shared-inventory-report'
 import type { WorkflowStep } from 'cloudflare:workers'
 import { AmazonUS } from '../amazon/adapter'
 import type { OpsBindings } from '../operations/model'
@@ -6,6 +5,7 @@ import { InventoryAutomatic } from './automatic'
 import { pruneCatalog, publishCatalog, startCatalog } from './catalog'
 import { archiveOrderInputs } from './catalog-input'
 import { reconcileCatalog } from './catalog-workflow'
+import { forgetInventoryReport, sharedInventoryReport } from './shared-inventory-report'
 import {
   AmazonSourceClient,
   inventorySourceSettings,
@@ -29,17 +29,27 @@ import {
 const retry = { retries: { limit: 4, delay: '30 seconds' as const, backoff: 'exponential' as const } }
 type SourceClient = Pick<AmazonSourceClient, 'download'> & {
   create(kind: ReportPart, checkpoint?: string): Promise<string>
-  poll(id: string): Promise<{status:string; documentId:string|null; sourceAt:string|null; sourceReportId?:string|null}>
+  poll(id: string): Promise<{
+    status: string
+    documentId: string | null
+    sourceAt: string | null
+    sourceReportId?: string | null
+  }>
 }
 type SourceOrders = (start: string, end: string, token?: string) => ReturnType<AmazonUS['haulSalesPage']>
 export type SourceDependencies = { client: SourceClient } & (
-  { orders: SourceOrders; remote?: never } | {
-    orders?: never
-    remote: {
-      scope: () => Promise<SourceIdentity>
-      evidence: (start: string, end: string, cursor?: string) => Promise<{ skus: string[]; nextToken: string | null }>
+  | { orders: SourceOrders; remote?: never }
+  | {
+      orders?: never
+      remote: {
+        scope: () => Promise<SourceIdentity>
+        evidence: (
+          start: string,
+          end: string,
+          cursor?: string,
+        ) => Promise<{ skus: string[]; nextToken: string | null }>
+      }
     }
-  }
 )
 
 /** Deterministic cron dispatch; durable RUNNING rows can recover a crash before RUNNER.create. */
@@ -79,7 +89,8 @@ export async function launchInventoryPatrol(env: Pick<OpsBindings, 'DB' | 'RUNNE
     JOIN inventory_automatic_settings s ON s.singleton=1 AND s.enabled=1 AND r.started_at>s.activated_after
     LEFT JOIN inventory_automatic_generations g ON g.generation=r.id
     WHERE c.seller=? AND COALESCE(g.state,'SEEDING')='SEEDING'`)
-    .bind(seller).first()
+    .bind(seller)
+    .first()
   if (pending) return null
   const current = await env.DB.prepare(
     'SELECT r.order_through FROM inventory_source_current c JOIN inventory_source_runs r ON r.id=c.generation WHERE c.seller=?',
@@ -141,19 +152,27 @@ export async function inventoryPatrolWorkflow(
         .first<SourceRun>()
       if (!r) throw new Error('SOURCE_RUN_NOT_RUNNING')
       const connection = injected ? null : (await sourceConnection(env)).identity
-      const remoteIdentity = await injected?.remote?.scope() ?? null
+      const remoteIdentity = (await injected?.remote?.scope()) ?? null
       const identity = connection ?? remoteIdentity
       if (identity && identity.seller !== r.seller) throw new Error('SOURCE_CONNECTION_CHANGED')
       const revision = identity?.revision ?? null
-      const saved = await env.DB.prepare(`UPDATE inventory_source_runs SET connection_revision=? WHERE id=? AND state='RUNNING'
+      const saved =
+        await env.DB.prepare(`UPDATE inventory_source_runs SET connection_revision=? WHERE id=? AND state='RUNNING'
         AND (connection_revision IS NULL OR connection_revision IS ?)`)
-        .bind(revision, id, revision)
-        .run()
+          .bind(revision, id, revision)
+          .run()
       if (!saved.meta.changes) throw new Error('SOURCE_CONNECTION_CHANGED')
       // Existing Workflows replay a cached start without this field and finish using their old pages.
-      return { ...r, connection, remoteIdentity, joinReports: true, catalog: await startCatalog(env.DB, id) }
+      return {
+        ...r,
+        connection,
+        remoteIdentity,
+        joinReports: true,
+        catalog: await startCatalog(env.DB, id),
+      }
     })
-    const client: SourceClient = injected?.client ?? new AmazonSourceClient(env, undefined, run.connection!)
+    const client: SourceClient =
+      injected?.client ?? new AmazonSourceClient(env, undefined, run.connection!)
     const orders =
       injected?.orders ??
       (async (start: string, end: string, token?: string) => {
@@ -169,18 +188,31 @@ export async function inventoryPatrolWorkflow(
     for (const kind of ['inventory', 'listings'] as const) {
       // Report creation is read-only but Amazon offers no idempotency key. A crash after Amazon accepts
       // the request may create an extra report; only the checkpointed ID can be ingested or published.
-      let reportId = '', documentId: string | null = null, sourceAt: string | null = null, sourceReportId: string | null = null
+      let reportId = '',
+        documentId: string | null = null,
+        sourceAt: string | null = null,
+        sourceReportId: string | null = null
       let failure = 'SOURCE_REPORT_POLL_TIMEOUT'
       for (let attempt = 0; attempt < 3 && !documentId; attempt++) {
         const checkpoint = attempt ? kind + '-retry-' + attempt : kind
-        if (attempt) await step.sleep('source-backoff-' + checkpoint, attempt === 1 ? '5 minutes' : '15 minutes')
+        if (attempt)
+          await step.sleep('source-backoff-' + checkpoint, attempt === 1 ? '5 minutes' : '15 minutes')
         reportId = await step.do('source-create-' + checkpoint, retry, async () =>
           kind === 'inventory' && run.connection
-            ? (await sharedInventoryReport(env.DB,run.connection,sourceMarket,()=>client.create(kind))).id
-            : run.remoteIdentity ? client.create(kind, checkpoint) : client.create(kind))
+            ? (
+                await sharedInventoryReport(env.DB, run.connection, sourceMarket, () =>
+                  client.create(kind),
+                )
+              ).id
+            : run.remoteIdentity
+              ? client.create(kind, checkpoint)
+              : client.create(kind),
+        )
         failure = 'SOURCE_REPORT_POLL_TIMEOUT'
         for (let poll = 0; poll < 120; poll++) {
-          const result = await step.do('source-poll-' + checkpoint + '-' + poll, retry, () => client.poll(reportId))
+          const result = await step.do('source-poll-' + checkpoint + '-' + poll, retry, () =>
+            client.poll(reportId),
+          )
           if (result.status === 'DONE') {
             documentId = result.documentId
             sourceAt = result.sourceAt
@@ -195,7 +227,9 @@ export async function inventoryPatrolWorkflow(
           await step.sleep('source-wait-' + checkpoint + '-' + poll, '30 seconds')
         }
         if (!documentId && kind === 'inventory' && run.connection)
-          await step.do('source-forget-'+checkpoint,retry,()=>forgetInventoryReport(env.DB,run.connection!,sourceMarket,reportId))
+          await step.do('source-forget-' + checkpoint, retry, () =>
+            forgetInventoryReport(env.DB, run.connection!, sourceMarket, reportId),
+          )
       }
       if (!documentId) throw new Error(failure)
       const key = `inventory-source/${id}/${kind}`
@@ -203,7 +237,14 @@ export async function inventoryPatrolWorkflow(
         client.download(documentId!, env.ARCHIVE, key + '/raw.tsv'),
       )
       const manifest = await step.do('source-chunk-' + kind, retry, () =>
-        archiveSourcePages(env.ARCHIVE, key, kind, sourceReportId ?? reportId, documentId!, !!run.joinReports),
+        archiveSourcePages(
+          env.ARCHIVE,
+          key,
+          kind,
+          sourceReportId ?? reportId,
+          documentId!,
+          !!run.joinReports,
+        ),
       )
       const part = { kind, key, manifest, sourceAt }
       parts.push(part)
@@ -239,24 +280,31 @@ export async function inventoryPatrolWorkflow(
     const orderInputs: { shard: number; key: string }[] = []
     for (;;) {
       const pageToken = token
-      const result: { nextToken: string | null; inputs?: { shard: number; key: string }[] } = await step.do(
-        'source-orders-' + pages,
-        retry,
-        async () => {
-          const start = new Date(run.order_from).toISOString(), end = new Date(run.order_through).toISOString()
+      const result: { nextToken: string | null; inputs?: { shard: number; key: string }[] } =
+        await step.do('source-orders-' + pages, retry, async () => {
+          const start = new Date(run.order_from).toISOString(),
+            end = new Date(run.order_through).toISOString()
           let page: { skus: string[]; nextToken: string | null }
-          if (injected?.remote) page = await injected.remote.evidence(start,end,pageToken)
+          if (injected?.remote) page = await injected.remote.evidence(start, end, pageToken)
           else {
-            const raw = await orders(start,end,pageToken)
-            page = { nextToken: raw.nextToken, skus: raw.orders.flatMap((o) =>
-              o.items.filter((i) => i.units > 0 && i.sku && sourceChannel(i.sku)).map((i) => i.sku!)) }
+            const raw = await orders(start, end, pageToken)
+            page = {
+              nextToken: raw.nextToken,
+              skus: raw.orders.flatMap((o) =>
+                o.items.filter((i) => i.units > 0 && i.sku && sourceChannel(i.sku)).map((i) => i.sku!),
+              ),
+            }
           }
           const { skus } = page
           const inputs = run.catalog
             ? await archiveOrderInputs(env.ARCHIVE, `inventory-source/${id}/order-inputs`, pages, skus)
             : undefined
           if (!run.catalog) {
-            await store.ordered(id, skus, `AMAZON_HAUL_ORDERS:${run.order_from}:${run.order_through}:page-${pages}`)
+            await store.ordered(
+              id,
+              skus,
+              `AMAZON_HAUL_ORDERS:${run.order_from}:${run.order_through}:page-${pages}`,
+            )
           }
           // Archive qualification evidence only; no buyer names, addresses, or access tokens.
           await env.ARCHIVE.put(
@@ -268,8 +316,7 @@ export async function inventoryPatrolWorkflow(
             }),
           )
           return { nextToken: page.nextToken, ...(inputs ? { inputs } : {}) }
-        },
-      )
+        })
       if (result.inputs) orderInputs.push(...result.inputs)
       pages++
       if (!result.nextToken) break
@@ -279,7 +326,17 @@ export async function inventoryPatrolWorkflow(
       token = result.nextToken
     }
     if (run.catalog) {
-      await reconcileCatalog(env.ARCHIVE, store, step, id, run.catalog, parts, orderInputs, run.order_from, run.order_through)
+      await reconcileCatalog(
+        env.ARCHIVE,
+        store,
+        step,
+        id,
+        run.catalog,
+        parts,
+        orderInputs,
+        run.order_from,
+        run.order_through,
+      )
     } else {
       await step.do('source-orders-complete', retry, () => store.completePart(id, 'orders', null, pages))
     }
@@ -287,12 +344,18 @@ export async function inventoryPatrolWorkflow(
       if (run.connection) await sourceConnection(env, run.connection)
       if (injected?.remote) {
         const identity = await injected.remote.scope()
-        if (identity.seller !== run.remoteIdentity?.seller || identity.revision !== run.remoteIdentity?.revision)
+        if (
+          identity.seller !== run.remoteIdentity?.seller ||
+          identity.revision !== run.remoteIdentity?.revision
+        )
           throw new Error('SOURCE_CONNECTION_CHANGED')
       }
       if (run.catalog) {
         const verified = parts.map(({ manifest, sourceAt }) => ({
-          report: manifest.reportId, rows: manifest.rows, coverage: manifest.coverage, sourceAt,
+          report: manifest.reportId,
+          rows: manifest.rows,
+          coverage: manifest.coverage,
+          sourceAt,
         }))
         await publishCatalog(env.DB, id, run.catalog, verified[0], verified[1], pages)
       } else await store.publish(id)

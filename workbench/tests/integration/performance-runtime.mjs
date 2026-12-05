@@ -108,8 +108,10 @@ try {
     return response.json()
   }
   assert.equal((await read('/store-sales')).source, 'pending')
-  await db.prepare('INSERT INTO partner_orders_budget VALUES(1,12,1,?,?)')
-    .bind(Date.now(), Date.now() + 5000).run()
+  await db
+    .prepare('INSERT INTO partner_orders_budget VALUES(1,12,1,?,?)')
+    .bind(Date.now(), Date.now() + 5000)
+    .run()
   const started = await read('/store-sales/sync', {})
   const { RUNNER: runner } = await mf.getBindings('jobs')
   const instance = await runner.get(started.id)
@@ -117,7 +119,10 @@ try {
   let quotaWaitObserved = false
   for (let attempt = 0; attempt < 45; attempt++) {
     status = await instance.status()
-    const waiting = await db.prepare('SELECT error FROM performance_sync_runs WHERE id=?').bind(started.id).first()
+    const waiting = await db
+      .prepare('SELECT error FROM performance_sync_runs WHERE id=?')
+      .bind(started.id)
+      .first()
     if (waiting?.error?.includes('等待共享订单读取额度')) quotaWaitObserved = true
     if (['complete', 'errored'].includes(status.status)) break
     await delay(500)

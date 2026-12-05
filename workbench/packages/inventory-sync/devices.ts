@@ -90,12 +90,14 @@ export class InventoryDevices {
       .first<Device>()
     if (!device) {
       if (purpose === 'inventory') throw unauthorized()
-      const packDevice = await this.db.prepare(`UPDATE inventory_pack_devices SET last_seen=?
+      const packDevice = await this.db
+        .prepare(`UPDATE inventory_pack_devices SET last_seen=?
         WHERE token_hash=? AND scope_json=? AND revoked_at IS NULL
         AND EXISTS(SELECT 1 FROM accounts a JOIN inventory_pack_access g ON g.account_id=a.id
           WHERE a.id=inventory_pack_devices.owner_id AND a.active=1 AND a.auth_version=inventory_pack_devices.owner_auth_version
           AND g.capability='pack_orders') RETURNING id,scope_json`)
-        .bind(now, hash, JSON.stringify(await this.scope())).first<Device>()
+        .bind(now, hash, JSON.stringify(await this.scope()))
+        .first<Device>()
       if (!packDevice) throw unauthorized()
       return { ...packDevice, capability: packOrdersCapability }
     }

@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
-import { AmazonUS } from '../../packages/amazon/adapter'
 import { requiredRole } from '../../apps/api/src/access'
+import { AmazonUS } from '../../packages/amazon/adapter'
+
 const asin = 'B000ABC123'
 function client(response: Response) {
   return new AmazonUS(

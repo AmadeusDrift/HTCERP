@@ -11,16 +11,20 @@ it('queues and submits the two parts of an oversized Receive CSV once each', asy
     const page = await browser.newPage()
     await page.route('**/*', (route) => {
       if (route.request().url() !== 'https://sellerflex.amazon.com/receive') return route.abort()
-      return route.fulfill({ contentType: 'text/html', body: `
+      return route.fulfill({
+        contentType: 'text/html',
+        body: `
         <nav><button role="combobox">A1C5</button></nav>
         <main>
           <div><button>Upload inventory file</button><input type="file" id="native"></div>
           <table><thead><tr><th>Time</th><th>Uploaded file</th><th>Status</th><th>Errors</th></tr></thead>
           <tbody></tbody></table>
-        </main>` })
+        </main>`,
+      })
     })
     await page.goto('https://sellerflex.amazon.com/receive')
-    await page.addScriptTag({ content: `
+    await page.addScriptTag({
+      content: `
       const attachShadow = Element.prototype.attachShadow;
       Element.prototype.attachShadow = function () { return attachShadow.call(this, {mode: 'open'}); };
       const receipts = new Map();
@@ -35,12 +39,14 @@ it('queues and submits the two parts of an oversized Receive CSV once each', asy
         const row = document.querySelector('tbody').insertRow();
         for (const value of [String(count), file.name, 'Completed', '0']) row.insertCell().textContent = value;
       });
-    ` })
+    `,
+    })
     for (const name of ['preflight.js', 'inventory.js']) {
       const file = new URL(`../../extensions/sellerflex-inventory/${name}`, import.meta.url)
       await page.addScriptTag({ content: readFileSync(file, 'utf8') })
     }
-    const header = 'BIN,Merchant SKU,Quantity,Disposition (GOOD/BAD),Expiration Date (DD/MM/YYYY),Manufacturing Date (DD/MM/YYYY)'
+    const header =
+      'BIN,Merchant SKU,Quantity,Disposition (GOOD/BAD),Expiration Date (DD/MM/YYYY),Manufacturing Date (DD/MM/YYYY)'
     const upload = {
       name: 'inventory.csv',
       mimeType: 'text/csv',

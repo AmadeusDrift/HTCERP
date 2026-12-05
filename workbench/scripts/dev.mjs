@@ -19,6 +19,18 @@ if (!existsSync('dist/web/index.html')) {
 }
 const cli = fileURLToPath(new URL('../node_modules/wrangler/bin/wrangler.js', import.meta.url))
 acquireLocalState()
+const childEnv = {
+  ...process.env,
+  WRANGLER_SEND_METRICS: 'false',
+  CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: testing ? 'false' : 'true',
+  CLOUDFLARE_INCLUDE_PROCESS_ENV: 'false',
+  NO_PROXY: process.env.NO_PROXY || '127.0.0.1,localhost,::1',
+}
+if (testing) {
+  for (const proxyKey of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy']) {
+    delete childEnv[proxyKey]
+  }
+}
 const child = spawn(
   process.execPath,
   [
@@ -46,12 +58,7 @@ const child = spawn(
   ],
   {
     stdio: 'inherit',
-    env: {
-      ...process.env,
-      WRANGLER_SEND_METRICS: 'false',
-      CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: testing ? 'false' : 'true',
-      CLOUDFLARE_INCLUDE_PROCESS_ENV: 'false',
-    },
+    env: childEnv,
   },
 )
 function stop() {

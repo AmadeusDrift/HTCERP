@@ -163,14 +163,24 @@ export function useAccess() {
     edit: ['admin', 'operator'].includes(s.data?.role || ''),
   }
 }
-export function PlatformInitial({id}:{id:string}) {
+export function PlatformInitial({ id }: { id: string }) {
   const name = platforms[id] || id
-  return <span className="platform-initial" data-platform={id} role="img" aria-label={'来源：'+name} title={name}>{name.charAt(0).toUpperCase()}</span>
+  return (
+    <span
+      className="platform-initial"
+      data-platform={id}
+      role="img"
+      aria-label={'来源：' + name}
+      title={name}
+    >
+      {name.charAt(0).toUpperCase()}
+    </span>
+  )
 }
 export function Platform({ id }: { id: string }) {
   return (
     <span className={'platform ' + id}>
-      <PlatformInitial id={id}/>
+      <PlatformInitial id={id} />
       {platforms[id] || id}
     </span>
   )
@@ -219,7 +229,13 @@ export function Status({ status }: { status: string }) {
     </Badge>
   )
 }
-export function Thumb({ p, big = false }: { p: Pick<Product,'title'|'thumbnail'> & Partial<Pick<Product,'title_cn'>>; big?: boolean }) {
+export function Thumb({
+  p,
+  big = false,
+}: {
+  p: Pick<Product, 'title' | 'thumbnail'> & Partial<Pick<Product, 'title_cn'>>
+  big?: boolean
+}) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
   return (
     <span className={'thumb' + (big ? ' big' : '')}>
@@ -477,7 +493,7 @@ export function Dialog({
   }, [])
   return (
     <dialog
-        className={className}
+      className={className}
       ref={ref}
       onCancel={(e) => {
         e.preventDefault()

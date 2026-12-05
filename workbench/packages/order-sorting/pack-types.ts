@@ -42,7 +42,16 @@ export type PackBatch = {
 }
 export type OrderOutputBatch = Pick<
   PackBatch,
-  'id' | 'date' | 'plan' | 'newRows' | 'state' | 'labelGroups' | 'labelSource' | 'labelError' | 'pickingGroups' | 'pickingError'
+  | 'id'
+  | 'date'
+  | 'plan'
+  | 'newRows'
+  | 'state'
+  | 'labelGroups'
+  | 'labelSource'
+  | 'labelError'
+  | 'pickingGroups'
+  | 'pickingError'
 > & { origin?: 'MANUAL_EXCEL' }
 export type PackDevice = { id: string; scope_json: string }
 export type PackBatchPage = { batches: PackBatch[]; next: { time: number; id: string } | null }

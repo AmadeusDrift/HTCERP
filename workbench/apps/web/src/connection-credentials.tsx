@@ -6,7 +6,11 @@ import { Dialog, ErrorBox, Field, request } from './ui'
 const providers = {
   wecom: {
     name: '企业微信自建应用',
-    fields: { WECOM_CORP_ID: '企业 ID（Corp ID）', WECOM_AGENT_ID: '应用 Agent ID', WECOM_SECRET: '应用 Secret' },
+    fields: {
+      WECOM_CORP_ID: '企业 ID（Corp ID）',
+      WECOM_AGENT_ID: '应用 Agent ID',
+      WECOM_SECRET: '应用 Secret',
+    },
   },
   geekbi: {
     name: '极鲸云 API',
@@ -56,7 +60,7 @@ export function ConnectionCredentials({
   const [slot, setSlot] = useState(1)
   const isBound = (n: number) => slots?.find((s) => s.slot === n)?.configured ?? false
   const bindingLabel = (n: number) => {
-    const row = slots?.find(s => s.slot === n)
+    const row = slots?.find((s) => s.slot === n)
     if (!row) return '未核对'
     if (row.binding === 'locked') return '无法读取'
     if (row.binding === 'incomplete') return '待补全'

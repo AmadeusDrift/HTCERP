@@ -196,7 +196,12 @@ test('管理员可创建成员、调整角色、停用启用和重置密码', as
     {
       path: '/api/accounts',
       method: 'POST',
-      data: { username: 'tester', role: 'operator', password: initialPassword, position: 'general_manager' },
+      data: {
+        username: 'tester',
+        role: 'operator',
+        password: initialPassword,
+        position: 'general_manager',
+      },
     },
     {
       path: '/api/accounts/new',

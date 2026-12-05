@@ -1,7 +1,7 @@
 import { Download, RefreshCw } from 'lucide-react'
 import { Fragment, useEffect, useState } from 'react'
+import type { FactoryPackage, PackFactoryPackages } from '../../../packages/order-sorting/pack-factory'
 import type { PackBatch } from '../../../packages/order-sorting/pack-types'
-import type { PackFactoryPackages, FactoryPackage } from '../../../packages/order-sorting/pack-factory'
 import { ErrorBox, Loading, Panel, request, useData, useLocation } from './ui'
 
 const names = {
@@ -158,7 +158,9 @@ export function PackOrdersPanel({ historyOnly = false }: { historyOnly?: boolean
   const groups = (all ? preview?.groups : batch?.plan?.groups) ?? []
   const units = groups.reduce((sum, group) => sum + group.units, 0)
   const count = groups.reduce((sum, group) => sum + group.raw.length, 0)
-  const records = [...(listing.data?.batches ?? []), ...older].filter(batch => !historyOnly || batch.batchNumber == null)
+  const records = [...(listing.data?.batches ?? []), ...older].filter(
+    (batch) => !historyOnly || batch.batchNumber == null,
+  )
   async function groupFile(name: string, kind: '分拣表' | 'SKU标签' | '带图备货单') {
     if (!batch) return
     const group = groups.find((item) => item.name === name)!
@@ -216,7 +218,12 @@ export function PackOrdersPanel({ historyOnly = false }: { historyOnly?: boolean
               <span className="muted">
                 批次 {batch.id.slice(0, 8)} · {names[batch.state]}
               </span>
-              <button className="secondary" disabled={!!busy} onClick={() => void refreshBatch()}>
+              <button
+                type="button"
+                className="secondary"
+                disabled={!!busy}
+                onClick={() => void refreshBatch()}
+              >
                 <RefreshCw size={14} />
                 刷新本批次
               </button>
@@ -322,6 +329,7 @@ export function PackOrdersPanel({ historyOnly = false }: { historyOnly?: boolean
                             <tr>
                               <td>
                                 <button
+                                  type="button"
                                   className="pack-group-toggle"
                                   aria-expanded={expanded === g.name}
                                   onClick={() => setExpanded(expanded === g.name ? '' : g.name)}
@@ -338,6 +346,7 @@ export function PackOrdersPanel({ historyOnly = false }: { historyOnly?: boolean
                                   <summary>下载文件</summary>
                                   {(['分拣表', '带图备货单', 'SKU标签'] as const).map((kind) => (
                                     <button
+                                      type="button"
                                       key={kind}
                                       className="secondary"
                                       disabled={
@@ -367,8 +376,16 @@ export function PackOrdersPanel({ historyOnly = false }: { historyOnly?: boolean
                                       </tr>
                                     </thead>
                                     <tbody>
-                                      {g.raw.map((r, i) => (
-                                        <tr key={i}>
+                                      {(() => {
+                                        const seen = new Map<string, number>()
+                                        return g.raw.map((r) => {
+                                          const base = `${r[3]}-${r[1]}-${r[2]}`
+                                          const n = (seen.get(base) ?? 0) + 1
+                                          seen.set(base, n)
+                                          return { r, rowKey: `${base}-${n}` }
+                                        })
+                                      })().map(({ r, rowKey }) => (
+                                        <tr key={rowKey}>
                                           <td>{r[1]}</td>
                                           <td>{r[2]}</td>
                                           <td>{r[4]}</td>
@@ -404,6 +421,7 @@ export function PackOrdersPanel({ historyOnly = false }: { historyOnly?: boolean
                   </div>
                   {!all && batch.state === 'LABELS_PENDING' ? (
                     <button
+                      type="button"
                       disabled={!!busy}
                       onClick={() =>
                         void act('正在生成备货单和标签', async () => {
@@ -421,6 +439,7 @@ export function PackOrdersPanel({ historyOnly = false }: { historyOnly?: boolean
                     </button>
                   ) : (
                     <button
+                      type="button"
                       disabled={!!busy || !count || (!all && batch.state !== 'READY')}
                       onClick={() =>
                         all ? void act('正在整理全部订单工厂包', () => factoryFile()) : void output()
@@ -444,6 +463,7 @@ export function PackOrdersPanel({ historyOnly = false }: { historyOnly?: boolean
             <details>
               <summary>原始订单文件</summary>
               <button
+                type="button"
                 className="secondary"
                 disabled={!!busy}
                 onClick={() =>

@@ -3,17 +3,33 @@ import { expect, it, vi } from 'vitest'
 import { AmazonUS } from '../../packages/amazon/adapter'
 import { wecomTextBytes } from '../../packages/group-notifications/delivery'
 import { sourceConnection } from '../../packages/inventory-sync/source'
-import { daysBefore, type SaleLine, salesDay, summarize } from '../../packages/store-sales/report'
-import { aggregateDailySales, dailySalesWindow, dailySalesText, scheduledSalesWindow } from '../../packages/store-sales/daily'
-import { cTeamSalesMessages, renderCTeamSales } from '../../packages/store-sales/c-team'
-import { abTeamSalesMessages } from '../../packages/store-sales/ab-team'
-import { allProductSalesRankingMessage, jitSalesRankingMessage } from '../../packages/store-sales/jit-ranking'
-import { dailySalesWorkflow, needsSalesCacheRefresh, scheduleAdditionalSales, scheduleDailySales } from '../../packages/store-sales/jobs'
-import { performanceSkuOwner } from '../../packages/store-sales/live'
 import { pendingSalesProducts, prepareSalesGapWrite } from '../../packages/product-data/sales-gaps'
-import { investigationFixture } from './assistant-run-fixture'
+import {
+  readSalesProductIdentities,
+  saveProductSkuIdentity,
+} from '../../packages/product-data/sales-identities'
 import { addSalesSkuTeamPrefix, salesSkuTeamPrefixes } from '../../packages/product-data/team-prefixes'
-import { readSalesProductIdentities, saveProductSkuIdentity } from '../../packages/product-data/sales-identities'
+import { abTeamSalesMessages } from '../../packages/store-sales/ab-team'
+import { cTeamSalesMessages, renderCTeamSales } from '../../packages/store-sales/c-team'
+import {
+  aggregateDailySales,
+  dailySalesText,
+  dailySalesWindow,
+  scheduledSalesWindow,
+} from '../../packages/store-sales/daily'
+import {
+  allProductSalesRankingMessage,
+  jitSalesRankingMessage,
+} from '../../packages/store-sales/jit-ranking'
+import {
+  dailySalesWorkflow,
+  needsSalesCacheRefresh,
+  scheduleAdditionalSales,
+  scheduleDailySales,
+} from '../../packages/store-sales/jobs'
+import { performanceSkuOwner } from '../../packages/store-sales/live'
+import { daysBefore, type SaleLine, salesDay, summarize } from '../../packages/store-sales/report'
+import { investigationFixture } from './assistant-run-fixture'
 
 it('reads the same centrally maintained product in all sales views while keeping each view’s SKU scope', async () => {
   const { db, env } = investigationFixture()
@@ -24,15 +40,31 @@ it('reads the same centrally maintained product in all sales views while keeping
       { id: 'c', sku: 'C.RECT-JIT-003', units: 3 },
     ]
     await saveProductSkuIdentity(env.DB, 'SELLERA', {
-      code: 'COASTER-RECT', name: '已确认统一品名', revision: 0,
-      skus: ['RECT-JIT-002'], prefixes: ['FRAME', 'C.RECT'],
+      code: 'COASTER-RECT',
+      name: '已确认统一品名',
+      revision: 0,
+      skus: ['RECT-JIT-002'],
+      prefixes: ['FRAME', 'C.RECT'],
     })
-    const base = aggregateDailySales('2026-11-19', [{ id: 'order', items }],
-      sku => sku.startsWith('C.') ? 'c' : 'a', { a: ['a'], b: ['b'], c: ['c'] }, undefined, true)
+    const base = aggregateDailySales(
+      '2026-11-19',
+      [{ id: 'order', items }],
+      (sku) => (sku.startsWith('C.') ? 'c' : 'a'),
+      { a: ['a'], b: ['b'], c: ['c'] },
+      undefined,
+      true,
+    )
     const report = {
-      ...base, window: dailySalesWindow(base.date),
+      ...base,
+      window: dailySalesWindow(base.date),
       allSkuUnits: items.map(({ sku, units }): [string, number] => [sku, units]),
-      salesProductIdentitiesBySku: Object.fromEntries(await readSalesProductIdentities(env.DB, 'SELLERA', items.map(item => item.sku))),
+      salesProductIdentitiesBySku: Object.fromEntries(
+        await readSalesProductIdentities(
+          env.DB,
+          'SELLERA',
+          items.map((item) => item.sku),
+        ),
+      ),
     }
     expect(allProductSalesRankingMessage(report)).toContain('已确认统一品名 | 6 | 100.00%')
     expect(jitSalesRankingMessage(report)).toContain('已确认统一品名｜6 件｜100.00%')
@@ -46,24 +78,56 @@ it('reads the same centrally maintained product in all sales views while keeping
 it('credits Jimei product sales to their maintained owner and labels genuinely unassigned units', () => {
   const assigned = 'HUJM.PD020-BLACK-J1T-001'
   const pending = 'HUJM.PD020-BLACK-J1T-002'
-  const report = aggregateDailySales('2026-12-03', [{ id: 'order', items: [
-    { id: 'a', sku: assigned, units: 3 }, { id: 'b', sku: pending, units: 2 },
-  ] }], () => null, { a: [], b: [], c: ['c'] })
-  const text = cTeamSalesMessages({ ...report, productOperatorsBySku: { [assigned]: '运营甲' } })?.join('\n')
+  const report = aggregateDailySales(
+    '2026-12-03',
+    [
+      {
+        id: 'order',
+        items: [
+          { id: 'a', sku: assigned, units: 3 },
+          { id: 'b', sku: pending, units: 2 },
+        ],
+      },
+    ],
+    () => null,
+    { a: [], b: [], c: ['c'] },
+  )
+  const text = cTeamSalesMessages({ ...report, productOperatorsBySku: { [assigned]: '运营甲' } })?.join(
+    '\n',
+  )
   expect(text).toContain('运营甲｜3 件｜60.00%')
   expect(text).toContain('集美待分配运营｜2 件｜40.00%')
   expect(text).not.toContain('集美｜5 件')
 })
 
 it('uses the selected sales group for the HUWE exception and a reassigned Jimei SKU', () => {
-  const report = aggregateDailySales('2026-12-03', [{ id: 'order', items: [
-    { id: 'huwe', sku: 'HUWE-TH1212-JIT-01039', units: 2 },
-    { id: 'moved', sku: 'HUJM.PD020-BLACK-J1T-001', units: 3 },
-    { id: 'other', sku: 'HUJM.PD020-BROWN-J1T-002', units: 1 },
-  ] }], () => null, { a: [], b: [], c: ['c'] }, undefined, true, [
-    { prefix: 'HUWE-TH1212', team: 'a' }, { prefix: 'HUJM.PD020-BLACK', team: 'b' },
-  ])
-  expect(report).toMatchObject({ a: { units: 2 }, b: { units: 3 }, jimei: { units: 1 }, jit: { units: 6 } })
+  const report = aggregateDailySales(
+    '2026-12-03',
+    [
+      {
+        id: 'order',
+        items: [
+          { id: 'huwe', sku: 'HUWE-TH1212-JIT-01039', units: 2 },
+          { id: 'moved', sku: 'HUJM.PD020-BLACK-J1T-001', units: 3 },
+          { id: 'other', sku: 'HUJM.PD020-BROWN-J1T-002', units: 1 },
+        ],
+      },
+    ],
+    () => null,
+    { a: [], b: [], c: ['c'] },
+    undefined,
+    true,
+    [
+      { prefix: 'HUWE-TH1212', team: 'a' },
+      { prefix: 'HUJM.PD020-BLACK', team: 'b' },
+    ],
+  )
+  expect(report).toMatchObject({
+    a: { units: 2 },
+    b: { units: 3 },
+    jimei: { units: 1 },
+    jit: { units: 6 },
+  })
   expect(abTeamSalesMessages(report)?.join('\n')).toContain('皮带｜3 件')
 })
 
@@ -73,28 +137,68 @@ it('surfaces unresolved scheduled SKUs once and removes them after the current p
     const sku = 'HUC.QA-NEW-JIT-007'
     const now = new Date('2026-12-03T09:00:00Z')
     const add = db.prepare("INSERT INTO daily_sales_runs VALUES (?, '2026-12-03', 'ready', ?, NULL, ?)")
-    const report = (seller: string, value: string, units: number) => JSON.stringify({ seller, cSkuUnits: [[value, units]] })
+    const report = (seller: string, value: string, units: number) =>
+      JSON.stringify({ seller, cSkuUnits: [[value, units]] })
     add.run('daily-sales-slot-1796277600000', report('SELLERA', sku, 2), '2026-12-03T03:00:00Z')
     add.run('daily-sales-slot-1796284800000', report('SELLERA', sku, 5), '2026-12-03T08:00:00Z')
-    add.run('daily-sales-slot-ab-1796256000000', report('SELLERB', 'OTHER-JIT-001', 8), '2026-12-03T00:00:00Z')
-    add.run('daily-sales-preview-2026-12-03', report('SELLERA', 'PREVIEW-JIT-001', 9), '2026-12-03T08:00:00Z')
-    await expect(pendingSalesProducts(env.DB, 'SELLERA', now)).resolves.toEqual([expect.objectContaining({
-      sku, code: 'HUC.QA-NEW', units: 5, missingName: true, missingOwner: true,
-    })])
+    add.run(
+      'daily-sales-slot-ab-1796256000000',
+      report('SELLERB', 'OTHER-JIT-001', 8),
+      '2026-12-03T00:00:00Z',
+    )
+    add.run(
+      'daily-sales-preview-2026-12-03',
+      report('SELLERA', 'PREVIEW-JIT-001', 9),
+      '2026-12-03T08:00:00Z',
+    )
+    await expect(pendingSalesProducts(env.DB, 'SELLERA', now)).resolves.toEqual([
+      expect.objectContaining({
+        sku,
+        code: 'HUC.QA-NEW',
+        units: 5,
+        missingName: true,
+        missingOwner: true,
+      }),
+    ])
     const latest = '2026-12-03T08:00:00.000Z'
     const older = '2026-12-03T03:00:00.000Z'
-    await env.DB.batch(await prepareSalesGapWrite(env.DB, 'daily-sales-slot-1796284800000', 'SELLERA', latest,
-      JSON.parse(report('SELLERA', sku, 5))))
-    await env.DB.batch(await prepareSalesGapWrite(env.DB, 'daily-sales-slot-1796277600000', 'SELLERA', older,
-      JSON.parse(report('SELLERA', sku, 2))))
+    await env.DB.batch(
+      await prepareSalesGapWrite(
+        env.DB,
+        'daily-sales-slot-1796284800000',
+        'SELLERA',
+        latest,
+        JSON.parse(report('SELLERA', sku, 5)),
+      ),
+    )
+    await env.DB.batch(
+      await prepareSalesGapWrite(
+        env.DB,
+        'daily-sales-slot-1796277600000',
+        'SELLERA',
+        older,
+        JSON.parse(report('SELLERA', sku, 2)),
+      ),
+    )
     const later = new Date('2026-12-20T09:00:00Z')
-    await expect(pendingSalesProducts(env.DB, 'SELLERA', later)).resolves.toEqual([expect.objectContaining({ sku, units: 5 })])
-    db.exec("INSERT INTO order_sorting_assets VALUES ('attributes','attributes.xlsx','attributes','sha','hash',0), ('template','template.xlsx','template','sha','hash',0)")
-    const save = db.prepare("INSERT INTO order_sorting_config VALUES (1, 1, ?, 'attributes', 'template', 0) ON CONFLICT(singleton) DO UPDATE SET rows_json=excluded.rows_json")
+    await expect(pendingSalesProducts(env.DB, 'SELLERA', later)).resolves.toEqual([
+      expect.objectContaining({ sku, units: 5 }),
+    ])
+    db.exec(
+      "INSERT INTO order_sorting_assets VALUES ('attributes','attributes.xlsx','attributes','sha','hash',0), ('template','template.xlsx','template','sha','hash',0)",
+    )
+    const save = db.prepare(
+      "INSERT INTO order_sorting_config VALUES (1, 1, ?, 'attributes', 'template', 0) ON CONFLICT(singleton) DO UPDATE SET rows_json=excluded.rows_json",
+    )
     save.run(JSON.stringify([['HUC-GL', null, 'HUC.QA-NEW', sku, '新款挂件']]))
-    await expect(pendingSalesProducts(env.DB, 'SELLERA', now)).resolves.toEqual([expect.objectContaining({
-      sku, name: '新款挂件', missingName: false, missingOwner: true,
-    })])
+    await expect(pendingSalesProducts(env.DB, 'SELLERA', now)).resolves.toEqual([
+      expect.objectContaining({
+        sku,
+        name: '新款挂件',
+        missingName: false,
+        missingOwner: true,
+      }),
+    ])
     save.run(JSON.stringify([['HUC-GL', '运营甲', 'HUC.QA-NEW', sku, '新款挂件']]))
     await expect(pendingSalesProducts(env.DB, 'SELLERA', later)).resolves.toEqual([])
   } finally {
@@ -106,15 +210,36 @@ it('routes A and B sales by a saved prefix without requiring product details', a
   const { db, env } = investigationFixture()
   try {
     db.exec("INSERT INTO sku_team_prefixes VALUES('SELLERA','ATVPDKIKX0DER','HUC.','c')")
-    await expect(addSalesSkuTeamPrefix(env.DB, 'SELLERA', { prefix: ' huab-new- ', team: 'b' }))
-      .resolves.toEqual({ prefix: 'HUAB-NEW-', team: 'b' })
-    await expect(addSalesSkuTeamPrefix(env.DB, 'SELLERA', { prefix: 'HUAB-NEW-', team: 'a' })).rejects.toThrow('与已有分组冲突')
-    await expect(addSalesSkuTeamPrefix(env.DB, 'SELLERA', { prefix: 'HUC.TEST', team: 'a' }))
-      .resolves.toEqual({ prefix: 'HUC.TEST', team: 'a' })
+    await expect(
+      addSalesSkuTeamPrefix(env.DB, 'SELLERA', { prefix: ' huab-new- ', team: 'b' }),
+    ).resolves.toEqual({ prefix: 'HUAB-NEW-', team: 'b' })
+    await expect(
+      addSalesSkuTeamPrefix(env.DB, 'SELLERA', { prefix: 'HUAB-NEW-', team: 'a' }),
+    ).rejects.toThrow('与已有分组冲突')
+    await expect(
+      addSalesSkuTeamPrefix(env.DB, 'SELLERA', { prefix: 'HUC.TEST', team: 'a' }),
+    ).resolves.toEqual({ prefix: 'HUC.TEST', team: 'a' })
     const rules = await salesSkuTeamPrefixes(env.DB, 'SELLERA')
-    const report = aggregateDailySales('2026-11-19', [{ id: 'order', items: [{
-      id: 'item', sku: 'HUAB-NEW-JIT-001', units: 2,
-    }] }], () => null, { a: [], b: [], c: [] }, undefined, false, rules)
+    const report = aggregateDailySales(
+      '2026-11-19',
+      [
+        {
+          id: 'order',
+          items: [
+            {
+              id: 'item',
+              sku: 'HUAB-NEW-JIT-001',
+              units: 2,
+            },
+          ],
+        },
+      ],
+      () => null,
+      { a: [], b: [], c: [] },
+      undefined,
+      false,
+      rules,
+    )
     expect(report.b?.units).toBe(2)
     expect(await salesSkuTeamPrefixes(env.DB, 'SELLERB')).toEqual([])
   } finally {
@@ -123,16 +248,32 @@ it('routes A and B sales by a saved prefix without requiring product details', a
 })
 
 it('uses the existing A and B ownership and renders combined product quantities and percentages', () => {
-  const report = aggregateDailySales('2026-11-19', [{ id: 'order', items: [
-    { id: '1', sku: 'HUAB-BD-JIT-0407', units: 2 },
-    { id: '1', sku: 'HUAB-BD-JIT-0407', units: 2 },
-    { id: '2', sku: 'HUAB-YKLBD-JIT-0100', units: 1 },
-    { id: '3', sku: 'HUC.YXSJBL-JIT-00243', units: 10 },
-    { id: '4', sku: 'HUJM.PD027-Black-J1T-00740', units: 10 },
-    { id: '5', sku: 'UNKNOWN.JA-JIT-001', units: 1 },
-    { id: '6', sku: 'HUNI-GT70100-002.JA', units: 4 },
-  ] }], sku => sku.startsWith('HUC.') ? 'c' : sku.startsWith('HUAB-BD') ? 'a'
-    : sku.startsWith('HUAB-YKLBD') ? 'b' : null, { a: ['a'], b: ['b'], c: ['c'] })
+  const report = aggregateDailySales(
+    '2026-11-19',
+    [
+      {
+        id: 'order',
+        items: [
+          { id: '1', sku: 'HUAB-BD-JIT-0407', units: 2 },
+          { id: '1', sku: 'HUAB-BD-JIT-0407', units: 2 },
+          { id: '2', sku: 'HUAB-YKLBD-JIT-0100', units: 1 },
+          { id: '3', sku: 'HUC.YXSJBL-JIT-00243', units: 10 },
+          { id: '4', sku: 'HUJM.PD027-Black-J1T-00740', units: 10 },
+          { id: '5', sku: 'UNKNOWN.JA-JIT-001', units: 1 },
+          { id: '6', sku: 'HUNI-GT70100-002.JA', units: 4 },
+        ],
+      },
+    ],
+    (sku) =>
+      sku.startsWith('HUC.')
+        ? 'c'
+        : sku.startsWith('HUAB-BD')
+          ? 'a'
+          : sku.startsWith('HUAB-YKLBD')
+            ? 'b'
+            : null,
+    { a: ['a'], b: ['b'], c: ['c'] },
+  )
   const preview = abTeamSalesMessages(report)?.[0]
   expect(preview).toContain('【AB组专项｜美国站 Haul U2 · JIT TOP 20】')
   expect(preview).toContain('AB 组 JIT：4 件 · 占 AB 组总销量 50.00%')
@@ -148,19 +289,45 @@ it('uses the existing A and B ownership and renders combined product quantities 
 it('limits the AB report to twenty named products while keeping the full JIT denominator', () => {
   const skuUnits: [string, number][] = [
     ['HUAB-BD-JIT-01', 100],
-    ['HUAB-DC-JIT-01', 10], ['HUAB-GRD-JIT-01', 9], ['HUAB-MKB-JIT-01', 8],
-    ['HUXZZMC10.JA-JIT-01', 7], ['HUXZZMC14.JA-JIT-01', 6], ['HUNI-FLPH1040-JIT-01', 5],
-    ['HUNI-FLPH2030-JIT-01', 4], ['HUNI-FZLPH2020-JIT-01', 3],
-    ['HUNI-GT70100-JIT-01', 2], ['HUNI-TLB7575-JIT-01', 1],
+    ['HUAB-DC-JIT-01', 10],
+    ['HUAB-GRD-JIT-01', 9],
+    ['HUAB-MKB-JIT-01', 8],
+    ['HUXZZMC10.JA-JIT-01', 7],
+    ['HUXZZMC14.JA-JIT-01', 6],
+    ['HUNI-FLPH1040-JIT-01', 5],
+    ['HUNI-FLPH2030-JIT-01', 4],
+    ['HUNI-FZLPH2020-JIT-01', 3],
+    ['HUNI-GT70100-JIT-01', 2],
+    ['HUNI-TLB7575-JIT-01', 1],
     ...[
-      'HUNI-HX3060', 'HUNI-HYQ3045', 'HUNI-MHZ1313', 'HUNI-MKH', 'HUNI-MT150100',
-      'HUNI-YLPH2020', 'HUNI-ZB90140', 'HUNI-ZBY150', 'HUVT-FBB3540', 'HUVT-FBHZB',
+      'HUNI-HX3060',
+      'HUNI-HYQ3045',
+      'HUNI-MHZ1313',
+      'HUNI-MKH',
+      'HUNI-MT150100',
+      'HUNI-YLPH2020',
+      'HUNI-ZB90140',
+      'HUNI-ZBY150',
+      'HUVT-FBB3540',
+      'HUVT-FBHZB',
     ].map((sku): [string, number] => [sku + '-JIT-01', 2]),
     ['UNKNOWN.JA-JIT-001', 45],
   ]
-  const report = aggregateDailySales('2026-11-19', [{ id: 'order', items: skuUnits.map(([sku, units]) => ({
-    id: sku, sku, units,
-  })) }], () => 'a', { a: ['a'], b: ['b'], c: [] })
+  const report = aggregateDailySales(
+    '2026-11-19',
+    [
+      {
+        id: 'order',
+        items: skuUnits.map(([sku, units]) => ({
+          id: sku,
+          sku,
+          units,
+        })),
+      },
+    ],
+    () => 'a',
+    { a: ['a'], b: ['b'], c: [] },
+  )
   const messages = abTeamSalesMessages(report)
   expect(messages).toHaveLength(1)
   expect(messages?.[0]).toContain('AB 组 JIT：220 件')
@@ -171,13 +338,25 @@ it('limits the AB report to twenty named products while keeping the full JIT den
 })
 
 it('uses confirmed product-attribute names for missing JIT mappings in both rankings', () => {
-  const report = aggregateDailySales('2026-11-24', [{ id: 'order', items: [
-    { id: '1', sku: 'HUVT-CSJ4060-JIT-00470', units: 6 },
-    { id: '2', sku: 'HUVT.YKL-AXBJ10-JIT-00200', units: 2 },
-    { id: '3', sku: 'HUVT.YKL-FXBJ10-JIT-00190', units: 1 },
-    { id: '4', sku: 'HUNI-YXBXT6-JIT-01486', units: 2 },
-    { id: '5', sku: 'HUVT-CSJ40600-JIT-00001', units: 1 },
-  ] }], () => 'a', { a: ['a'], b: ['b'], c: [] }, undefined, true)
+  const report = aggregateDailySales(
+    '2026-11-24',
+    [
+      {
+        id: 'order',
+        items: [
+          { id: '1', sku: 'HUVT-CSJ4060-JIT-00470', units: 6 },
+          { id: '2', sku: 'HUVT.YKL-AXBJ10-JIT-00200', units: 2 },
+          { id: '3', sku: 'HUVT.YKL-FXBJ10-JIT-00190', units: 1 },
+          { id: '4', sku: 'HUNI-YXBXT6-JIT-01486', units: 2 },
+          { id: '5', sku: 'HUVT-CSJ40600-JIT-00001', units: 1 },
+        ],
+      },
+    ],
+    () => 'a',
+    { a: ['a'], b: ['b'], c: [] },
+    undefined,
+    true,
+  )
   const ranking = jitSalesRankingMessage({ ...report, window: dailySalesWindow(report.date) })
   const abRanking = abTeamSalesMessages(report)?.[0]
   for (const message of [ranking, abRanking]) {
@@ -190,13 +369,25 @@ it('uses confirmed product-attribute names for missing JIT mappings in both rank
 })
 
 it('combines both PET SKU formats and all Jimei PD models in both sales reports', () => {
-  const report = aggregateDailySales('2026-11-19', [{ id: 'order', items: [
-    { id: '1', sku: 'HUCYXYKL-JIT-00001', units: 1 },
-    { id: '2', sku: 'HUC.YXYKL-JIT-00279', units: 1 },
-    { id: '3', sku: 'HUJM.PD027-Black-J1T-00740', units: 1 },
-    { id: '4', sku: 'hujm.pd099-Black-J1T-00001', units: 1 },
-    { id: '5', sku: 'HUC.YXSJBL-JIT-00243', units: 1 },
-  ] }], sku => sku.startsWith('HUC') ? 'c' : null, { a: [], b: [], c: ['c'] }, undefined, true)
+  const report = aggregateDailySales(
+    '2026-11-19',
+    [
+      {
+        id: 'order',
+        items: [
+          { id: '1', sku: 'HUCYXYKL-JIT-00001', units: 1 },
+          { id: '2', sku: 'HUC.YXYKL-JIT-00279', units: 1 },
+          { id: '3', sku: 'HUJM.PD027-Black-J1T-00740', units: 1 },
+          { id: '4', sku: 'hujm.pd099-Black-J1T-00001', units: 1 },
+          { id: '5', sku: 'HUC.YXSJBL-JIT-00243', units: 1 },
+        ],
+      },
+    ],
+    (sku) => (sku.startsWith('HUC') ? 'c' : null),
+    { a: [], b: [], c: ['c'] },
+    undefined,
+    true,
+  )
   const ranking = jitSalesRankingMessage({ ...report, window: dailySalesWindow(report.date) })
   const specialty = cTeamSalesMessages(report)?.[0]
   expect(specialty).toContain('圆形PET 2件套｜2 件｜40.00%')
@@ -209,42 +400,91 @@ it('combines both PET SKU formats and all Jimei PD models in both sales reports'
 
 it('combines confirmed C specialty prefixes by their reporting name', () => {
   const skuUnits: [string, number][] = [
-    ['HUCTCGJ-JIT-00001', 3], ['HUC.TCGJ-JIT-00271', 1],
-    ['HUC.YSH-BAI-JIT-00001', 1], ['HUC.YSH-FEN-JIT-00001', 1],
-    ['HUC.YSH-HEI-JIT-00001', 2], ['HUC.YSH-JIT-00001', 1],
-    ['HUC.DFLYH-LV-JIT-00001', 1], ['HUC.DFLYH-BAI-JIT-00001', 1],
-    ['HUC.DFLYH-JIT-00001', 1], ['HUC.SFLYH-LAN-JIT-00001', 1],
-    ['HUC.MNZDJ-JIT-WHITE-00001', 1], ['HUC.MNZDJ-JIT-00001', 1],
-    ['HUC.SLNKFBH-1624-JIT-00001', 1], ['HUC.SLNKH-1624-JIT-00001', 1],
-    ['HUC.YST-JIT-00196', 1], ['HUC.TTL-JIT-00805', 1], ['HUC.SJFCS-JIT-00001', 1],
-    ['HUC.EJBHT-JIT-00001', 1], ['HUC.HB-JIT-00001', 1], ['HUC.YXJP-HEI-JIT-00001', 1],
-    ['HUJM.PD027-Black-J1T-00740', 1], ['HUJM.LEO001-Blue-J1T-02952-36', 1],
+    ['HUCTCGJ-JIT-00001', 3],
+    ['HUC.TCGJ-JIT-00271', 1],
+    ['HUC.YSH-BAI-JIT-00001', 1],
+    ['HUC.YSH-FEN-JIT-00001', 1],
+    ['HUC.YSH-HEI-JIT-00001', 2],
+    ['HUC.YSH-JIT-00001', 1],
+    ['HUC.DFLYH-LV-JIT-00001', 1],
+    ['HUC.DFLYH-BAI-JIT-00001', 1],
+    ['HUC.DFLYH-JIT-00001', 1],
+    ['HUC.SFLYH-LAN-JIT-00001', 1],
+    ['HUC.MNZDJ-JIT-WHITE-00001', 1],
+    ['HUC.MNZDJ-JIT-00001', 1],
+    ['HUC.SLNKFBH-1624-JIT-00001', 1],
+    ['HUC.SLNKH-1624-JIT-00001', 1],
+    ['HUC.YST-JIT-00196', 1],
+    ['HUC.TTL-JIT-00805', 1],
+    ['HUC.SJFCS-JIT-00001', 1],
+    ['HUC.EJBHT-JIT-00001', 1],
+    ['HUC.HB-JIT-00001', 1],
+    ['HUC.YXJP-HEI-JIT-00001', 1],
+    ['HUJM.PD027-Black-J1T-00740', 1],
+    ['HUJM.LEO001-Blue-J1T-02952-36', 1],
   ]
-  const report = aggregateDailySales('2026-11-23', [{ id: 'order', items: skuUnits.map(([sku, units]) => ({
-    id: sku, sku, units,
-  })) }], () => 'c', { a: [], b: [], c: ['c'] }, undefined, true)
+  const report = aggregateDailySales(
+    '2026-11-23',
+    [
+      {
+        id: 'order',
+        items: skuUnits.map(([sku, units]) => ({
+          id: sku,
+          sku,
+          units,
+        })),
+      },
+    ],
+    () => 'c',
+    { a: [], b: [], c: ['c'] },
+    undefined,
+    true,
+  )
   const ranking = jitSalesRankingMessage({ ...report, window: dailySalesWindow(report.date) })
   expect(ranking).toContain('三联内框画1624｜2 件')
   expect(ranking).not.toContain('HUC.SLNKH-1624')
   const specialty = cTeamSalesMessages(report)?.join('\n')
   for (const line of [
-    '圆形陶瓷挂件｜4 件', '牙刷漱口杯｜5 件', '多分离药盒｜3 件', '三格药盒｜1 件',
-    '迷你折叠镜｜2 件', '三联帆布内框画1624｜2 件', '牙刷保护套｜1 件', '亚克力弹弹乐｜1 件',
-    '手机防尘塞｜1 件', '透明耳机保护套｜1 件', '金属怀表｜1 件', '圆形军牌（黑色）｜1 件',
-    '集美·皮带｜1 件', '集美·待确认品名（HUJM.LEO001-Blue-J1T-02952-36）｜1 件',
-  ]) expect(specialty).toContain(line)
+    '圆形陶瓷挂件｜4 件',
+    '牙刷漱口杯｜5 件',
+    '多分离药盒｜3 件',
+    '三格药盒｜1 件',
+    '迷你折叠镜｜2 件',
+    '三联帆布内框画1624｜2 件',
+    '牙刷保护套｜1 件',
+    '亚克力弹弹乐｜1 件',
+    '手机防尘塞｜1 件',
+    '透明耳机保护套｜1 件',
+    '金属怀表｜1 件',
+    '圆形军牌（黑色）｜1 件',
+    '集美·皮带｜1 件',
+    '集美·待确认品名（HUJM.LEO001-Blue-J1T-02952-36）｜1 件',
+  ])
+    expect(specialty).toContain(line)
   expect(specialty?.match(/待确认品名/g)).toHaveLength(1)
 })
 
 it('ranks named JIT products using the full-day report totals and excludes non-JIT sales', () => {
-  const report = aggregateDailySales('2026-11-19', [{ id: 'order', items: [
-    { id: '1', sku: 'HUAB-BD-JIT-0407', units: 2 },
-    { id: '1', sku: 'HUAB-BD-JIT-0407', units: 2 },
-    { id: '2', sku: 'HUAB-YKLBD-JIT-0100', units: 4 },
-    { id: '3', sku: 'HUJM.PD020-Black-J1T-02659', units: 1 },
-    { id: '4', sku: 'HUC.TCGJ-JIT-00241', units: 1 },
-    { id: '5', sku: 'regular', units: 8 },
-  ] }], sku => sku.startsWith('HUC') ? 'c' : null, { a: [], b: [], c: ['c'] }, undefined, true)
+  const report = aggregateDailySales(
+    '2026-11-19',
+    [
+      {
+        id: 'order',
+        items: [
+          { id: '1', sku: 'HUAB-BD-JIT-0407', units: 2 },
+          { id: '1', sku: 'HUAB-BD-JIT-0407', units: 2 },
+          { id: '2', sku: 'HUAB-YKLBD-JIT-0100', units: 4 },
+          { id: '3', sku: 'HUJM.PD020-Black-J1T-02659', units: 1 },
+          { id: '4', sku: 'HUC.TCGJ-JIT-00241', units: 1 },
+          { id: '5', sku: 'regular', units: 8 },
+        ],
+      },
+    ],
+    (sku) => (sku.startsWith('HUC') ? 'c' : null),
+    { a: [], b: [], c: ['c'] },
+    undefined,
+    true,
+  )
   const fullDay = {
     ...report,
     jitSkuUnits: [
@@ -269,15 +509,24 @@ it('ranks named JIT products using the full-day report totals and excludes non-J
 
 it('renders the full-store top 30 within the WeCom text limit', () => {
   const items = Array.from({ length: 32 }, (_, index) => ({
-    id: String(index), sku: `UNMAPPED-PRODUCT-${index}-${'LONG-NAME-'.repeat(6)}JIT-001`, units: 32 - index,
+    id: String(index),
+    sku: `UNMAPPED-PRODUCT-${index}-${'LONG-NAME-'.repeat(6)}JIT-001`,
+    units: 32 - index,
   }))
-  const report = aggregateDailySales('2026-11-19', [{ id: 'order', items }], () => 'a',
-    { a: ['a'], b: [], c: [] }, undefined, true)
-  const message = jitSalesRankingMessage({
-    ...report,
-    jitSkuUnits: items.map(({ sku, units }) => [sku, units, '较长的运营人员名称'.repeat(5)]),
-    window: dailySalesWindow(report.date),
-  }) ?? ''
+  const report = aggregateDailySales(
+    '2026-11-19',
+    [{ id: 'order', items }],
+    () => 'a',
+    { a: ['a'], b: [], c: [] },
+    undefined,
+    true,
+  )
+  const message =
+    jitSalesRankingMessage({
+      ...report,
+      jitSkuUnits: items.map(({ sku, units }) => [sku, units, '较长的运营人员名称'.repeat(5)]),
+      window: dailySalesWindow(report.date),
+    }) ?? ''
 
   expect(message).toContain('美国站 Haul U2 · JIT TOP 30】')
   expect(message.match(/^\d+\. /gm)).toHaveLength(30)
@@ -285,15 +534,20 @@ it('renders the full-store top 30 within the WeCom text limit', () => {
   expect(message).toContain('榜单合计：525 件 · 占全部 JIT 销量 99.43%')
   expect(new TextEncoder().encode(message).length).toBeLessThanOrEqual(wecomTextBytes)
 
-  const allProducts = allProductSalesRankingMessage({
-    ...report,
-    haul: { units: report.haul.units + 33 },
-    allSkuUnits: [
-      ['HUAB-BD-REGULAR', 33, 'abby'],
-      ...items.map(({ sku, units }): [string, number, string] => [sku, units, '较长的运营人员名称'.repeat(5)]),
-    ],
-    window: dailySalesWindow(report.date),
-  }) ?? ''
+  const allProducts =
+    allProductSalesRankingMessage({
+      ...report,
+      haul: { units: report.haul.units + 33 },
+      allSkuUnits: [
+        ['HUAB-BD-REGULAR', 33, 'abby'],
+        ...items.map(({ sku, units }): [string, number, string] => [
+          sku,
+          units,
+          '较长的运营人员名称'.repeat(5),
+        ]),
+      ],
+      window: dailySalesWindow(report.date),
+    }) ?? ''
   expect(allProducts.match(/^\d+\. /gm)).toHaveLength(30)
   expect(allProducts).toContain('1. 木质杯垫｜33 件｜5.88%')
   expect(allProducts).toMatch(/^30\. .*｜4 件｜/m)
@@ -327,20 +581,39 @@ it('sends the C specialty with the same yesterday window and keeps the daily lea
     INSERT INTO product_sales_products(seller,marketplace,code,name) VALUES('SELLERB','ATVPDKIKX0DER','UNRELATED','另一店铺商品');
     INSERT INTO product_sales_sku_links VALUES('SELLERB','ATVPDKIKX0DER','sku','HUAB-BD-JIT-0407','UNRELATED');
     INSERT INTO daily_sales_sku_teams(sku,team) VALUES('REVIEWED-C-SKU','c');`)
-  const archiveGet = vi.fn(async (key: string) => key === 'haul-sales-history/v1/SELLERA/2025-11-13/manifest.json'
-    ? { json: async () => ({ version: 1, seller: 'SELLERA', from: '2025-11-13T08:00:00.000Z',
-      windows: [{ to: '2025-11-14T08:00:00.000Z', units: 8 }] }) }
-    : null)
-  const bindings = { ...env, ARCHIVE: { ...env.ARCHIVE, get: archiveGet } as R2Bucket, WECOM_GROUP_WEBHOOKS: JSON.stringify({
-    fixture: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test-ranking',
-    'ab-fixture': 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test-ab-report',
-    'c-fixture': 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test-c-report',
-    'extra-fixture': 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test-extra-report',
-  }) }
-  const api = vi.spyOn(AmazonUS.prototype, 'haulSalesPage').mockRejectedValue(new Error('report must not fetch orders'))
+  const archiveGet = vi.fn(async (key: string) =>
+    key === 'haul-sales-history/v1/SELLERA/2025-11-13/manifest.json'
+      ? {
+          json: async () => ({
+            version: 1,
+            seller: 'SELLERA',
+            from: '2025-11-13T08:00:00.000Z',
+            windows: [{ to: '2025-11-14T08:00:00.000Z', units: 8 }],
+          }),
+        }
+      : null,
+  )
+  const bindings = {
+    ...env,
+    ARCHIVE: { ...env.ARCHIVE, get: archiveGet } as R2Bucket,
+    WECOM_GROUP_WEBHOOKS: JSON.stringify({
+      fixture: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test-ranking',
+      'ab-fixture': 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test-ab-report',
+      'c-fixture': 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test-c-report',
+      'extra-fixture': 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test-extra-report',
+    }),
+  }
+  const api = vi
+    .spyOn(AmazonUS.prototype, 'haulSalesPage')
+    .mockRejectedValue(new Error('report must not fetch orders'))
   const { identity } = await sourceConnection(bindings)
-  db.prepare('INSERT INTO performance_sync_state VALUES(?,?,?,?,?)')
-    .run(identity.seller, identity.revision, '2026-11-12T08:00:00.000Z', '2026-11-14T03:29:59.000Z', 'now')
+  db.prepare('INSERT INTO performance_sync_state VALUES(?,?,?,?,?)').run(
+    identity.seller,
+    identity.revision,
+    '2026-11-12T08:00:00.000Z',
+    '2026-11-14T03:29:59.000Z',
+    'now',
+  )
   const orderLine = db.prepare(`INSERT INTO performance_order_lines
     (seller,connection_revision,order_id,item_id,purchased_at,updated_at,sku,title,quantity,cancelled,raw_json,observed_at)
     VALUES(?,?,'order',?,?,?,?,?, ?,0,'{}','now')`)
@@ -356,31 +629,66 @@ it('sends the C specialty with the same yesterday window and keeps the daily lea
     ['unassigned-line', '2026-11-14T05:00:00.000Z', 'HUAB-BD-OTHER', 1],
     ['missing-sku', '2026-11-14T05:00:00.000Z', null, 1],
     ['after-cutoff', '2026-11-14T08:00:00.000Z', 'HUAB-BD-JIT-0407', 99],
-  ] as const) orderLine.run(identity.seller, identity.revision, id, date, date, sku, '', units)
-  const step = { do: async (_name: string, ...args: unknown[]) =>
-    (args.at(-1) as () => Promise<unknown>)(),
+  ] as const)
+    orderLine.run(identity.seller, identity.revision, id, date, date, sku, '', units)
+  const step = {
+    do: async (_name: string, ...args: unknown[]) => (args.at(-1) as () => Promise<unknown>)(),
   } as unknown as WorkflowStep
   const send = vi.fn(async (_url: URL, _init: RequestInit) => Response.json({ errcode: 0 }))
   vi.stubGlobal('fetch', send)
   try {
-    await expect(dailySalesWorkflow(bindings, step, 'waiting', '2026-11-13', true, Date.parse('2026-11-14T03:30:00Z')))
-      .rejects.toThrow('订单缓存尚未覆盖')
+    await expect(
+      dailySalesWorkflow(
+        bindings,
+        step,
+        'waiting',
+        '2026-11-13',
+        true,
+        Date.parse('2026-11-14T03:30:00Z'),
+      ),
+    ).rejects.toThrow('订单缓存尚未覆盖')
     expect(send).not.toHaveBeenCalled()
     db.exec("UPDATE performance_sync_state SET through_at='2026-11-14T08:02:00.000Z'")
-    await dailySalesWorkflow(bindings, step, 'morning', '2026-11-13', true, Date.parse('2026-11-14T00:00:00Z'))
+    await dailySalesWorkflow(
+      bindings,
+      step,
+      'morning',
+      '2026-11-13',
+      true,
+      Date.parse('2026-11-14T00:00:00Z'),
+    )
     expect(send.mock.calls.map(([, init]) => JSON.parse(String(init.body)).text.content)).toEqual([
       expect.stringContaining('【AB组专项｜美国站 Haul U2 · JIT TOP 20】'),
     ])
     send.mockClear()
-    await dailySalesWorkflow(bindings, step, 'earlier', '2026-11-13', true, Date.parse('2026-11-14T03:30:00Z'))
+    await dailySalesWorkflow(
+      bindings,
+      step,
+      'earlier',
+      '2026-11-13',
+      true,
+      Date.parse('2026-11-14T03:30:00Z'),
+    )
     expect(send.mock.calls.map(([, init]) => JSON.parse(String(init.body)).text.content)).toEqual([
       expect.stringContaining('Haul U2 总计｜6 件（比昨天同期增加 50.0%'),
       expect.stringContaining('累计销量：4 件（比昨天同期增加 100.0%）'),
     ])
     send.mockClear()
     const closingTick = Date.parse('2026-11-14T08:00:00Z')
-    await dailySalesWorkflow(bindings, step, `daily-sales-slot-extra-${closingTick}`, '2026-11-13', true, closingTick)
-    expect(send.mock.calls.map(([url, init]) => [url.searchParams.get('key'), JSON.parse(String(init.body)).text.content])).toEqual([
+    await dailySalesWorkflow(
+      bindings,
+      step,
+      `daily-sales-slot-extra-${closingTick}`,
+      '2026-11-13',
+      true,
+      closingTick,
+    )
+    expect(
+      send.mock.calls.map(([url, init]) => [
+        url.searchParams.get('key'),
+        JSON.parse(String(init.body)).text.content,
+      ]),
+    ).toEqual([
       ['test-extra-report', expect.stringContaining('比去年同期增加 50.0%')],
       ['test-extra-report', expect.stringContaining('累计销量：4 件（比昨天同期增加 33.3%）')],
     ])
@@ -388,7 +696,14 @@ it('sends the C specialty with the same yesterday window and keeps the daily lea
       (sale_date,hours,source,source_ref,quantity,start_at,end_at,imported_at)
       VALUES('2025-11-13',24,'amazon','fixture',6,'2025-11-13T08:00:00.000Z','2025-11-14T08:00:00.000Z','now')`).run()
     send.mockClear()
-    const fullDay = await dailySalesWorkflow(bindings, step, 'full-day', '2026-11-13', true, Date.parse('2026-11-14T08:00:00Z'))
+    const fullDay = await dailySalesWorkflow(
+      bindings,
+      step,
+      'full-day',
+      '2026-11-13',
+      true,
+      Date.parse('2026-11-14T08:00:00Z'),
+    )
     const sent = send.mock.calls.map(([, init]) => JSON.parse(String(init.body)).text.content)
     expect(sent).toEqual([
       expect.stringContaining('【美国站 Haul U2 时段销量】'),
@@ -418,10 +733,16 @@ it('sends the C specialty with the same yesterday window and keeps the daily lea
     expect(abUrl.searchParams.get('key')).toBe('test-ab-report')
     expect(JSON.parse(String(abRequest.body)).text.mentioned_list).toEqual(['@all'])
     expect(await performanceSkuOwner(env.DB, 'SELLERA', 'HUC.TCGJ-JIT-00241')).toMatchObject({
-      operator: 'C组', source: 'team-rule',
+      operator: 'C组',
+      source: 'team-rule',
     })
-    expect(db.prepare("SELECT count(*) AS n FROM notification_deliveries WHERE id='full-day/jit-ranking' AND status='sent'").get()?.n)
-      .toBe(1)
+    expect(
+      db
+        .prepare(
+          "SELECT count(*) AS n FROM notification_deliveries WHERE id='full-day/jit-ranking' AND status='sent'",
+        )
+        .get()?.n,
+    ).toBe(1)
     send.mockClear()
     await dailySalesWorkflow(bindings, step, 'full-day', '2026-11-13', true, closingTick)
     expect(send).not.toHaveBeenCalled()
@@ -429,14 +750,34 @@ it('sends the C specialty with the same yesterday window and keeps the daily lea
     expect(preview.previousCSpecialtyUnits).toBe(3)
     expect(cTeamSalesMessages(preview)?.[0]).toContain('累计销量：4 件（比昨天同期增加 33.3%）')
     db.exec("UPDATE performance_sync_state SET coverage_from='2026-11-13T08:00:00.000Z'")
-    const withoutBaseline = await dailySalesWorkflow(bindings, step, 'preview-no-baseline', '2026-11-13', false)
+    const withoutBaseline = await dailySalesWorkflow(
+      bindings,
+      step,
+      'preview-no-baseline',
+      '2026-11-13',
+      false,
+    )
     expect(withoutBaseline.previousCSpecialtyUnits).toBeNull()
-    db.prepare("INSERT INTO daily_sales_runs(id,report_date,status,report_json,updated_at) VALUES(?,'2026-11-12','ready',?,'now')")
-      .run('daily-sales-auto-2026-11-12', JSON.stringify({
-        seller: identity.seller, window: dailySalesWindow('2026-11-12'),
-        haul: { units: 5 }, jit: { units: 4 }, c: { units: 2 }, jimei: { units: 1, includedInJit: true },
-      }))
-    const fromSnapshot = await dailySalesWorkflow(bindings, step, 'preview-from-snapshot', '2026-11-13', false)
+    db.prepare(
+      "INSERT INTO daily_sales_runs(id,report_date,status,report_json,updated_at) VALUES(?,'2026-11-12','ready',?,'now')",
+    ).run(
+      'daily-sales-auto-2026-11-12',
+      JSON.stringify({
+        seller: identity.seller,
+        window: dailySalesWindow('2026-11-12'),
+        haul: { units: 5 },
+        jit: { units: 4 },
+        c: { units: 2 },
+        jimei: { units: 1, includedInJit: true },
+      }),
+    )
+    const fromSnapshot = await dailySalesWorkflow(
+      bindings,
+      step,
+      'preview-from-snapshot',
+      '2026-11-13',
+      false,
+    )
     expect(fromSnapshot.previousCSpecialtyUnits).toBe(3)
     expect(send).not.toHaveBeenCalled()
     expect(api).not.toHaveBeenCalled()
@@ -454,17 +795,29 @@ it('uses the shared comparison for a covered zero, missing baseline, and zero cu
     [null, '昨天同期暂无数据'],
     [5, '比昨天同期减少 100.0%'],
   ] as const) {
-    expect(cTeamSalesMessages({ ...report, previousCSpecialtyUnits })?.[0]).toContain(`累计销量：0 件（${comparison}）`)
+    expect(cTeamSalesMessages({ ...report, previousCSpecialtyUnits })?.[0]).toContain(
+      `累计销量：0 件（${comparison}）`,
+    )
   }
 })
 
 it('renders the confirmed gold dog tag and women’s black T-shirt as separate C specialty products', () => {
-  const report = aggregateDailySales('2026-11-27', [{ id: 'order', items: [
-    { id: '1', sku: 'HUC.FXJP-JIT-GD-02188', units: 1 },
-    { id: '2', sku: 'HUC.NVTX-BIACK-JIT-01593-XXXL', units: 1 },
-    { id: '3', sku: 'HUC.FXJP-YIN-JIT-01048', units: 1 },
-    { id: '4', sku: 'HUC.TX-BLACK-JIT-02246-XL', units: 1 },
-  ] }], () => 'c', { a: [], b: [], c: ['c'] })
+  const report = aggregateDailySales(
+    '2026-11-27',
+    [
+      {
+        id: 'order',
+        items: [
+          { id: '1', sku: 'HUC.FXJP-JIT-GD-02188', units: 1 },
+          { id: '2', sku: 'HUC.NVTX-BIACK-JIT-01593-XXXL', units: 1 },
+          { id: '3', sku: 'HUC.FXJP-YIN-JIT-01048', units: 1 },
+          { id: '4', sku: 'HUC.TX-BLACK-JIT-02246-XL', units: 1 },
+        ],
+      },
+    ],
+    () => 'c',
+    { a: [], b: [], c: ['c'] },
+  )
   const [message] = cTeamSalesMessages(report) ?? []
   for (const name of ['方形军牌（金色）', '女士T恤（黑色）', '方形军牌（银色）', '男士T恤黑色']) {
     expect(message).toContain(`${name}｜1 件｜25.00%`)
@@ -472,11 +825,21 @@ it('renders the confirmed gold dog tag and women’s black T-shirt as separate C
 })
 
 it('groups regular and duplicated white women’s T-shirt SKU prefixes in one C specialty row', () => {
-  const report = aggregateDailySales('2026-11-27', [{ id: 'order', items: [
-    { id: '1', sku: 'HUC.NVTX-WhiteHUC.NVTX-White-JIT-00569-XL', units: 1 },
-    { id: '2', sku: 'HUC.NVTX-White-JIT-00981-L', units: 1 },
-    { id: '3', sku: 'HUC.NVTX-BIACK-JIT-01593-XXXL', units: 1 },
-  ] }], () => 'c', { a: [], b: [], c: ['c'] })
+  const report = aggregateDailySales(
+    '2026-11-27',
+    [
+      {
+        id: 'order',
+        items: [
+          { id: '1', sku: 'HUC.NVTX-WhiteHUC.NVTX-White-JIT-00569-XL', units: 1 },
+          { id: '2', sku: 'HUC.NVTX-White-JIT-00981-L', units: 1 },
+          { id: '3', sku: 'HUC.NVTX-BIACK-JIT-01593-XXXL', units: 1 },
+        ],
+      },
+    ],
+    () => 'c',
+    { a: [], b: [], c: ['c'] },
+  )
   const [message] = cTeamSalesMessages(report) ?? []
   expect(message).toContain('女士T恤（白色）｜2 件｜66.67%')
   expect(message).toContain('女士T恤（黑色）｜1 件｜33.33%')
@@ -484,11 +847,21 @@ it('groups regular and duplicated white women’s T-shirt SKU prefixes in one C 
 })
 
 it('uses the confirmed rose gold dog tag, white men’s T-shirt, and silver Jimei keychain names', () => {
-  const report = aggregateDailySales('2026-11-29', [{ id: 'order', items: [
-    { id: '1', sku: 'HUC.FXJP-JIT-RG-00736', units: 1 },
-    { id: '2', sku: 'HUC.TX-White-JIT-01790-XXXL', units: 1 },
-    { id: '3', sku: 'HUJM.XXYSK001-Silver-J1T-02450', units: 1 },
-  ] }], () => 'c', { a: [], b: [], c: ['c'] })
+  const report = aggregateDailySales(
+    '2026-11-29',
+    [
+      {
+        id: 'order',
+        items: [
+          { id: '1', sku: 'HUC.FXJP-JIT-RG-00736', units: 1 },
+          { id: '2', sku: 'HUC.TX-White-JIT-01790-XXXL', units: 1 },
+          { id: '3', sku: 'HUJM.XXYSK001-Silver-J1T-02450', units: 1 },
+        ],
+      },
+    ],
+    () => 'c',
+    { a: [], b: [], c: ['c'] },
+  )
   const [message] = cTeamSalesMessages(report) ?? []
   for (const name of ['方形军牌（玫瑰金）', '男士T恤（白色）', '集美·心形钥匙扣（银色）']) {
     expect(message).toContain(`${name}｜1 件｜33.33%`)
@@ -497,12 +870,22 @@ it('uses the confirmed rose gold dog tag, white men’s T-shirt, and silver Jime
 })
 
 it('counts each C sale once by confirmed product owner and keeps Jimei separate', () => {
-  const report = aggregateDailySales('2026-11-29', [{ id: 'order', items: [
-    { id: '1', sku: 'HUC.YXSJBL-JIT-SD-001', units: 3 },
-    { id: '2', sku: 'HUC.YXSJBL-JIT-002', units: 2 },
-    { id: '3', sku: 'HUC.UNASSIGNED-001', units: 1 },
-    { id: '4', sku: 'HUJM.XXYSK001-Silver-J1T-02450', units: 4 },
-  ] }], () => 'c', { a: [], b: [], c: ['c'] })
+  const report = aggregateDailySales(
+    '2026-11-29',
+    [
+      {
+        id: 'order',
+        items: [
+          { id: '1', sku: 'HUC.YXSJBL-JIT-SD-001', units: 3 },
+          { id: '2', sku: 'HUC.YXSJBL-JIT-002', units: 2 },
+          { id: '3', sku: 'HUC.UNASSIGNED-001', units: 1 },
+          { id: '4', sku: 'HUJM.XXYSK001-Silver-J1T-02450', units: 4 },
+        ],
+      },
+    ],
+    () => 'c',
+    { a: [], b: [], c: ['c'] },
+  )
   const messages = cTeamSalesMessages(report, false, [
     { prefix: 'HUC.YXSJBL', owner: '凯歌' },
     { prefix: 'HUC.YXSJBL-JIT-SD', owner: '家宇' },
@@ -518,10 +901,20 @@ it('counts each C sale once by confirmed product owner and keeps Jimei separate'
 
 it('combines wall-hanging wood sign variants and attributes both sales to Jiayu', async () => {
   const { env } = investigationFixture()
-  const report = aggregateDailySales('2026-12-01', [{ id: 'order', items: [
-    { id: '1', sku: 'HUC.BGMP-JIT-000487', units: 1 },
-    { id: '2', sku: 'HUC.BGMP-JIT-000894', units: 1 },
-  ] }], () => 'c', { a: [], b: [], c: ['c'] })
+  const report = aggregateDailySales(
+    '2026-12-01',
+    [
+      {
+        id: 'order',
+        items: [
+          { id: '1', sku: 'HUC.BGMP-JIT-000487', units: 1 },
+          { id: '2', sku: 'HUC.BGMP-JIT-000894', units: 1 },
+        ],
+      },
+    ],
+    () => 'c',
+    { a: [], b: [], c: ['c'] },
+  )
   const message = (await renderCTeamSales(env.DB, report))?.join('\n')
   expect(message).toContain('壁挂木牌｜2 件｜100.00%')
   expect(message).toContain('家宇｜2 件｜100.00%')
@@ -530,20 +923,34 @@ it('combines wall-hanging wood sign variants and attributes both sales to Jiayu'
 
 it('names both multi-frame SKUs in sales pushes and attributes C sales to Kaige', async () => {
   const { db, env } = investigationFixture()
-  const orders = [{ id: 'order', items: [
-    { id: '1', sku: 'HUC.DKH', units: 1 },
-    { id: '2', sku: 'HUC.DKH-JIT-2020', units: 2 },
-    { id: '3', sku: 'HUC.DKH-JIT-2020-001', units: 3 },
-  ] }]
+  const orders = [
+    {
+      id: 'order',
+      items: [
+        { id: '1', sku: 'HUC.DKH', units: 1 },
+        { id: '2', sku: 'HUC.DKH-JIT-2020', units: 2 },
+        { id: '3', sku: 'HUC.DKH-JIT-2020-001', units: 3 },
+      ],
+    },
+  ]
   const date = '2026-12-02'
   const product = '多框画（20cm×20cm）'
   try {
-    const report = aggregateDailySales(date, orders, () => null, { a: [], b: [], c: [] },
-      undefined, true, [{ prefix: 'HUC.', team: 'c' }])
+    const report = aggregateDailySales(
+      date,
+      orders,
+      () => null,
+      { a: [], b: [], c: [] },
+      undefined,
+      true,
+      [{ prefix: 'HUC.', team: 'c' }],
+    )
     const specialty = (await renderCTeamSales(env.DB, report))?.join('\n')
     expect(specialty).toContain(`${product}｜6 件｜100.00%`)
     expect(specialty).toContain('凯歌｜6 件｜100.00%')
-    expect(jitSalesRankingMessage({ ...report, window: dailySalesWindow(date) })).toContain(`${product}｜5 件｜100.00%`)
+    expect(jitSalesRankingMessage({ ...report, window: dailySalesWindow(date) })).toContain(
+      `${product}｜5 件｜100.00%`,
+    )
 
     const abReport = aggregateDailySales(date, orders, () => 'a', { a: ['a'], b: ['b'], c: [] })
     expect(abTeamSalesMessages(abReport)?.[0]).toContain(`${product}｜5 件｜100.00%`)
@@ -553,22 +960,36 @@ it('names both multi-frame SKUs in sales pushes and attributes C sales to Kaige'
 })
 
 it('uses the same deduplicated C group quantities to render named products and shares', () => {
-  const report = aggregateDailySales('2026-11-19', [{ id: 'order', items: [
-    { id: '1', sku: 'HUC.SLNKFBH-1624-JIT-00011-A', units: 2 },
-    { id: '1', sku: 'HUC.SLNKFBH-1624-JIT-00011-A', units: 2 },
-    { id: '2', sku: 'HUC.SLFBHHX-3040-JIT-00099', units: 1 },
-    { id: '3', sku: 'HUC.FXJP-YIN-JIT-02255', units: 1 },
-    { id: '4', sku: 'HUNI-JIT-01', units: 50 },
-    { id: '5', sku: 'HUC.WKH-JIT-01', units: 2 },
-    { id: '6', sku: 'HUCWKH-JIT-02', units: 2 },
-    { id: '7', sku: 'HUJM.PD020-Black-J1T-02659', units: 2 },
-    { id: '8', sku: 'HUJM.AMA017-Brown-J1T-02049', units: 1 },
-    { id: '9', sku: 'HUJM.AMA022-Black-J1T-00158', units: 1 },
-    { id: '10', sku: 'HUJM.PD024-Black-J1T-00001', units: 1 },
-  ] }], (sku) => sku.startsWith('HUC') ? 'c' : 'a', { a: ['a'], b: [], c: ['c'] })
-  const messages = cTeamSalesMessages({ ...report, window: {
-    start: '2026-11-19T08:00:00.000Z', end: '2026-11-20T03:30:00.000Z',
-  } })
+  const report = aggregateDailySales(
+    '2026-11-19',
+    [
+      {
+        id: 'order',
+        items: [
+          { id: '1', sku: 'HUC.SLNKFBH-1624-JIT-00011-A', units: 2 },
+          { id: '1', sku: 'HUC.SLNKFBH-1624-JIT-00011-A', units: 2 },
+          { id: '2', sku: 'HUC.SLFBHHX-3040-JIT-00099', units: 1 },
+          { id: '3', sku: 'HUC.FXJP-YIN-JIT-02255', units: 1 },
+          { id: '4', sku: 'HUNI-JIT-01', units: 50 },
+          { id: '5', sku: 'HUC.WKH-JIT-01', units: 2 },
+          { id: '6', sku: 'HUCWKH-JIT-02', units: 2 },
+          { id: '7', sku: 'HUJM.PD020-Black-J1T-02659', units: 2 },
+          { id: '8', sku: 'HUJM.AMA017-Brown-J1T-02049', units: 1 },
+          { id: '9', sku: 'HUJM.AMA022-Black-J1T-00158', units: 1 },
+          { id: '10', sku: 'HUJM.PD024-Black-J1T-00001', units: 1 },
+        ],
+      },
+    ],
+    (sku) => (sku.startsWith('HUC') ? 'c' : 'a'),
+    { a: ['a'], b: [], c: ['c'] },
+  )
+  const messages = cTeamSalesMessages({
+    ...report,
+    window: {
+      start: '2026-11-19T08:00:00.000Z',
+      end: '2026-11-20T03:30:00.000Z',
+    },
+  })
   expect(report.c?.units).toBe(8)
   expect(messages).toHaveLength(1)
   expect(messages?.[0]).toMatch(/^【C组集美专项｜美国站 Haul U2】/)
@@ -583,38 +1004,63 @@ it('uses the same deduplicated C group quantities to render named products and s
 })
 
 it('uses reviewed exact SKUs only when ERP ownership is absent', () => {
-  const report = aggregateDailySales('2026-11-12', [{ id: 'o', items: [
-    { id: '1', sku: 'LAFA-DX-XCAR', units: 1 },
-    { id: '2', sku: 'HUCZBD-AB-057', units: 2 },
-    { id: '3', sku: 'HUCZBD-AB-OTHER', units: 3 },
-  ] }], (sku) => sku === 'HUCZBD-AB-057' ? 'peter' : null,
-  { a: ['abby'], b: [], c: ['peter'] },
-  (sku) => ['LAFA-DX-XCAR', 'HUCZBD-AB-057'].includes(sku) ? 'a' : undefined)
+  const report = aggregateDailySales(
+    '2026-11-12',
+    [
+      {
+        id: 'o',
+        items: [
+          { id: '1', sku: 'LAFA-DX-XCAR', units: 1 },
+          { id: '2', sku: 'HUCZBD-AB-057', units: 2 },
+          { id: '3', sku: 'HUCZBD-AB-OTHER', units: 3 },
+        ],
+      },
+    ],
+    (sku) => (sku === 'HUCZBD-AB-057' ? 'peter' : null),
+    { a: ['abby'], b: [], c: ['peter'] },
+    (sku) => (['LAFA-DX-XCAR', 'HUCZBD-AB-057'].includes(sku) ? 'a' : undefined),
+  )
   expect(report).toMatchObject({ a: { units: 1 }, c: { units: 2 }, unassignedUnits: 3 })
 })
 
 it('assigns unclassified SKUs containing JA to B while honoring existing assignments and J1T', () => {
-  const report = aggregateDailySales('2026-11-15', [{ id: 'o', items: [
-    { id: '1', sku: 'JAHX-0047-3045', units: 10 },
-    { id: '2', sku: 'U2-ja-JIT-1', units: 2 },
-    { id: '3', sku: 'U2-JA', units: 3 },
-    { id: '4', sku: 'C-JA-1', units: 4 },
-    { id: '5', sku: 'U2-JA-J1T-JIT-2', units: 5 },
-    { id: '6', sku: 'U2-JIT-OTHER', units: 6 },
-  ] }], (sku) => sku === 'C-JA-1' ? 'peter' : null,
-  { a: ['nick'], b: ['jack'], c: ['peter'] })
+  const report = aggregateDailySales(
+    '2026-11-15',
+    [
+      {
+        id: 'o',
+        items: [
+          { id: '1', sku: 'JAHX-0047-3045', units: 10 },
+          { id: '2', sku: 'U2-ja-JIT-1', units: 2 },
+          { id: '3', sku: 'U2-JA', units: 3 },
+          { id: '4', sku: 'C-JA-1', units: 4 },
+          { id: '5', sku: 'U2-JA-J1T-JIT-2', units: 5 },
+          { id: '6', sku: 'U2-JIT-OTHER', units: 6 },
+        ],
+      },
+    ],
+    (sku) => (sku === 'C-JA-1' ? 'peter' : null),
+    { a: ['nick'], b: ['jack'], c: ['peter'] },
+  )
   expect(report).toMatchObject({
-    haul: { units: 30 }, jit: { units: 13 }, b: { units: 15 }, c: { units: 4 },
-    teamJit: { b: { units: 2 } }, jimei: { units: 5 }, unassignedUnits: 6,
+    haul: { units: 30 },
+    jit: { units: 13 },
+    b: { units: 15 },
+    c: { units: 4 },
+    teamJit: { b: { units: 2 } },
+    jimei: { units: 5 },
+    unassignedUnits: 6,
   })
 })
 
 it('uses a full LA day for manual reports, including both DST transitions', () => {
   expect(dailySalesWindow('2026-11-01')).toEqual({
-    start: '2026-11-01T07:00:00.000Z', end: '2026-11-02T08:00:00.000Z',
+    start: '2026-11-01T07:00:00.000Z',
+    end: '2026-11-02T08:00:00.000Z',
   })
   expect(dailySalesWindow('2026-03-08')).toEqual({
-    start: '2026-03-08T08:00:00.000Z', end: '2026-03-09T07:00:00.000Z',
+    start: '2026-03-08T08:00:00.000Z',
+    end: '2026-03-09T07:00:00.000Z',
   })
 })
 
@@ -635,12 +1081,14 @@ it('starts the four Beijing slots only when a destination is enabled', async () 
     await scheduleDailySales(bindings, tick + 1800000)
     expect(create).not.toHaveBeenCalled()
     const slots = [tick - 9 * 3600000, tick - 4.5 * 3600000, tick, tick + 7 * 3600000]
-    const triggers = slots.map((time) => time === tick ? dailyTrigger : time)
+    const triggers = slots.map((time) => (time === tick ? dailyTrigger : time))
     for (const time of triggers) await scheduleDailySales(bindings, time + 34564)
-    expect(create.mock.calls.map(([argument]) => argument)).toEqual(slots.map((time, index) => {
-      const id = index === 2 ? 'daily-sales-auto-2026-11-13' : 'daily-sales-slot-' + time
-      return { id, params: { runId: id, salesTick: time } }
-    }))
+    expect(create.mock.calls.map(([argument]) => argument)).toEqual(
+      slots.map((time, index) => {
+        const id = index === 2 ? 'daily-sales-auto-2026-11-13' : 'daily-sales-slot-' + time
+        return { id, params: { runId: id, salesTick: time } }
+      }),
+    )
     create.mockClear()
     const morning = tick - 8 * 3600000
     await scheduleDailySales(bindings, morning)
@@ -676,13 +1124,21 @@ it('uses five independent cutoffs and refreshes the sales cache only for an acti
       expect(await needsSalesCacheRefresh(bindings, cutoff)).toBe(true)
     }
     const removedMorning = closing - 5 * 3600000
-    for (const cutoff of [closing - 9 * 3600000, removedMorning, closing - 4.5 * 3600000, closing, closing + 10 * 60000]) {
+    for (const cutoff of [
+      closing - 9 * 3600000,
+      removedMorning,
+      closing - 4.5 * 3600000,
+      closing,
+      closing + 10 * 60000,
+    ]) {
       await scheduleAdditionalSales(bindings, cutoff)
     }
-    expect(create.mock.calls.map(([argument]) => argument)).toEqual(cutoffs.map((salesTick) => {
-      const id = `daily-sales-slot-extra-${salesTick}`
-      return { id, params: { runId: id, salesTick } }
-    }))
+    expect(create.mock.calls.map(([argument]) => argument)).toEqual(
+      cutoffs.map((salesTick) => {
+        const id = `daily-sales-slot-extra-${salesTick}`
+        return { id, params: { runId: id, salesTick } }
+      }),
+    )
     expect(await needsSalesCacheRefresh(bindings, removedMorning)).toBe(false)
     expect(await needsSalesCacheRefresh(bindings, closing)).toBe(true)
   } finally {
@@ -699,12 +1155,16 @@ it('uses one Beijing 16:00 start for all four windows and compares exactly 24 ho
     ['2026-11-14T08:00:00.000Z', '2026-11-13T08:00:00.000Z', true],
   ] as const) {
     expect(slot(end)).toEqual({
-      start: '2026-11-13T08:00:00.000Z', end, includeDaily,
+      start: '2026-11-13T08:00:00.000Z',
+      end,
+      includeDaily,
       previous: { start: '2026-11-12T08:00:00.000Z', end: yesterdayEnd },
     })
   }
   expect(slot('2026-11-14T00:00:00Z')).toMatchObject({
-    start: '2026-11-13T08:00:00.000Z', end: '2026-11-14T00:00:00.000Z', abOnly: true,
+    start: '2026-11-13T08:00:00.000Z',
+    end: '2026-11-14T00:00:00.000Z',
+    abOnly: true,
   })
   expect(slot('2026-11-14T04:00:00Z')).toBeNull()
   expect(slot('2026-11-14T09:00:00Z')).toBeNull()
@@ -712,12 +1172,18 @@ it('uses one Beijing 16:00 start for all four windows and compares exactly 24 ho
 })
 
 it('adds yesterday comparison only to the Haul total and handles a zero baseline', () => {
-  const report = aggregateDailySales('2026-11-13', [{ id: '1', items: [{ id: '1', sku: null, units: 1182 }] }],
-    () => null, { a: [], b: [], c: [] })
+  const report = aggregateDailySales(
+    '2026-11-13',
+    [{ id: '1', items: [{ id: '1', sku: null, units: 1182 }] }],
+    () => null,
+    { a: [], b: [], c: [] },
+  )
   const window = { start: '2026-11-13T08:00:00.000Z', end: '2026-11-13T15:00:00.000Z' }
   for (const [previousUnits, suffix] of [
-    [1124, '比昨天同期增加 5.2%'], [1250, '比昨天同期减少 5.4%'],
-    [1182, '与昨天同期持平'], [0, '昨天同期 0 件'],
+    [1124, '比昨天同期增加 5.2%'],
+    [1250, '比昨天同期减少 5.4%'],
+    [1182, '与昨天同期持平'],
+    [0, '昨天同期 0 件'],
   ] as const) {
     const lines = dailySalesText({ ...report, window, previousUnits }).split('\n')
     expect(lines[1]).toBe('2026-11-13 16:00 至 2026-11-13 23:00（北京时间）')
@@ -727,63 +1193,100 @@ it('adds yesterday comparison only to the Haul total and handles a zero baseline
 })
 
 it('compares the JIT line with its own previous JIT units and keeps the Haul share', () => {
-  const report = aggregateDailySales('2026-11-15', [{ id: '1', items: [
-    { id: '1', sku: 'STOCK-01', units: 2487 },
-    { id: '2', sku: 'ABC-JIT-01', units: 199 },
-    { id: '3', sku: 'COLLECTION-J1T-01', units: 5 },
-  ] }], () => null, { a: [], b: [], c: [] })
+  const report = aggregateDailySales(
+    '2026-11-15',
+    [
+      {
+        id: '1',
+        items: [
+          { id: '1', sku: 'STOCK-01', units: 2487 },
+          { id: '2', sku: 'ABC-JIT-01', units: 199 },
+          { id: '3', sku: 'COLLECTION-J1T-01', units: 5 },
+        ],
+      },
+    ],
+    () => null,
+    { a: [], b: [], c: [] },
+  )
   const text = dailySalesText({ ...report, previousUnits: 2567, previousJitUnits: 229 })
   expect(text).toContain('Haul U2 总计｜2,691 件（比昨天同期增加 4.8%）')
-  expect(dailySalesText({ ...report, previousUnits: 2567, previousYearUnits: 2143 }))
-    .toContain('Haul U2 总计｜2,691 件（比昨天同期增加 4.8%，比去年同期增加 25.6%）')
+  expect(dailySalesText({ ...report, previousUnits: 2567, previousYearUnits: 2143 })).toContain(
+    'Haul U2 总计｜2,691 件（比昨天同期增加 4.8%，比去年同期增加 25.6%）',
+  )
   expect(dailySalesText({ ...report, previousYearUnits: 0 })).toContain('2,691 件（去年同期 0 件）')
-  expect(dailySalesText({ ...report, previousYearUnits: null })).toContain('2,691 件（去年同期暂无数据）')
+  expect(dailySalesText({ ...report, previousYearUnits: null })).toContain(
+    '2,691 件（去年同期暂无数据）',
+  )
   expect(text).toContain('　└ 其中 JIT｜204 件（7.6%）（比昨天同期减少 10.9%）')
   expect(text).toContain('　　集美｜5 件（0.2%）｜占总 JIT 2.5%')
-  expect(dailySalesText({ ...report, previousJitUnits: 0 })).toContain('其中 JIT｜204 件（7.6%）（昨天同期 0 件）')
+  expect(dailySalesText({ ...report, previousJitUnits: 0 })).toContain(
+    '其中 JIT｜204 件（7.6%）（昨天同期 0 件）',
+  )
 })
 
 it('includes J1T in total JIT while keeping Jimei separate from A/B/C', () => {
-  const first = { id: 'a', items: [
-    { id: 'i1', sku: 'C-jit-1', units: 4 },
-    { id: 'i2', sku: 'A-2', units: 1 },
-    { id: 'i3', sku: 'A-jit-3', units: 2 },
-    { id: 'i4', sku: 'OTHER-j1t-1', units: 3 },
-    { id: 'i5', sku: 'B-2', units: 1 },
-  ] }
+  const first = {
+    id: 'a',
+    items: [
+      { id: 'i1', sku: 'C-jit-1', units: 4 },
+      { id: 'i2', sku: 'A-2', units: 1 },
+      { id: 'i3', sku: 'A-jit-3', units: 2 },
+      { id: 'i4', sku: 'OTHER-j1t-1', units: 3 },
+      { id: 'i5', sku: 'B-2', units: 1 },
+    ],
+  }
   const owners = { C: 'peter', A: 'nick', B: 'jack', HUJM: 'jack' }
   const report = aggregateDailySales(
     '2026-11-13',
-    [first, first, { id: 'b', items: [
-      { id: 'i1', sku: 'HUJM.01', units: 4 },
-      { id: 'i2', sku: null, units: 5 },
-    ] }],
+    [
+      first,
+      first,
+      {
+        id: 'b',
+        items: [
+          { id: 'i1', sku: 'HUJM.01', units: 4 },
+          { id: 'i2', sku: null, units: 5 },
+        ],
+      },
+    ],
     (sku) => owners[sku.split(/[.-]/)[0] as keyof typeof owners] ?? null,
     { a: ['nick', 'abby', 'vita', 'wesker', 'miya'], b: ['jack'], c: ['peter'] },
   )
   expect(report).toEqual({
-    date: '2026-11-13', haul: { units: 20 }, cSkuUnits: [['C-jit-1', 4]],
-    abSkuUnits: [['A-2', 1], ['A-jit-3', 2], ['B-2', 1], ['HUJM.01', 4]],
+    date: '2026-11-13',
+    haul: { units: 20 },
+    cSkuUnits: [['C-jit-1', 4]],
+    abSkuUnits: [
+      ['A-2', 1],
+      ['A-jit-3', 2],
+      ['B-2', 1],
+      ['HUJM.01', 4],
+    ],
     jimeiSkuUnits: [['OTHER-j1t-1', 3]],
     jit: { units: 9 },
-    a: { units: 3 }, b: { units: 5 }, c: { units: 4 },
+    a: { units: 3 },
+    b: { units: 5 },
+    c: { units: 4 },
     teamJit: { a: { units: 2 }, b: { units: 0 }, c: { units: 4 } },
-    jimei: { units: 3, marker: 'J1T', includedInJit: true }, unassignedUnits: 5,
+    jimei: { units: 3, marker: 'J1T', includedInJit: true },
+    unassignedUnits: 5,
   })
-  expect(dailySalesText(report)).toBe([
-    '【美国站 Haul U2 销量日报】2026-11-13（美西）',
-    'Haul U2 总计｜20 件',
-    '　└ 其中 JIT｜9 件（45.0%）',
-    '',
-    '　按运营组',
-    '　　A 组｜3 件（15.0%）｜含 JIT 2 件（组内 66.7%，占总 JIT 22.2%）',
-    '　　B 组｜5 件（25.0%）｜含 JIT 0 件（组内 0.0%，占总 JIT 0.0%）',
-    '　　C 组｜4 件（20.0%）｜含 JIT 4 件（组内 100.0%，占总 JIT 44.4%）',
-    '　　集美｜3 件（15.0%）｜占总 JIT 33.3%',
-    '　　未归类｜5 件（25.0%）',
-    '',
-    '占比按件数计算，分母分别为 Haul U2 总件数、各组总件数、JIT 总件数。',
-  ].join('\n'))
+  expect(dailySalesText(report)).toBe(
+    [
+      '【美国站 Haul U2 销量日报】2026-11-13（美西）',
+      'Haul U2 总计｜20 件',
+      '　└ 其中 JIT｜9 件（45.0%）',
+      '',
+      '　按运营组',
+      '　　A 组｜3 件（15.0%）｜含 JIT 2 件（组内 66.7%，占总 JIT 22.2%）',
+      '　　B 组｜5 件（25.0%）｜含 JIT 0 件（组内 0.0%，占总 JIT 0.0%）',
+      '　　C 组｜4 件（20.0%）｜含 JIT 4 件（组内 100.0%，占总 JIT 44.4%）',
+      '　　集美｜3 件（15.0%）｜占总 JIT 33.3%',
+      '　　未归类｜5 件（25.0%）',
+      '',
+      '占比按件数计算，分母分别为 Haul U2 总件数、各组总件数、JIT 总件数。',
+    ].join('\n'),
+  )
 })
 
 it('uses the previous LA calendar date across DST and year boundaries', () => {

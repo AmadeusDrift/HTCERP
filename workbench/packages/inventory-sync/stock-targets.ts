@@ -14,14 +14,24 @@ export function automaticOrderedTarget(sku: string, now: number, policy?: Automa
 const refreshMs = 5 * 60_000
 
 /** Use the shared ERP order facts and publish one target map per seller and connection per five-minute slot. */
-export async function rollingSalesTargets(db: D1Database, seller: string, revision: string, now: number) {
+export async function rollingSalesTargets(
+  db: D1Database,
+  seller: string,
+  revision: string,
+  now: number,
+) {
   const end = Math.floor(now / refreshMs) * refreshMs
-  const read = () => db.prepare(`SELECT targets_json FROM inventory_rolling_sales_cache
+  const read = () =>
+    db
+      .prepare(`SELECT targets_json FROM inventory_rolling_sales_cache
     WHERE seller=? AND connection_revision=? AND window_end>=?`)
-    .bind(seller, revision, end).first<{ targets_json: string }>()
+      .bind(seller, revision, end)
+      .first<{ targets_json: string }>()
   let cached = await read()
   if (!cached) {
-    cached = await db.prepare(`INSERT INTO inventory_rolling_sales_cache
+    cached =
+      (await db
+        .prepare(`INSERT INTO inventory_rolling_sales_cache
         (seller,connection_revision,window_end,orders_through,targets_json)
       SELECT ?1,?2,?3,
         sync.through_at,
@@ -48,19 +58,26 @@ export async function rollingSalesTargets(db: D1Database, seller: string, revisi
         orders_through=excluded.orders_through,targets_json=excluded.targets_json
       WHERE excluded.window_end>inventory_rolling_sales_cache.window_end
       RETURNING targets_json`)
-      .bind(seller, revision, end, new Date(end).toISOString())
-      .first<{ targets_json: string }>() ?? await read()
+        .bind(seller, revision, end, new Date(end).toISOString())
+        .first<{ targets_json: string }>()) ?? (await read())
   }
   return new Map(Object.entries(JSON.parse(cached!.targets_json) as Record<string, number>))
 }
 
 export async function loadAutomaticStockTargets(
-  db: D1Database, seller: string, revision: string, skus: readonly string[], now: number, rolling: boolean,
+  db: D1Database,
+  seller: string,
+  revision: string,
+  skus: readonly string[],
+  now: number,
+  rolling: boolean,
 ): Promise<AutomaticStockTargets> {
   if (!skus.length) return { rolling, bySku: new Map() }
   if (rolling) return { rolling, bySku: await rollingSalesTargets(db, seller, revision, now) }
-  const { results } = await db.prepare(`SELECT sku FROM inventory_high_sales_skus
+  const { results } = await db
+    .prepare(`SELECT sku FROM inventory_high_sales_skus
     WHERE seller=? AND sku IN (SELECT value FROM json_each(?))`)
-    .bind(seller, JSON.stringify(skus)).all<{ sku: string }>()
+    .bind(seller, JSON.stringify(skus))
+    .all<{ sku: string }>()
   return { rolling, bySku: new Map(results.map(({ sku }) => [sku, highSalesStockTarget])) }
 }

@@ -8,16 +8,23 @@ describe('Amazon US catalog and evidence', () => {
     const start = '2026-11-13T08:00:00.000Z'
     const end = '2026-11-14T08:00:00.000Z'
     const order = {
-      orderId: 'o1', createdTime: start, programs: ['AMAZON_HAUL'],
+      orderId: 'o1',
+      createdTime: start,
+      programs: ['AMAZON_HAUL'],
       salesChannel: { marketplaceId: 'ATVPDKIKX0DER' },
-      orderItems: [{ orderItemId: 'i1', quantityOrdered: 2, product: { sellerSku: 'Sku1', title: 'discarded' } }],
+      orderItems: [
+        { orderItemId: 'i1', quantityOrdered: 2, product: { sellerSku: 'Sku1', title: 'discarded' } },
+      ],
     }
-    const send = vi.fn()
+    const send = vi
+      .fn()
       .mockResolvedValueOnce(json({ access_token: 'sample-token' }))
-      .mockResolvedValueOnce(json({
-        orders: [order, { ...order, programs: [], orderItems: [] }, { ...order, createdTime: end }],
-        pagination: { nextToken: 'p2' },
-      }))
+      .mockResolvedValueOnce(
+        json({
+          orders: [order, { ...order, programs: [], orderItems: [] }, { ...order, createdTime: end }],
+          pagination: { nextToken: 'p2' },
+        }),
+      )
     const page = await new AmazonUS(binding, send).haulSalesPage(start, end, 'p1')
     expect(page).toEqual({
       nextToken: 'p2',

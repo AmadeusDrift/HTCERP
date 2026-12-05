@@ -8,13 +8,13 @@ import { PickingSheets } from '../order-sorting/picking-service'
 import { ProductImages } from '../product-images/service'
 import { performanceSkuOwner } from '../store-sales/live'
 import { provisionalPolicy } from '../store-sales/report'
-import { performanceWorkbookRules } from './performance-workbook-rules'
 import { type ErpDataset, erpPage, erpWarehouseKey } from './erp-dataset'
 import { erpInventory } from './erp-inventory'
 import { erpOperations } from './erp-operations'
 import { erpPerformance, erpPerformanceReport } from './erp-performance'
 import { erpRules } from './erp-rules'
 import { erpSorting } from './erp-sorting'
+import { performanceWorkbookRules } from './performance-workbook-rules'
 import {
   asin,
   conflict,
@@ -108,8 +108,7 @@ function serve(operation: Operation | 'write.status', action: (input: Call) => P
           : error instanceof SyntaxError
             ? new PublicError('INVALID_INPUT', '请输入有效的 JSON。', 400)
             : unavailable()
-      if (exposed.status === 429)
-        c.header('Retry-After', String(exposed.retryAfterSeconds ?? 60))
+      if (exposed.status === 429) c.header('Retry-After', String(exposed.retryAfterSeconds ?? 60))
       await store.audit(c.var.requestId, client.id, null, operation, scope, exposed.status, null)
       throw exposed
     }
@@ -119,100 +118,145 @@ function serve(operation: Operation | 'write.status', action: (input: Call) => P
 export const partnerRoutes = new Hono<AppEnv>()
 
 for (const download of [false, true])
-  partnerRoutes.get(download ? '/product-image/download' : '/product-image', serve('images.read', async ({ c, client, store, scope }) => {
-    const selector = validate(requestedImage, c.req.query())
-    scope(JSON.stringify(selector))
-    const { amazon } = await partnerAmazon(c.env, client, () =>
-      store.allowed(client, 'images.read').then(() => true),
-    )
-    const images = new ProductImages(c.env, amazon)
-    const imageScope = { sellerAccountId: client.seller, marketplaceId: client.marketplace }
-    const bySku = 'sku' in selector
-    const image = bySku ? await images.get(imageScope, selector.sku) : await images.getByAsin(imageScope, selector.asin, amazon)
-    const contentType = 'image/' + image.extension
-    if (download) return {
-      body: new Response(image.bytes.slice().buffer, { headers: {
-        'Content-Type': contentType,
-        'Content-Disposition': `attachment; filename="${image.asin}.${image.extension === 'jpeg' ? 'jpg' : 'png'}"`,
-        'Cache-Control': 'private, no-store',
-        'X-Content-Type-Options': 'nosniff',
-      } }),
-      rows: 1,
-    }
-    const query = new URLSearchParams(bySku ? { sku: selector.sku } : { asin: selector.asin })
-    return {
-      body: {
-        asin: image.asin, sku: bySku ? selector.sku : null, width: image.width, height: image.height,
-        content_type: contentType, size_bytes: image.bytes.byteLength,
-        download_path: '/api/partner/v1/product-image/download?' + query,
-      },
-      rows: 1,
-    }
-  }))
+  partnerRoutes.get(
+    download ? '/product-image/download' : '/product-image',
+    serve('images.read', async ({ c, client, store, scope }) => {
+      const selector = validate(requestedImage, c.req.query())
+      scope(JSON.stringify(selector))
+      const { amazon } = await partnerAmazon(c.env, client, () =>
+        store.allowed(client, 'images.read').then(() => true),
+      )
+      const images = new ProductImages(c.env, amazon)
+      const imageScope = { sellerAccountId: client.seller, marketplaceId: client.marketplace }
+      const bySku = 'sku' in selector
+      const image = bySku
+        ? await images.get(imageScope, selector.sku)
+        : await images.getByAsin(imageScope, selector.asin, amazon)
+      const contentType = 'image/' + image.extension
+      if (download)
+        return {
+          body: new Response(image.bytes.slice().buffer, {
+            headers: {
+              'Content-Type': contentType,
+              'Content-Disposition': `attachment; filename="${image.asin}.${image.extension === 'jpeg' ? 'jpg' : 'png'}"`,
+              'Cache-Control': 'private, no-store',
+              'X-Content-Type-Options': 'nosniff',
+            },
+          }),
+          rows: 1,
+        }
+      const query = new URLSearchParams(bySku ? { sku: selector.sku } : { asin: selector.asin })
+      return {
+        body: {
+          asin: image.asin,
+          sku: bySku ? selector.sku : null,
+          width: image.width,
+          height: image.height,
+          content_type: contentType,
+          size_bytes: image.bytes.byteLength,
+          download_path: '/api/partner/v1/product-image/download?' + query,
+        },
+        rows: 1,
+      }
+    }),
+  )
 
 const notificationStats = {
-  path: 'notifications/deliveries', permission: 'erp.notifications.read',
+  path: 'notifications/deliveries',
+  permission: 'erp.notifications.read',
   sql: `SELECT substr(created_at,1,10) AS day, service, status, count(*) AS deliveries
     FROM notification_deliveries WHERE trial=0
     GROUP BY day,service,status ORDER BY day DESC,service,status`,
 } satisfies ErpDataset
 
-export const erpDatasets = [...erpSorting, ...erpInventory, ...erpPerformance, ...erpOperations, ...erpRules, notificationStats]
+export const erpDatasets = [
+  ...erpSorting,
+  ...erpInventory,
+  ...erpPerformance,
+  ...erpOperations,
+  ...erpRules,
+  notificationStats,
+]
 for (const dataset of erpDatasets)
-  partnerRoutes.get('/erp/' + dataset.path, serve(dataset.permission, async ({ c, client, scope }) => {
-    scope(dataset.path)
-    const body = await erpPage(c.env.DB, client, dataset, c.req.query())
-    return { body, rows: body.items.length }
-  }))
+  partnerRoutes.get(
+    '/erp/' + dataset.path,
+    serve(dataset.permission, async ({ c, client, scope }) => {
+      scope(dataset.path)
+      const body = await erpPage(c.env.DB, client, dataset, c.req.query())
+      return { body, rows: body.items.length }
+    }),
+  )
 
-partnerRoutes.get('/erp/rules/resolve-operator', serve('erp.ownership_rules.read', async ({ c, client, scope }) => {
-  const input = validate(z.object({ sku }).strict(), c.req.query())
-  scope('rules/resolve-operator/' + input.sku)
-  return { body: await performanceSkuOwner(c.env.DB, client.seller, input.sku), rows: 1 }
-}))
+partnerRoutes.get(
+  '/erp/rules/resolve-operator',
+  serve('erp.ownership_rules.read', async ({ c, client, scope }) => {
+    const input = validate(z.object({ sku }).strict(), c.req.query())
+    scope('rules/resolve-operator/' + input.sku)
+    return { body: await performanceSkuOwner(c.env.DB, client.seller, input.sku), rows: 1 }
+  }),
+)
 
-partnerRoutes.get('/erp/rules/performance-policy', serve('erp.business_rules.read', async ({ c, scope }) => {
-  validate(z.object({}).strict(), c.req.query())
-  scope('rules/performance-policy')
-  return { body: provisionalPolicy, rows: 1 }
-}))
+partnerRoutes.get(
+  '/erp/rules/performance-policy',
+  serve('erp.business_rules.read', async ({ c, scope }) => {
+    validate(z.object({}).strict(), c.req.query())
+    scope('rules/performance-policy')
+    return { body: provisionalPolicy, rows: 1 }
+  }),
+)
 
-partnerRoutes.get('/erp/rules/performance-workbook', serve('erp.business_rules.read', async ({ c, scope }) => {
-  validate(z.object({}).strict(), c.req.query())
-  scope('rules/performance-workbook')
-  return { body: performanceWorkbookRules, rows: performanceWorkbookRules.rules.length }
-}))
+partnerRoutes.get(
+  '/erp/rules/performance-workbook',
+  serve('erp.business_rules.read', async ({ c, scope }) => {
+    validate(z.object({}).strict(), c.req.query())
+    scope('rules/performance-workbook')
+    return { body: performanceWorkbookRules, rows: performanceWorkbookRules.rules.length }
+  }),
+)
 
-partnerRoutes.get('/erp/performance/report', serve('erp.performance.read', async ({ c, client, scope }) => {
-  scope('performance/report')
-  const body = await erpPerformanceReport(c.env, client, c.req.query())
-  return { body, rows: body.days.length }
-}))
+partnerRoutes.get(
+  '/erp/performance/report',
+  serve('erp.performance.read', async ({ c, client, scope }) => {
+    scope('performance/report')
+    const body = await erpPerformanceReport(c.env, client, c.req.query())
+    return { body, rows: body.days.length }
+  }),
+)
 
 async function pickingBatch(c: ContextType, client: Client, scope: Call['scope']) {
   validate(z.object({}).strict(), c.req.query())
   const id = pathId(c.req.param('id') ?? '')
   scope(id)
   const warehouse = await erpWarehouseKey(c.env.DB, client)
-  if (!(await c.env.DB.prepare('SELECT 1 FROM pack_order_batches WHERE id=? AND scope_key=?').bind(id, warehouse).first()))
+  if (
+    !(await c.env.DB.prepare('SELECT 1 FROM pack_order_batches WHERE id=? AND scope_key=?')
+      .bind(id, warehouse)
+      .first())
+  )
     throw missing()
   return new PackOrders(c.env).view(id)
 }
 
-partnerRoutes.get('/erp/picking/pack/:id/groups', serve('erp.picking.read', async ({ c, client, scope }) => {
-  const batch = await pickingBatch(c, client, scope)
-  const view = await new PickingSheets(c.env).view(batch)
-  const items = view.pickingGroups ?? []
-  return { body: { items }, rows: items.length }
-}))
+partnerRoutes.get(
+  '/erp/picking/pack/:id/groups',
+  serve('erp.picking.read', async ({ c, client, scope }) => {
+    const batch = await pickingBatch(c, client, scope)
+    const view = await new PickingSheets(c.env).view(batch)
+    const items = view.pickingGroups ?? []
+    return { body: { items }, rows: items.length }
+  }),
+)
 
-partnerRoutes.get('/erp/picking/pack/:id/files/:group', serve('erp.picking.read', async ({ c, client, scope }) => {
-  const batch = await pickingBatch(c, client, scope)
-  const group = validate(z.string().min(1).max(120), c.req.param('group'))
-  scope(batch.id + '/' + group)
-  const body = await new PickingSheets(c.env).download(batch, group, true)
-  return { body, rows: 1 }
-}))
+partnerRoutes.get(
+  '/erp/picking/pack/:id/files/:group',
+  serve('erp.picking.read', async ({ c, client, scope }) => {
+    const batch = await pickingBatch(c, client, scope)
+    const group = validate(z.string().min(1).max(120), c.req.param('group'))
+    scope(batch.id + '/' + group)
+    const body = await new PickingSheets(c.env).download(batch, group, true)
+    return { body, rows: 1 }
+  }),
+)
 
 partnerRoutes.get(
   '/connection',

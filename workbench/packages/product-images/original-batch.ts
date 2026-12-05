@@ -1,6 +1,12 @@
 import { pdfHash } from '../product-labels/cache'
-import { fileKey, type FileEnvironment } from './cache'
-import { imageDimensions, type ImageScope, type OriginalImageLink, type ProductImage, type ProductImages } from './service'
+import { type FileEnvironment, fileKey } from './cache'
+import {
+  type ImageScope,
+  imageDimensions,
+  type OriginalImageLink,
+  type ProductImage,
+  type ProductImages,
+} from './service'
 
 type CacheRow = {
   cache_key: string
@@ -99,7 +105,10 @@ export async function readOriginalProductImages(
             .run()
         }
         if (failure) return
-        if (!hit && lookupBatch) { uncached.add(sku); continue }
+        if (!hit && lookupBatch) {
+          uncached.add(sku)
+          continue
+        }
         const image = hit ?? (await fallback.get(scope, sku))
         if (!failure) onImage(sku, image)
       } catch (cause) {
@@ -111,7 +120,7 @@ export async function readOriginalProductImages(
   if (failure) throw failure.cause
   if (!lookupBatch || !uncached.size) return
 
-  const missing = unique.filter(sku => uncached.has(sku))
+  const missing = unique.filter((sku) => uncached.has(sku))
   let downloadFailure: { cause: unknown } | undefined
   for (let start = 0; start < missing.length; start += 20) {
     const batch = missing.slice(start, start + 20)
@@ -129,7 +138,11 @@ export async function readOriginalProductImages(
           continue
         }
         if (output.failure) return
-        try { onImage(sku, image) } catch (cause) { output.failure ??= { cause } }
+        try {
+          onImage(sku, image)
+        } catch (cause) {
+          output.failure ??= { cause }
+        }
       }
     }
     await Promise.all(Array.from({ length: Math.min(parallelReads, batch.length) }, downloadNext))

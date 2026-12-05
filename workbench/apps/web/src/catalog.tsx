@@ -29,8 +29,8 @@ import {
   platforms,
   type Stage,
   type Strategy,
-  strategyCatalogFilters,
   stages,
+  strategyCatalogFilters,
   tierNames,
 } from './models'
 import { PresetsDialog, usePersonal } from './personal'
@@ -38,7 +38,6 @@ import { platformIcons } from './platform-icons'
 import { Select, selectOptions } from './select'
 import {
   amount,
-  usePhoneScreen,
   Dialog,
   date,
   Empty,
@@ -60,6 +59,7 @@ import {
   useData,
   useGo,
   useLocation,
+  usePhoneScreen,
   useWrite,
 } from './ui'
 
@@ -262,22 +262,37 @@ export function Discovery() {
     <>
       <Title
         eyebrow="PRODUCT DISCOVERY"
-        title={phone ? "商品动态" : "发现商品"}
-        desc={phone ? "查看商品最近更新、销量和价格。" : "按平台、价格和销量找商品。打开详情查看趋势、规格和评论，再决定是否跟进。"}
+        title={phone ? '商品动态' : '发现商品'}
+        desc={
+          phone
+            ? '查看商品最近更新、销量和价格。'
+            : '按平台、价格和销量找商品。打开详情查看趋势、规格和评论，再决定是否跟进。'
+        }
       >
-        {phone ? <PageLink className="btn" href="/daily">查看选品日报 <ArrowRight size={15} /></PageLink> : <>
-        <PageLink className="btn" href="/research?kind=discovery">
-          <ListFilter />
-          新建发现任务
-        </PageLink>
-        <PageLink className="btn primary" href="/research">
-          <Plus />
-          新建研究
-        </PageLink>
-        </>}
+        {phone ? (
+          <PageLink className="btn" href="/daily">
+            查看选品日报 <ArrowRight size={15} />
+          </PageLink>
+        ) : (
+          <>
+            <PageLink className="btn" href="/research?kind=discovery">
+              <ListFilter />
+              新建发现任务
+            </PageLink>
+            <PageLink className="btn primary" href="/research">
+              <Plus />
+              新建研究
+            </PageLink>
+          </>
+        )}
       </Title>
-      <button type="button" className="mobile-overview" aria-expanded={showOverview}
-        aria-controls="catalog-overview" onClick={() => setShowOverview(!showOverview)}>
+      <button
+        type="button"
+        className="mobile-overview"
+        aria-expanded={showOverview}
+        aria-controls="catalog-overview"
+        onClick={() => setShowOverview(!showOverview)}
+      >
         商品库概况 <span>{showOverview ? '收起' : '展开'}</span>
       </button>
       <div id="catalog-overview" className="metrics">
@@ -332,12 +347,24 @@ export function Discovery() {
           </button>
         </div>
       </div>
-      {phone && <nav aria-label="数据流排序" className="feed-sorts">
-        {[['updated_at', '最近更新'], ['day_sold', '日销量最高'], ['week_sold', '近七日热销']].map(([key, label]) => (
-          <button key={key} type="button" aria-pressed={sortKey === key && order === 'desc'}
-            onClick={() => update({ sort: key, order: 'desc' })}>{label}</button>
-        ))}
-      </nav>}
+      {phone && (
+        <nav aria-label="数据流排序" className="feed-sorts">
+          {[
+            ['updated_at', '最近更新'],
+            ['day_sold', '日销量最高'],
+            ['week_sold', '近七日热销'],
+          ].map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={sortKey === key && order === 'desc'}
+              onClick={() => update({ sort: key, order: 'desc' })}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+      )}
       <Panel className="catalog-panel">
         <section className="source-tabs" aria-label="来源平台">
           <button
@@ -400,7 +427,11 @@ export function Discovery() {
               options={tierNames}
               change={select('tier')}
             />
-            <button type="button" onClick={() => setMore(true)} className={active ? 'accent-outline' : ''}>
+            <button
+              type="button"
+              onClick={() => setMore(true)}
+              className={active ? 'accent-outline' : ''}
+            >
               <SlidersHorizontal />
               更多筛选{active > 0 && <em>{active}</em>}
             </button>
@@ -424,7 +455,13 @@ export function Discovery() {
         )}
         <div className="result-bar">
           <span>
-            <span role="status" aria-live="polite">{result.isFetching ? '正在筛选…' : result.data ? amount(result.data.total) + ' 件商品' : '暂未取得结果'}</span>
+            <span role="status" aria-live="polite">
+              {result.isFetching
+                ? '正在筛选…'
+                : result.data
+                  ? amount(result.data.total) + ' 件商品'
+                  : '暂未取得结果'}
+            </span>
             {active > 0 && (
               <button type="button" className="linkbtn" onClick={clear}>
                 <RotateCcw size={12} />
@@ -565,11 +602,21 @@ export function Discovery() {
                         </div>
                       </PageLink>
                     </td>
-                    <td className="num" data-label="价格">{money(p.min_price, p.currency || 'USD')}</td>
-                    <td className="num sold" data-label="累计销量">{amount(p.total_sold)}</td>
-                    <td className="num" data-label="日销">{amount(p.day_sold)}</td>
-                    <td className="num" data-label="近 30 日">{amount(p.month_sold)}</td>
-                    <td className="date-cell" data-label="更新">{date(p.updated_at)}</td>
+                    <td className="num" data-label="价格">
+                      {money(p.min_price, p.currency || 'USD')}
+                    </td>
+                    <td className="num sold" data-label="累计销量">
+                      {amount(p.total_sold)}
+                    </td>
+                    <td className="num" data-label="日销">
+                      {amount(p.day_sold)}
+                    </td>
+                    <td className="num" data-label="近 30 日">
+                      {amount(p.month_sold)}
+                    </td>
+                    <td className="date-cell" data-label="更新">
+                      {date(p.updated_at)}
+                    </td>
                     <td>
                       <StageBadge stage={p.stage} />
                     </td>

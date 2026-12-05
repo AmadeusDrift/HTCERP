@@ -1,4 +1,4 @@
-import { potentialScope, potentialWindow, dayMs } from './potential-scope'
+import { dayMs, potentialScope, potentialWindow } from './potential-scope'
 
 export const gradeLabels = {
   priority: '优先研究',

@@ -118,7 +118,12 @@ export async function advanceQueue(
             },
           },
           job.actor,
-          'tier-v3:' + job.strategy_version + ':' + item.productId + ':' + (await hash(JSON.stringify([job.actor,job.inputs_json,item.facts]))),
+          'tier-v3:' +
+            job.strategy_version +
+            ':' +
+            item.productId +
+            ':' +
+            (await hash(JSON.stringify([job.actor, job.inputs_json, item.facts]))),
           job,
         )
         await env.DB.prepare(

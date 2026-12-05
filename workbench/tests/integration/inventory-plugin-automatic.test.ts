@@ -114,9 +114,15 @@ it('resumes preflight for a 2,900-row file and only hands out one permit', async
   h.job.bulk = true
   await h.connector.poll()
   expect(h.calls.find((c) => c.path === 'automatic/claim')?.body).toEqual({ bulk: true })
-  h.replies['automatic/prepare'] = { pending: true, job: {
-    ...h.job, rows: [], csv: undefined, filename: null,
-  } }
+  h.replies['automatic/prepare'] = {
+    pending: true,
+    job: {
+      ...h.job,
+      rows: [],
+      csv: undefined,
+      filename: null,
+    },
+  }
   expect(await h.connector.prepare(identity(h.job), owner)).toMatchObject({ pending: true })
   h.replies['automatic/prepare'] = new Error('read chunk interrupted')
   await expect(h.connector.prepare(identity(h.job), owner)).rejects.toThrow()

@@ -5,19 +5,48 @@ import { PDFDocument } from 'pdf-lib'
 import { sortOrders } from '../../packages/order-sorting/rules'
 
 const dispatchRow = (transferId: string, sku: string, craft = 'UV', state = 'pending') => ({
-  transferId, sku, craft, state, title: '测试商品', fnsku: 'X005000001',
-  factory: '高璐工厂', units: 2, pod: false, pending: [],
+  transferId,
+  sku,
+  craft,
+  state,
+  title: '测试商品',
+  fnsku: 'X005000001',
+  factory: '高璐工厂',
+  units: 2,
+  pod: false,
+  pending: [],
 })
 
 test('Pack 订单默认找回最近导入日，手选日期在重载和返回后保持', async ({ page }) => {
   const id = '00000000-0000-4000-8000-000000000001'
-  const next = '2026-11-30', older = '2026-11-27'
+  const next = '2026-11-30',
+    older = '2026-11-27'
   await page.clock.setFixedTime(new Date('2026-11-28T05:00:00Z'))
-  await page.route('**/api/rpc/session', route => route.fulfill({ json: { json: { id: 'fixture', username: 'operator', email: 'operator@example.test', role: 'operator', local: true } } }))
-  await page.route('**/api/order-sorting/state', route => route.fulfill({ json: { config: null, runs: [] } }))
-  await page.route('**/api/order-sorting/pack/**', route => {
+  await page.route('**/api/rpc/session', (route) =>
+    route.fulfill({
+      json: {
+        json: {
+          id: 'fixture',
+          username: 'operator',
+          email: 'operator@example.test',
+          role: 'operator',
+          local: true,
+        },
+      },
+    }),
+  )
+  await page.route('**/api/order-sorting/state', (route) =>
+    route.fulfill({ json: { config: null, runs: [] } }),
+  )
+  await page.route('**/api/order-sorting/pack/**', (route) => {
     const path = new URL(route.request().url()).pathname
-    if (path.endsWith('/recent-dates')) return route.fulfill({ json: [{ date: next, batchCount: 2 }, { date: older, batchCount: 1 }] })
+    if (path.endsWith('/recent-dates'))
+      return route.fulfill({
+        json: [
+          { date: next, batchCount: 2 },
+          { date: older, batchCount: 1 },
+        ],
+      })
     if (path.endsWith('/' + id + '/order-date')) return route.fulfill({ json: { date: next } })
     if (path.endsWith('/batches')) return route.fulfill({ json: { batches: [], next: null } })
     if (path.endsWith('/history')) return route.fulfill({ json: [] })
@@ -49,16 +78,26 @@ test('Pack 批次链接登录后恢复订单日期', async ({ page }) => {
   const id = '00000000-0000-4000-8000-000000000001'
   const target = '/order-sorting?packBatch=' + id
   let signedIn = false
-  const actor = { id: 'fixture', username: 'operator', email: 'operator@example.test', role: 'operator', local: true }
-  await page.route('**/api/rpc/session', route => signedIn
-    ? route.fulfill({ json: { json: actor } })
-    : route.fulfill({ status: 401, json: { message: '请登录工作台。' } }))
-  await page.route('**/api/auth/login', route => {
+  const actor = {
+    id: 'fixture',
+    username: 'operator',
+    email: 'operator@example.test',
+    role: 'operator',
+    local: true,
+  }
+  await page.route('**/api/rpc/session', (route) =>
+    signedIn
+      ? route.fulfill({ json: { json: actor } })
+      : route.fulfill({ status: 401, json: { message: '请登录工作台。' } }),
+  )
+  await page.route('**/api/auth/login', (route) => {
     signedIn = true
     return route.fulfill({ json: actor })
   })
-  await page.route('**/api/order-sorting/state', route => route.fulfill({ json: { config: null, runs: [] } }))
-  await page.route('**/api/order-sorting/pack/**', route => {
+  await page.route('**/api/order-sorting/state', (route) =>
+    route.fulfill({ json: { config: null, runs: [] } }),
+  )
+  await page.route('**/api/order-sorting/pack/**', (route) => {
     const path = new URL(route.request().url()).pathname
     if (path.endsWith('/' + id + '/order-date')) return route.fulfill({ json: { date: '2026-11-30' } })
     if (path.endsWith('/recent-dates')) return route.fulfill({ json: [] })
@@ -67,49 +106,92 @@ test('Pack 批次链接登录后恢复订单日期', async ({ page }) => {
     return route.fulfill({ json: { batches: [], next: null } })
   })
   await page.goto(target)
-  await expect(page).toHaveURL(url => url.pathname === '/login' && url.searchParams.get('next') === target)
+  await expect(page).toHaveURL(
+    (url) => url.pathname === '/login' && url.searchParams.get('next') === target,
+  )
   await page.getByLabel('账号', { exact: true }).fill('operator')
   await page.getByLabel('密码', { exact: true }).fill('browser-fixture-only')
   await page.getByRole('button', { name: '登录', exact: true }).click()
-  await expect(page).toHaveURL(url => url.pathname === '/order-sorting' && url.searchParams.get('packDate') === '2026-11-30')
+  await expect(page).toHaveURL(
+    (url) => url.pathname === '/order-sorting' && url.searchParams.get('packDate') === '2026-11-30',
+  )
   await expect(page.getByLabel('Flex 要求发货日', { exact: true })).toHaveValue('2026-11-30')
 })
 
-test('ERP highlights import, submits only selected orders, and downloads a completed background export', async ({ page }) => {
+test('ERP highlights import, submits only selected orders, and downloads a completed background export', async ({
+  page,
+}) => {
   const date = '2026-11-28'
   await page.clock.setFixedTime(new Date('2026-11-29T03:00:00Z'))
   let done = false
   let imported = false
   let submitted: { ids: string[] } | null = null
-  const artifact = { id: 'export-1', date, preparedDate: '2026-11-29', count: 1,
-    createdAt: '2026-11-29T03:00:00.000Z', filename: '2026-11-28-2026-11-29补发.zip', note: null }
-  await page.route('**/api/rpc/session', route => route.fulfill({ json: { json: {
-    id: 'fixture', username: 'operator', email: 'operator@example.test', role: 'operator', local: true,
-  } } }))
-  await page.route('**/api/order-sorting/state', route => route.fulfill({ json: { config: null, runs: [] } }))
-  await page.route('**/api/order-sorting/pack/**', route => {
+  const artifact = {
+    id: 'export-1',
+    date,
+    preparedDate: '2026-11-29',
+    count: 1,
+    createdAt: '2026-11-29T03:00:00.000Z',
+    filename: '2026-11-28-2026-11-29补发.zip',
+    note: null,
+  }
+  await page.route('**/api/rpc/session', (route) =>
+    route.fulfill({
+      json: {
+        json: {
+          id: 'fixture',
+          username: 'operator',
+          email: 'operator@example.test',
+          role: 'operator',
+          local: true,
+        },
+      },
+    }),
+  )
+  await page.route('**/api/order-sorting/state', (route) =>
+    route.fulfill({ json: { config: null, runs: [] } }),
+  )
+  await page.route('**/api/order-sorting/pack/**', (route) => {
     const path = new URL(route.request().url()).pathname
     if (path.endsWith('/recent-dates')) return route.fulfill({ json: [{ date, batchCount: 2 }] })
     if (path.endsWith('/manual-import')) {
       imported = true
       return route.fulfill({ json: { date, newRows: 2, skippedRows: 1 } })
     }
-    if (path.endsWith('/history')) return route.fulfill({ json: submitted ? [{ ...artifact, state: done ? 'ready' : 'cooldown' }] : [] })
+    if (path.endsWith('/history'))
+      return route.fulfill({
+        json: submitted ? [{ ...artifact, state: done ? 'ready' : 'cooldown' }] : [],
+      })
     if (path.endsWith('/dispatch')) {
       if (route.request().method() === 'POST') {
         submitted = route.request().postDataJSON()
         return route.fulfill({ status: 202, json: { ...artifact, state: 'queued' } })
       }
-      return route.fulfill({ json: { date, lines: imported ? [
-        dispatchRow('T1', 'FIRST-SKU', 'UV', done ? 'shipped' : submitted ? 'reserved' : 'pending'),
-        dispatchRow('T2', 'SECOND-SKU', '水晶标'),
-      ] : [] } })
+      return route.fulfill({
+        json: {
+          date,
+          lines: imported
+            ? [
+                dispatchRow(
+                  'T1',
+                  'FIRST-SKU',
+                  'UV',
+                  done ? 'shipped' : submitted ? 'reserved' : 'pending',
+                ),
+                dispatchRow('T2', 'SECOND-SKU', '水晶标'),
+              ]
+            : [],
+        },
+      })
     }
-    if (path.endsWith('/dispatch-files/export-1')) return route.fulfill({
-      body: 'zip fixture', contentType: 'application/zip', headers: {
-        'content-disposition': `attachment; filename="fixture.zip"; filename*=UTF-8''${encodeURIComponent(artifact.filename)}`,
-      },
-    })
+    if (path.endsWith('/dispatch-files/export-1'))
+      return route.fulfill({
+        body: 'zip fixture',
+        contentType: 'application/zip',
+        headers: {
+          'content-disposition': `attachment; filename="fixture.zip"; filename*=UTF-8''${encodeURIComponent(artifact.filename)}`,
+        },
+      })
     return route.fulfill({ status: 404 })
   })
   await page.goto('/order-sorting?packDate=' + date)
@@ -154,20 +236,38 @@ test('ERP highlights import, submits only selected orders, and downloads a compl
   expect((await download).suggestedFilename()).toBe(artifact.filename)
   await page.getByRole('combobox', { name: '工艺', exact: true }).selectOption('')
   await expect(page.getByText('SECOND-SKU', { exact: true })).toBeVisible()
-  await page.screenshot({ path: '.local/order-sorting/fulfillment-dispatch-verified.png', fullPage: true })
+  await page.screenshot({
+    path: '.local/order-sorting/fulfillment-dispatch-verified.png',
+    fullPage: true,
+  })
 })
 
 test('按 Excel 日期显示并直接导出混有周末时间的订单', async ({ page }) => {
   const date = '2026-11-30'
   const saturday = '2026-11-28'
   const sunday = '2026-11-29'
-  const hints = new Map([['SAT', saturday], ['SUN', sunday]])
+  const hints = new Map([
+    ['SAT', saturday],
+    ['SUN', sunday],
+  ])
   let submission: unknown
-  await page.route('**/api/rpc/session', route => route.fulfill({ json: { json: {
-    id: 'weekend-fixture', username: 'operator', email: 'operator@example.test', role: 'operator', local: true,
-  } } }))
-  await page.route('**/api/order-sorting/state', route => route.fulfill({ json: { config: null, runs: [] } }))
-  await page.route('**/api/order-sorting/pack/**', route => {
+  await page.route('**/api/rpc/session', (route) =>
+    route.fulfill({
+      json: {
+        json: {
+          id: 'weekend-fixture',
+          username: 'operator',
+          email: 'operator@example.test',
+          role: 'operator',
+          local: true,
+        },
+      },
+    }),
+  )
+  await page.route('**/api/order-sorting/state', (route) =>
+    route.fulfill({ json: { config: null, runs: [] } }),
+  )
+  await page.route('**/api/order-sorting/pack/**', (route) => {
     const path = new URL(route.request().url()).pathname
     if (path.endsWith('/recent-dates')) return route.fulfill({ json: [{ date, batchCount: 1 }] })
     if (path.endsWith('/history')) return route.fulfill({ json: [] })
@@ -175,9 +275,17 @@ test('按 Excel 日期显示并直接导出混有周末时间的订单', async (
       submission = route.request().postDataJSON()
       return route.fulfill({ status: 202, json: { id: 'weekend-export' } })
     }
-    if (path.endsWith('/dispatch')) return route.fulfill({ json: { date, lines: [...hints].map(([id, hint]) => ({
-      ...dispatchRow(id, id + '-SKU'), needsFactoryDate: true, suggestedFactoryOrderDate: hint,
-    })) } })
+    if (path.endsWith('/dispatch'))
+      return route.fulfill({
+        json: {
+          date,
+          lines: [...hints].map(([id, hint]) => ({
+            ...dispatchRow(id, id + '-SKU'),
+            needsFactoryDate: true,
+            suggestedFactoryOrderDate: hint,
+          })),
+        },
+      })
     return route.fulfill({ status: 404 })
   })
   await page.goto('/order-sorting?packDate=' + date + '&factoryDay=review')
@@ -199,17 +307,29 @@ test('从 Pack 按日期进入产品资料补规则，保存后可返回该日�
   let stored: { code: string; factory: string; craft: string; pod: boolean } | null = null
   let returnedToFreshOrders = false
   let config = { revision: 1, rows: [] as unknown[][], templateKey: 'fixture', attributeKey: 'fixture' }
-  await page.route('**/api/rpc/session', route => route.fulfill({ json: { json: {
-    id: 'fixture', username: 'admin', email: 'admin@example.test', role: 'admin', local: true,
-  } } }))
-  await page.route('**/api/order-sorting/state', route => route.fulfill({ json: { config, runs: [] } }))
-  await page.route('**/api/order-sorting/config', route => {
+  await page.route('**/api/rpc/session', (route) =>
+    route.fulfill({
+      json: {
+        json: {
+          id: 'fixture',
+          username: 'admin',
+          email: 'admin@example.test',
+          role: 'admin',
+          local: true,
+        },
+      },
+    }),
+  )
+  await page.route('**/api/order-sorting/state', (route) =>
+    route.fulfill({ json: { config, runs: [] } }),
+  )
+  await page.route('**/api/order-sorting/config', (route) => {
     const input = route.request().postDataJSON()
     config = { ...config, revision: config.revision + 1, rows: input.rows }
     stored = input.fulfillmentRule
     return route.fulfill({ json: { config, runs: [] } })
   })
-  await page.route('**/api/order-sorting/pack/**', route => {
+  await page.route('**/api/order-sorting/pack/**', (route) => {
     const path = new URL(route.request().url()).pathname
     if (path.endsWith('/recent-dates')) return route.fulfill({ json: [{ date, batchCount: 2 }] })
     if (path.endsWith('/batches')) return route.fulfill({ json: { batches: [], next: null } })
@@ -220,11 +340,23 @@ test('从 Pack 按日期进入产品资料补规则，保存后可返回该日�
     }
     return route.fulfill({ json: { date, batches: [] } })
   })
-  await page.route('**/api/order-sorting/fulfillment-rules/pending/' + date, route => route.fulfill({ json: stored ? [] : [{
-    code: 'HUC.FXJP-JIT-GD', name: '方形军牌', skus: ['HUC.FXJP-JIT-GD-02188'], units: 2,
-    suggestion: { factory: '高璐工厂', craft: '水晶标', pod: false }, relatedCodes: ['HUC.FXJP-HEI', 'HUC.FXJP-YIN'],
-  }] }))
-  await page.route('**/api/order-sorting/fulfillment-rules', route => {
+  await page.route('**/api/order-sorting/fulfillment-rules/pending/' + date, (route) =>
+    route.fulfill({
+      json: stored
+        ? []
+        : [
+            {
+              code: 'HUC.FXJP-JIT-GD',
+              name: '方形军牌',
+              skus: ['HUC.FXJP-JIT-GD-02188'],
+              units: 2,
+              suggestion: { factory: '高璐工厂', craft: '水晶标', pod: false },
+              relatedCodes: ['HUC.FXJP-HEI', 'HUC.FXJP-YIN'],
+            },
+          ],
+    }),
+  )
+  await page.route('**/api/order-sorting/fulfillment-rules', (route) => {
     if (route.request().method() === 'GET') return route.fulfill({ json: stored ? [stored] : [] })
     stored = route.request().postDataJSON()
     return route.fulfill({ json: stored })
@@ -245,7 +377,7 @@ test('从 Pack 按日期进入产品资料补规则，保存后可返回该日�
   expect(stored).toBeNull()
   await page.getByRole('button', { name: '保存产品资料', exact: true }).click()
   await expect(page.getByText('属性清单已保存。', { exact: true })).toBeVisible()
-  expect(config.rows.find(row => row[2] === 'HUC.FXJP-JIT-GD')?.[11]).toBe('32×41 mm')
+  expect(config.rows.find((row) => row[2] === 'HUC.FXJP-JIT-GD')?.[11]).toBe('32×41 mm')
   await page.goBack()
   await expect(page.getByText('该日期的 C 组产品已有分拣规则。', { exact: true })).toBeVisible()
   expect(stored).toMatchObject({ code: 'HUC.FXJP-JIT-GD', factory: '高璐工厂', craft: '水晶标' })
@@ -297,10 +429,22 @@ test('Pack 批次显示去重与冲突，标签收齐后下载完整分拣包', 
   pdf.addPage([226.77, 226.77])
   pdf.addPage([226.77, 226.77])
   const label = Buffer.from(await pdf.save())
-  await page.route('**/api/rpc/session', route => route.fulfill({ json: { json: {
-    id: 'fixture', username: 'operator', email: 'operator@example.test', role: 'operator', local: true,
-  } } }))
-  await page.route('**/api/order-sorting/state', route => route.fulfill({ json: { config: null, runs: [] } }))
+  await page.route('**/api/rpc/session', (route) =>
+    route.fulfill({
+      json: {
+        json: {
+          id: 'fixture',
+          username: 'operator',
+          email: 'operator@example.test',
+          role: 'operator',
+          local: true,
+        },
+      },
+    }),
+  )
+  await page.route('**/api/order-sorting/state', (route) =>
+    route.fulfill({ json: { config: null, runs: [] } }),
+  )
   await page.route('**/api/order-sorting/pack/**', async (route) => {
     const path = new URL(route.request().url()).pathname
     if (path.endsWith('/batches')) return route.fulfill({ json: { batches: [batch], next: null } })

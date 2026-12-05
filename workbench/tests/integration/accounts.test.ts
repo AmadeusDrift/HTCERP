@@ -74,17 +74,27 @@ it('keeps simulated store sales behind the admin session and out of every live r
   const preview = await get('/store-sales?view=preview', admin)
   expect(preview.status).toBe(200)
   expect(preview.headers.get('Cache-Control')).toBe('no-store')
-  const data = await preview.json() as { source: string; days: unknown[] }
+  const data = (await preview.json()) as { source: string; days: unknown[] }
   expect(data.source).toBe('simulation')
   expect(data.days).toHaveLength(7)
-  expect(data.days[0]).toMatchObject({ team: {
-    units: 22, cents: 9467, jit: { units: 13, cents: 4247 }, standard: { units: 6, cents: 4840 },
-    review: { lines: 2, units: 3, cents: 380, missingAmount: 1 }, newListings: 2, unknownListings: 1,
-  } })
+  expect(data.days[0]).toMatchObject({
+    team: {
+      units: 22,
+      cents: 9467,
+      jit: { units: 13, cents: 4247 },
+      standard: { units: 6, cents: 4840 },
+      review: { lines: 2, units: 3, cents: 380, missingAmount: 1 },
+      newListings: 2,
+      unknownListings: 1,
+    },
+  })
   for (const role of ['viewer', 'operator']) {
     expect((await post('/accounts', { username: role, password, role }, admin)).status).toBe(201)
     const cookie = cookieOf(await login(role))
-    expect(await (await get('/store-sales', cookie)).json()).toMatchObject({ source: 'pending', days: [] })
+    expect(await (await get('/store-sales', cookie)).json()).toMatchObject({
+      source: 'pending',
+      days: [],
+    })
     const response = await get('/store-sales?view=preview&role=admin', cookie)
     expect(response.status).toBe(403)
     expect(await response.text()).not.toMatch(/DEMO-|模拟运营/)
@@ -256,8 +266,8 @@ it('shows historical job diagnostics without supplier payloads while preserving 
     'https://openapi.geekbi.com/private/raw',
     job.id,
   )
-  expect((await get('/jobs/'+job.id,reader)).status).toBe(404)
-  expect(await (await get('/jobs',reader)).json()).toMatchObject({items:[]})
+  expect((await get('/jobs/' + job.id, reader)).status).toBe(404)
+  expect(await (await get('/jobs', reader)).json()).toMatchObject({ items: [] })
   for (const cookie of [admin]) {
     const entry = (await (await get('/jobs/' + job.id, cookie)).json()) as {
       title: string
@@ -353,11 +363,15 @@ it('permits a single owner setup and requires both verified owner identity and s
   for (const path of ['/auth/setup', '/session', '/auth/me', '/accounts', '/products']) {
     expect((await req(path, { headers })).status).toBe(401)
   }
-  const shortFirst = await req('/accounts', {
-    method: 'POST',
-    headers: { Origin: local, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'owner', role: 'admin', password: 'pass1234' }),
-  }, local)
+  const shortFirst = await req(
+    '/accounts',
+    {
+      method: 'POST',
+      headers: { Origin: local, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'owner', role: 'admin', password: 'pass1234' }),
+    },
+    local,
+  )
   expect(shortFirst.status).toBe(400)
   const form = await req('/auth/setup', undefined, local)
   expect(form.headers.get('Content-Type')).toContain('text/html')
@@ -446,7 +460,7 @@ it('uses the default password for new operators and accepts eight-character memb
   const admin = cookieOf(await login('owner'))
   const created = await post('/accounts', { username: 'operator1', role: 'operator' }, admin)
   expect(created.status).toBe(201)
-  const account = await created.json() as { id: string }
+  const account = (await created.json()) as { id: string }
   const initial = await login('operator1', '12345678')
   expect(initial.status).toBe(200)
   const path = '/accounts/' + account.id

@@ -1,8 +1,7 @@
 import { z } from 'zod'
 import { PublicError } from '../contracts/errors'
-import { type AutomaticStockTargets, automaticOrderedTarget } from './stock-targets'
-import { automaticReviewCooldown } from './review-retry'
 import { automaticFileMaxRows, type ReceiveRow, receiveFile, receiveFileMaxRows } from './receive-file'
+import { automaticReviewCooldown } from './review-retry'
 import {
   decide,
   type InventoryObservation,
@@ -11,6 +10,7 @@ import {
   scopeKey,
   skuKey,
 } from './rules'
+import { type AutomaticStockTargets, automaticOrderedTarget } from './stock-targets'
 
 const conflict = (message: string) => new PublicError('CONFLICT', message, 409)
 const timeSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
@@ -352,7 +352,15 @@ export class ReplenishmentQueue {
         AND EXISTS(SELECT 1 FROM inventory_replenishment_jobs WHERE id=?)
         AND NOT EXISTS(SELECT 1 FROM inventory_replenishment_rows r WHERE r.inventory_key=d.inventory_key AND r.active=1)
         ${filter} ORDER BY ${automatic ? 'retry_at,' : ''}inventory_key LIMIT ?`)
-        .bind(id, scope, ...(allowlist || combined ? [] : [candidate.channel]), now, id, ...parameters, maxRows),
+        .bind(
+          id,
+          scope,
+          ...(allowlist || combined ? [] : [candidate.channel]),
+          now,
+          id,
+          ...parameters,
+          maxRows,
+        ),
       this.db
         .prepare(`DELETE FROM inventory_replenishment_jobs WHERE id=?
         AND NOT EXISTS(SELECT 1 FROM inventory_replenishment_rows WHERE job_id=?)`)
@@ -412,7 +420,8 @@ export class ReplenishmentQueue {
   }
 
   async beginBulkPreflight(id: string, lease: string, now: number) {
-    const row = await this.db.prepare(`UPDATE inventory_replenishment_jobs
+    const row = await this.db
+      .prepare(`UPDATE inventory_replenishment_jobs
       SET preflight_id=COALESCE(preflight_id,?),lease_until=?
       WHERE id=? AND lease_id=? AND channel='BULK' AND state='CLAIMED' AND lease_until>?
       RETURNING preflight_id`)
@@ -423,7 +432,8 @@ export class ReplenishmentQueue {
   }
 
   async bulkPreflightChanges(id: string) {
-    const { results } = await this.db.prepare(`SELECT r.id FROM inventory_replenishment_rows r
+    const { results } = await this.db
+      .prepare(`SELECT r.id FROM inventory_replenishment_rows r
       JOIN inventory_replenishment_demands d ON d.inventory_key=r.inventory_key
       WHERE r.job_id=? AND r.outcome='PENDING' AND ${bulkDemandChanged}`)
       .bind(id)
@@ -436,7 +446,13 @@ export class ReplenishmentQueue {
     lease: string,
     input: InventoryObservation[],
     now: number,
-    policy: { fiveUnitNewListings?: ReadonlySet<string>; stockTargets?: AutomaticStockTargets; orderedOnly?: boolean; bulkId?: string; automaticReview?: boolean } = {},
+    policy: {
+      fiveUnitNewListings?: ReadonlySet<string>
+      stockTargets?: AutomaticStockTargets
+      orderedOnly?: boolean
+      bulkId?: string
+      automaticReview?: boolean
+    } = {},
   ) {
     const job = await this.claimed(id, lease, now)
     const rows = z.array(observationSchema).parse(input)
@@ -461,32 +477,45 @@ export class ReplenishmentQueue {
     await this.scan(
       'preflight-' + preflight + (policy.bulkId ? '-' + crypto.randomUUID() : ''),
       rows,
-      { complete: true, source: 'execution-preflight', kind: 'preflight', fiveUnitNewListings: policy.fiveUnitNewListings, stockTargets: policy.stockTargets },
+      {
+        complete: true,
+        source: 'execution-preflight',
+        kind: 'preflight',
+        fiveUnitNewListings: policy.fiveUnitNewListings,
+        stockTargets: policy.stockTargets,
+      },
       now,
     )
     const settings = await this.settings()
     for (let offset = 0; offset < rows.length; offset += 50) {
       const part = rows.slice(offset, offset + 50)
       const { results } = await this.db
-        .prepare('SELECT * FROM inventory_replenishment_eligibility WHERE sku_key IN (SELECT value FROM json_each(?))')
+        .prepare(
+          'SELECT * FROM inventory_replenishment_eligibility WHERE sku_key IN (SELECT value FROM json_each(?))',
+        )
         .bind(JSON.stringify(part.map(skuKey)))
         .all<Eligibility>()
       const eligibility = new Map(results.map((record) => [record.sku_key, record]))
       const entries = part.map((row) => {
         const known = eligibility.get(skuKey(row))
-        const decision = policy.orderedOnly && row.hasOrdered !== true && !known?.ordered_scan_id
-          ? { action: 'skip', quantity: 0 }
-          : decide(row, settings.enabledAt, {
-              ...knownEligibility(known),
-              newListingTarget: policy.fiveUnitNewListings?.has(row.sku) ? 5 : 2,
-              orderedTarget: automaticOrderedTarget(row.sku, now, policy.stockTargets),
-            })
+        const decision =
+          policy.orderedOnly && row.hasOrdered !== true && !known?.ordered_scan_id
+            ? { action: 'skip', quantity: 0 }
+            : decide(row, settings.enabledAt, {
+                ...knownEligibility(known),
+                newListingTarget: policy.fiveUnitNewListings?.has(row.sku) ? 5 : 2,
+                orderedTarget: automaticOrderedTarget(row.sku, now, policy.stockTargets),
+              })
         return {
-          key: inventoryKey(row), observation: JSON.stringify(row), quantity: decision.quantity,
-          seen: row.observedAt, active: Number(decision.action === 'receive'),
+          key: inventoryKey(row),
+          observation: JSON.stringify(row),
+          quantity: decision.quantity,
+          seen: row.observedAt,
+          active: Number(decision.action === 'receive'),
         }
       })
-      const saveRows = this.db.prepare(`UPDATE inventory_replenishment_rows AS r SET
+      const saveRows = this.db
+        .prepare(`UPDATE inventory_replenishment_rows AS r SET
         observation_json=p.value->>'$.observation',quantity=p.value->>'$.quantity',
         preflight_at=p.value->>'$.seen',preflight_id=?,
         outcome=CASE WHEN p.value->>'$.active'=1 THEN 'PENDING' ELSE 'SKIPPED' END,active=p.value->>'$.active'
@@ -498,7 +527,9 @@ export class ReplenishmentQueue {
         AND EXISTS(SELECT 1 FROM inventory_replenishment_jobs j WHERE j.id=r.job_id AND j.lease_id=?
           AND j.preflight_id=? AND j.state='CLAIMED' AND j.lease_until>?)`)
         .bind(preflight, JSON.stringify(entries), id, lease, preflight, now)
-      const cooldown = policy.automaticReview ? automaticReviewCooldown(this.db, part, id, lease, preflight, now) : []
+      const cooldown = policy.automaticReview
+        ? automaticReviewCooldown(this.db, part, id, lease, preflight, now)
+        : []
       if (cooldown.length) await this.db.batch([...cooldown, saveRows])
       else await saveRows.run()
     }
@@ -509,7 +540,17 @@ export class ReplenishmentQueue {
       WHERE id=? AND lease_id=? AND preflight_id=? AND state='CLAIMED' AND lease_until>?
       AND NOT EXISTS(SELECT 1 FROM inventory_replenishment_rows WHERE job_id=? AND outcome='PENDING'
         AND (preflight_id IS NULL OR preflight_id<>? OR preflight_at<?)) RETURNING id`)
-      .bind(now, id, id, lease, preflight, now, id, preflight, policy.bulkId ? now - bulkPreflightFreshMs : 0)
+      .bind(
+        now,
+        id,
+        id,
+        lease,
+        preflight,
+        now,
+        id,
+        preflight,
+        policy.bulkId ? now - bulkPreflightFreshMs : 0,
+      )
       .first()
     if (!prepared) throw conflict('执行前核对与最新库存冲突或租约已变化，请重新读取。')
     return this.job(id)
@@ -562,11 +603,26 @@ export class ReplenishmentQueue {
         AND (r.preflight_at IS NULL OR r.preflight_id IS NULL OR r.preflight_id<>?
           OR ${job.channel === 'BULK' ? bulkDemandChanged : 'r.preflight_at<>d.observed_at OR r.quantity<>d.quantity'}
           OR r.preflight_at<? OR r.quantity<=0 OR d.action<>'receive' OR d.paused=1))`)
-      .bind(packet.filename ?? filename, id, filename, packet.filename ?? filename, file.sha256, now, id, lease, now, packet.preflightId, id, id, packet.preflightId,
-        job.channel === 'BULK' ? now - bulkPreflightFreshMs : 0)
+      .bind(
+        packet.filename ?? filename,
+        id,
+        filename,
+        packet.filename ?? filename,
+        file.sha256,
+        now,
+        id,
+        lease,
+        now,
+        packet.preflightId,
+        id,
+        id,
+        packet.preflightId,
+        job.channel === 'BULK' ? now - bulkPreflightFreshMs : 0,
+      )
     const [permit] = await this.db.batch([
       ready,
-      this.db.prepare(`UPDATE inventory_replenishment_rows AS r SET file_row=p.value->>'$.fileRow'
+      this.db
+        .prepare(`UPDATE inventory_replenishment_rows AS r SET file_row=p.value->>'$.fileRow'
         FROM json_each(?) p WHERE r.id=p.value->>'$.rowId' AND r.job_id=? AND EXISTS(
           SELECT 1 FROM inventory_replenishment_jobs j WHERE j.id=r.job_id AND j.lease_id=?
           AND j.state='SUBMITTING' AND j.file_hash=? AND j.submitted_at=?)`)
@@ -591,7 +647,10 @@ export class ReplenishmentQueue {
     timeSchema.parse(now)
     idSchema.parse(eventId)
     const job = await this.job(id)
-    const rows = z.array(resultSchema).max(job.channel === 'BULK' ? automaticFileMaxRows : 100).parse(input)
+    const rows = z
+      .array(resultSchema)
+      .max(job.channel === 'BULK' ? automaticFileMaxRows : 100)
+      .parse(input)
     if (new Set(rows.map((r) => r.rowId)).size !== rows.length) throw conflict('结果包含重复行。')
     const hash = await digest(rows)
     if (job.leaseId !== lease || job.submitted_at === null) throw conflict('结果与已登记提交不匹配。')
@@ -613,7 +672,8 @@ export class ReplenishmentQueue {
         .bind(id, eventId, hash, JSON.stringify(rows), now, id, lease),
     ]
     statements.push(
-      this.db.prepare(`UPDATE inventory_replenishment_rows AS r SET
+      this.db
+        .prepare(`UPDATE inventory_replenishment_rows AS r SET
         outcome=p.value->>'$.outcome',active=CASE WHEN p.value->>'$.outcome'='FAILED' THEN 0 ELSE 1 END,
         result_event=e.id,resolved_at=CASE WHEN p.value->>'$.outcome'<>'UNKNOWN' THEN e.received_at END,
         error=p.value->>'$.error'
@@ -622,7 +682,8 @@ export class ReplenishmentQueue {
         WHERE e.job_id=? AND e.id=? AND e.digest=? AND e.applied=0 AND j.lease_id=?
           AND r.job_id=e.job_id AND r.id=p.value->>'$.rowId' AND r.outcome IN ('PENDING','UNKNOWN')`)
         .bind(id, eventId, hash, lease),
-      this.db.prepare(`UPDATE inventory_replenishment_demands AS d SET
+      this.db
+        .prepare(`UPDATE inventory_replenishment_demands AS d SET
         failure_count=CASE WHEN r.outcome='FAILED' THEN d.failure_count+1 ELSE 0 END,
         retry_at=CASE WHEN r.outcome='FAILED' THEN ? ELSE 0 END,
         paused=CASE WHEN r.outcome='FAILED' AND d.failure_count+1>=4 THEN 1 ELSE d.paused END
@@ -680,7 +741,12 @@ export class ReplenishmentQueue {
     ])
   }
 
-  async reconcile(rowId: string, input: InventoryObservation, now: number, stockTargets?: AutomaticStockTargets) {
+  async reconcile(
+    rowId: string,
+    input: InventoryObservation,
+    now: number,
+    stockTargets?: AutomaticStockTargets,
+  ) {
     const row = await this.db
       .prepare('SELECT * FROM inventory_replenishment_rows WHERE id=?')
       .bind(rowId)
@@ -721,26 +787,42 @@ export class ReplenishmentQueue {
     return true
   }
 
-  async reconcileBulk(id: string, readings: InventoryObservation[], now: number, stockTargets?: AutomaticStockTargets) {
+  async reconcileBulk(
+    id: string,
+    readings: InventoryObservation[],
+    now: number,
+    stockTargets?: AutomaticStockTargets,
+  ) {
     if (!readings.length) return 0
     const byKey = new Map(readings.map((r) => [inventoryKey(r), r]))
-    const { results } = await this.db.prepare(`SELECT r.*,j.submitted_at
+    const { results } = await this.db
+      .prepare(`SELECT r.*,j.submitted_at
       FROM inventory_replenishment_rows r JOIN inventory_replenishment_jobs j ON j.id=r.job_id
       WHERE r.job_id=? AND r.active=1 AND r.outcome IN ('SUCCEEDED','UNKNOWN')
         AND r.inventory_key IN (SELECT value FROM json_each(?))`)
-      .bind(id, JSON.stringify([...byKey.keys()])).all<RowRecord & { submitted_at: number }>()
+      .bind(id, JSON.stringify([...byKey.keys()]))
+      .all<RowRecord & { submitted_at: number }>()
     const cleared = results.filter((row) => {
       const reading = byKey.get(row.inventory_key)!
       const submitted = observationSchema.parse(JSON.parse(row.observation_json))
-      return reading.observedAt > (row.resolved_at ?? row.submitted_at) && reading.observedAt <= now
-        && reading.sellable !== null && submitted.sellable !== null && row.quantity > 0
-        && reading.sellable >= submitted.sellable + row.quantity
+      return (
+        reading.observedAt > (row.resolved_at ?? row.submitted_at) &&
+        reading.observedAt <= now &&
+        reading.sellable !== null &&
+        submitted.sellable !== null &&
+        row.quantity > 0 &&
+        reading.sellable >= submitted.sellable + row.quantity
+      )
     })
     if (!cleared.length) return 0
-    await this.scan('reconcile-bulk-' + crypto.randomUUID(),
+    await this.scan(
+      'reconcile-bulk-' + crypto.randomUUID(),
       cleared.map((row) => byKey.get(row.inventory_key)!),
-      { complete: true, source: 'execution-reconcile', kind: 'reconcile', stockTargets }, now)
-    const updated = await this.db.prepare(`UPDATE inventory_replenishment_rows AS r SET active=0
+      { complete: true, source: 'execution-reconcile', kind: 'reconcile', stockTargets },
+      now,
+    )
+    const updated = await this.db
+      .prepare(`UPDATE inventory_replenishment_rows AS r SET active=0
       WHERE job_id=? AND active=1 AND outcome IN ('SUCCEEDED','UNKNOWN')
         AND EXISTS(SELECT 1 FROM json_each(?) p WHERE p.value->>'$.id'=r.id
           AND r.result_event IS p.value->>'$.event')`)

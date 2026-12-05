@@ -1,15 +1,15 @@
 import { readFileSync } from 'node:fs'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
-import { afterEach, expect, it, vi } from 'vitest'
 import ExcelJS from 'exceljs'
+import { afterEach, expect, it, vi } from 'vitest'
 import { AmazonUS } from '../../packages/amazon/adapter'
-import { ProductImages } from '../../packages/product-images/service'
-import { fileKey, PrivateFileCache } from '../../packages/product-images/cache'
-import { readOriginalProductImages } from '../../packages/product-images/original-batch'
-import { pdfHash } from '../../packages/product-labels/cache'
+import { PickingSheets } from '../../packages/order-sorting/picking-service'
 import { exportPickingSheet } from '../../packages/order-sorting/picking-workbook'
 import { sortOrders } from '../../packages/order-sorting/rules'
-import { PickingSheets } from '../../packages/order-sorting/picking-service'
+import { fileKey, PrivateFileCache } from '../../packages/product-images/cache'
+import { readOriginalProductImages } from '../../packages/product-images/original-batch'
+import { ProductImages } from '../../packages/product-images/service'
+import { pdfHash } from '../../packages/product-labels/cache'
 
 const png = new Uint8Array(
   Buffer.from(
@@ -19,7 +19,7 @@ const png = new Uint8Array(
 )
 const databases: DatabaseSync[] = []
 afterEach(() => {
-  databases.splice(0).forEach((db) => db.close())
+  for (const db of databases.splice(0)) db.close()
 })
 const scope = { sellerAccountId: 'seller-a', marketplaceId: 'ATVPDKIKX0DER' }
 function setup() {
@@ -80,30 +80,54 @@ it('batches exact scoped image metadata and repairs corrupt or missing originals
   await f.service.get(scope, 'non-image')
   await f.service.get(scope, 'foreign')
   await f.service.get(foreign, 'foreign')
-  const key = (sku: string, owner = scope) => fileKey('original', [owner.sellerAccountId, owner.marketplaceId, sku])
-  const cacheRow = f.db.prepare('SELECT object_key,metadata_json,content_sha256 FROM product_image_cache WHERE cache_key=?')
+  const key = (sku: string, owner = scope) =>
+    fileKey('original', [owner.sellerAccountId, owner.marketplaceId, sku])
+  const cacheRow = f.db.prepare(
+    'SELECT object_key,metadata_json,content_sha256 FROM product_image_cache WHERE cache_key=?',
+  )
   const other = cacheRow.get(await key('foreign', foreign))!
   const damaged = cacheRow.get(await key('damaged'))!
   f.objects.set(String(damaged.object_key), new Uint8Array([1, 2, 3]))
   const bytes = new Uint8Array([1, 2, 3])
   const nonImageKey = await key('non-image')
   f.objects.set(String(cacheRow.get(nonImageKey)!.object_key), bytes)
-  f.db.prepare('UPDATE product_image_cache SET content_sha256=? WHERE cache_key=?').run(await pdfHash(bytes), nonImageKey)
-  f.db.prepare('UPDATE product_image_cache SET metadata_json=? WHERE cache_key=?').run('broken JSON', await key('malformed'))
-  f.db.prepare('UPDATE product_image_cache SET object_key=?,metadata_json=?,content_sha256=? WHERE cache_key=?')
+  f.db
+    .prepare('UPDATE product_image_cache SET content_sha256=? WHERE cache_key=?')
+    .run(await pdfHash(bytes), nonImageKey)
+  f.db
+    .prepare('UPDATE product_image_cache SET metadata_json=? WHERE cache_key=?')
+    .run('broken JSON', await key('malformed'))
+  f.db
+    .prepare(
+      'UPDATE product_image_cache SET object_key=?,metadata_json=?,content_sha256=? WHERE cache_key=?',
+    )
     .run(other.object_key, other.metadata_json, other.content_sha256, await key('foreign'))
   const fetched: string[] = []
-  f.hooks.beforeGet = async (objectKey) => { fetched.push(objectKey) }
+  f.hooks.beforeGet = async (objectKey) => {
+    fetched.push(objectKey)
+  }
   f.resolve.mockClear()
   const onImage = vi.fn()
-  await readOriginalProductImages(f.env, f.service, scope, ['valid79', 'damaged', 'malformed', 'foreign', 'missing', 'non-image', 'valid79'], onImage)
+  await readOriginalProductImages(
+    f.env,
+    f.service,
+    scope,
+    ['valid79', 'damaged', 'malformed', 'foreign', 'missing', 'non-image', 'valid79'],
+    onImage,
+  )
   expect(onImage).toHaveBeenCalledTimes(6)
   expect(onImage).toHaveBeenCalledWith('valid79', first)
-  expect(f.resolve.mock.calls.map(call => call[1]).sort()).toEqual(['damaged', 'foreign', 'malformed', 'missing', 'non-image'])
-  expect(f.resolve.mock.calls.every(call => call[0] === scope.sellerAccountId)).toBe(true)
+  expect(f.resolve.mock.calls.map((call) => call[1]).sort()).toEqual([
+    'damaged',
+    'foreign',
+    'malformed',
+    'missing',
+    'non-image',
+  ])
+  expect(f.resolve.mock.calls.every((call) => call[0] === scope.sellerAccountId)).toBe(true)
   expect(fetched).not.toContain(other.object_key)
   expect(cacheRow.get(await key('foreign', foreign))).toEqual(other)
-  expect(f.queries.filter(sql => sql.includes('json_each'))).toHaveLength(1)
+  expect(f.queries.filter((sql) => sql.includes('json_each'))).toHaveLength(1)
 })
 
 it('keeps up to five image reads moving while an earlier read is blocked', async () => {
@@ -112,9 +136,14 @@ it('keeps up to five image reads moving while an earlier read is blocked', async
   for (const sku of skus) await f.service.get(scope, sku)
   const blocked = await fileKey('original', [scope.sellerAccountId, scope.marketplaceId, skus[0]])
   let releaseFirst!: () => void, releaseOthers!: () => void
-  const first = new Promise<void>((resolve) => { releaseFirst = resolve })
-  const others = new Promise<void>((resolve) => { releaseOthers = resolve })
-  let active = 0, peak = 0
+  const first = new Promise<void>((resolve) => {
+    releaseFirst = resolve
+  })
+  const others = new Promise<void>((resolve) => {
+    releaseOthers = resolve
+  })
+  let active = 0,
+    peak = 0
   f.hooks.beforeGet = async (key) => {
     active++
     peak = Math.max(active, peak)
@@ -143,7 +172,9 @@ it('stops scheduling images after the caller rejects an output', async () => {
   const image = await f.service.get(scope, 'seed')
   const fallback = { get: vi.fn(async () => image) }
   const limit = new Error('Package limit')
-  const onImage = vi.fn(() => { throw limit })
+  const onImage = vi.fn(() => {
+    throw limit
+  })
   const skus = Array.from({ length: 20 }, (_, index) => 'miss-' + index)
   await expect(readOriginalProductImages(f.env, fallback, scope, skus, onImage)).rejects.toBe(limit)
   expect(onImage).toHaveBeenCalledTimes(1)
@@ -154,15 +185,33 @@ it('queries uncached SKUs in exact batches and retains successful images after a
   const f = setup()
   await f.service.get(scope, 'cached')
   const missing = Array.from({ length: 57 }, (_, i) => `batch-${i}`)
-  const resolveBatch = vi.fn(async (_scope: typeof scope, skus: string[]) => new Map(skus.map(sku => [sku, {
-    asin: 'B000000079', url: `https://m.media-amazon.com/images/I/${sku}.png`,
-  }])))
-  const send = vi.fn<typeof fetch>(async input => String(input).endsWith('/batch-0.png')
-    ? new Response(null, { status: 503 }) : new Response(png.slice().buffer))
+  const resolveBatch = vi.fn(
+    async (_scope: typeof scope, skus: string[]) =>
+      new Map(
+        skus.map((sku) => [
+          sku,
+          {
+            asin: 'B000000079',
+            url: `https://m.media-amazon.com/images/I/${sku}.png`,
+          },
+        ]),
+      ),
+  )
+  const send = vi.fn<typeof fetch>(async (input) =>
+    String(input).endsWith('/batch-0.png')
+      ? new Response(null, { status: 503 })
+      : new Response(png.slice().buffer),
+  )
   const service = new ProductImages(f.env, { productMainImage: f.resolve }, send)
   const onImage = vi.fn()
-  await expect(readOriginalProductImages(f.env, service, scope, ['cached', ...missing], onImage, resolveBatch)).rejects.toThrow()
-  expect(resolveBatch.mock.calls.map(([, skus]) => skus)).toEqual([missing.slice(0, 20), missing.slice(20, 40), missing.slice(40)])
+  await expect(
+    readOriginalProductImages(f.env, service, scope, ['cached', ...missing], onImage, resolveBatch),
+  ).rejects.toThrow()
+  expect(resolveBatch.mock.calls.map(([, skus]) => skus)).toEqual([
+    missing.slice(0, 20),
+    missing.slice(20, 40),
+    missing.slice(40),
+  ])
   expect(onImage).toHaveBeenCalledTimes(57)
   expect(f.resolve).toHaveBeenCalledTimes(1)
 
@@ -175,29 +224,51 @@ it('queries uncached SKUs in exact batches and retains successful images after a
 })
 
 it('matches batch MAIN images by exact SKU and marketplace regardless of response ordering', async () => {
-  const send = vi.fn<typeof fetch>(async input => {
+  const send = vi.fn<typeof fetch>(async (input) => {
     const url = new URL(String(input))
     if (url.hostname === 'api.amazon.com') return Response.json({ access_token: 'token' })
     expect(url.pathname).toBe('/catalog/2022-04-01/items')
     expect(Object.fromEntries(url.searchParams)).toMatchObject({
-      identifiers: 'black,white,missing', identifiersType: 'SKU', sellerId: 'seller-a',
-      includedData: 'images,identifiers', marketplaceIds: scope.marketplaceId, pageSize: '20',
+      identifiers: 'black,white,missing',
+      identifiersType: 'SKU',
+      sellerId: 'seller-a',
+      includedData: 'images,identifiers',
+      marketplaceIds: scope.marketplaceId,
+      pageSize: '20',
     })
-    const item = (sku: string, asin: string) => ({ asin,
-      identifiers: [{ marketplaceId: scope.marketplaceId, identifiers: [{ identifierType: 'SKU', identifier: sku }] }],
-      images: [{ marketplaceId: scope.marketplaceId, images: [
-        { variant: 'MAIN', link: `${sku}-small`, height: 100 },
-        { variant: 'PT01', link: 'wrong-variant', height: 2000 },
-        { variant: 'MAIN', link: `${sku}-large`, height: 1000 },
-      ] }],
+    const item = (sku: string, asin: string) => ({
+      asin,
+      identifiers: [
+        {
+          marketplaceId: scope.marketplaceId,
+          identifiers: [{ identifierType: 'SKU', identifier: sku }],
+        },
+      ],
+      images: [
+        {
+          marketplaceId: scope.marketplaceId,
+          images: [
+            { variant: 'MAIN', link: `${sku}-small`, height: 100 },
+            { variant: 'PT01', link: 'wrong-variant', height: 2000 },
+            { variant: 'MAIN', link: `${sku}-large`, height: 1000 },
+          ],
+        },
+      ],
     })
-    return Response.json({ items: [item('white', 'B000000079'), item('black', 'B000000058'), item('other', 'B000000099')] })
+    return Response.json({
+      items: [item('white', 'B000000079'), item('black', 'B000000058'), item('other', 'B000000099')],
+    })
   })
-  const api = new AmazonUS({ SP_CLIENT_ID: 'client-test', SP_CLIENT_SECRET: 'secret-test', SP_REFRESH_TOKEN: 'refresh-test' }, send)
-  expect(await api.productMainImages('seller-a', ['black', 'white', 'missing'])).toEqual(new Map([
-    ['white', { asin: 'B000000079', url: 'white-large' }],
-    ['black', { asin: 'B000000058', url: 'black-large' }],
-  ]))
+  const api = new AmazonUS(
+    { SP_CLIENT_ID: 'client-test', SP_CLIENT_SECRET: 'secret-test', SP_REFRESH_TOKEN: 'refresh-test' },
+    send,
+  )
+  expect(await api.productMainImages('seller-a', ['black', 'white', 'missing'])).toEqual(
+    new Map([
+      ['white', { asin: 'B000000079', url: 'white-large' }],
+      ['black', { asin: 'B000000058', url: 'black-large' }],
+    ]),
+  )
 })
 it('resolves the exact listing SKU/marketplace and selects the largest MAIN image, never another variant', async () => {
   const send = vi.fn<typeof fetch>(async (input) => {

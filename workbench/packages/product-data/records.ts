@@ -1,6 +1,6 @@
-import { matchAttribute, type AttributeRow } from '../order-sorting/rules'
-import { individualSalesOperator } from './team-prefixes'
+import { type AttributeRow, matchAttribute } from '../order-sorting/rules'
 import { readSalesProductIdentities } from './sales-identities'
+import { individualSalesOperator } from './team-prefixes'
 
 type StoredProductRecords = {
   revision: number
@@ -12,14 +12,16 @@ type StoredProductRecords = {
 
 // Keep readers on the same revision of the ERP product records.
 export async function readProductRecords(db: D1Database) {
-  return db.prepare(`
+  return db
+    .prepare(`
     SELECT revision, rows_json, attribute_key, template_key, updated_at
     FROM order_sorting_config WHERE singleton=1
-  `).first<StoredProductRecords>()
+  `)
+    .first<StoredProductRecords>()
 }
 
 export function productAttributeRows(records: StoredProductRecords | null): AttributeRow[] {
-  return records ? JSON.parse(records.rows_json) as AttributeRow[] : []
+  return records ? (JSON.parse(records.rows_json) as AttributeRow[]) : []
 }
 
 export async function readProductSalesAttributes(db: D1Database, skus: Iterable<string>) {

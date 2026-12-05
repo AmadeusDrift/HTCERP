@@ -1,7 +1,6 @@
 import ExcelJS from 'exceljs'
 import { describe, expect, it } from 'vitest'
 import { sortOrders } from '../../packages/order-sorting/rules'
-import { productOrderAttributes } from '../../packages/product-data/measurements'
 import {
   exportAttributes,
   exportGroup,
@@ -11,6 +10,7 @@ import {
   templateContent,
   validateTemplate,
 } from '../../packages/order-sorting/workbook'
+import { productOrderAttributes } from '../../packages/product-data/measurements'
 
 const bytes = async (book: ExcelJS.Workbook) => new Uint8Array(await book.xlsx.writeBuffer())
 const read = async (data: Uint8Array) => {
@@ -190,7 +190,12 @@ describe('order sorting workbook adapter', () => {
     const output = await exportAttributes(await bytes(book), rows, true)
     const exported = (await read(output)).worksheets[0]
     expect(exported.getCell('G1').value).toBe('材质')
-    expect(exported.getRow(1).values).toMatchObject({ 14: '厚度（mm）', 15: '长（mm）', 16: '宽（mm）', 17: '高（mm）' })
+    expect(exported.getRow(1).values).toMatchObject({
+      14: '厚度（mm）',
+      15: '长（mm）',
+      16: '宽（mm）',
+      17: '高（mm）',
+    })
     expect(exported.autoFilter).toBe('A1:Q3')
     const parsed = await parseAttributes(output)
     expect(parsed.rows[0].slice(13)).toEqual([3, 200, 300, null])

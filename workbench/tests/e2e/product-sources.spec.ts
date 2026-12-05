@@ -67,7 +67,9 @@ for (const role of ['admin', 'operator', 'viewer']) {
         return route.fulfill({
           json: {
             version: 1,
-            ...(role === 'admin' && {models: {research:'openai/gpt-6.1-terra', decision:'openai/gpt-6-luna-decisions'}}),
+            ...(role === 'admin' && {
+              models: { research: 'openai/gpt-6.1-terra', decision: 'openai/gpt-6-luna-decisions' },
+            }),
             settings: { tiers: [10000] },
             usage: {},
             capabilities: { discovery: false, research: false },
@@ -126,11 +128,13 @@ for (const role of ['admin', 'operator', 'viewer']) {
     await expect(main).not.toContainText('raw/geekbi/42')
     await page.goto('/research?kind=discovery')
     if (role === 'admin') {
-      await expect(main.getByText('OpenAI ChatGPT 6.1 Terra', {exact:true})).toBeVisible()
-      await expect(main.getByText('OpenAI ChatGPT 6 Luna Decisions', {exact:true})).toBeVisible()
+      await expect(main.getByText('OpenAI ChatGPT 6.1 Terra', { exact: true })).toBeVisible()
+      await expect(main.getByText('OpenAI ChatGPT 6 Luna Decisions', { exact: true })).toBeVisible()
     } else await expect(main).not.toContainText('OpenAI ChatGPT')
     await expect(main.getByLabel('执行方式')).toContainText('使用已有资料')
-    await expect(main.getByLabel('执行方式')).toHaveAccessibleDescription(/可能消耗数据积分或产生 AI 费用/)
+    await expect(main.getByLabel('执行方式')).toHaveAccessibleDescription(
+      /可能消耗数据积分或产生 AI 费用/,
+    )
     await main.getByLabel('关键词').fill('收纳')
     await main.getByLabel('执行方式').click()
     await page.getByRole('option', { name: '获取最新资料', exact: true }).click()

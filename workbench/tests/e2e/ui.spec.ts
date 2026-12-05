@@ -41,7 +41,10 @@ test('真实商品的筛选、翻页和视图在详情返回后保留，反馈�
   await page.goto('/')
   await page.getByRole('button', { name: /Temu/i }).click()
   await chooseOption(page.getByRole('combobox', { name: '类目', exact: true }), '家居（已映射类目）')
-  await chooseOption(page.getByRole('combobox', { name: '累计销量', exact: true }), '至少 1 万，不足 3 万')
+  await chooseOption(
+    page.getByRole('combobox', { name: '累计销量', exact: true }),
+    '至少 1 万，不足 3 万',
+  )
   await page.getByRole('button', { name: /更多筛选/ }).click()
   const filters = page.getByRole('dialog', { name: '更多筛选' })
   await filters.getByLabel('价格上限（USD）').fill('4')

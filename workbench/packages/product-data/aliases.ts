@@ -16,7 +16,10 @@ const aliases: Record<string, string[]> = {
   'HUC.YXYKL': ['HUCYXYKL'],
 }
 const fields = [0, 1, 4, 5, 6, 11, 12, 13, 14, 15, 16]
-const codeOf = (row: AttributeRow) => String(row[2] ?? '').trim().toUpperCase()
+const codeOf = (row: AttributeRow) =>
+  String(row[2] ?? '')
+    .trim()
+    .toUpperCase()
 
 export function syncProductAliases(rows: AttributeRow[], previous: AttributeRow[]) {
   const byCode = new Map<string, AttributeRow[]>()
@@ -26,11 +29,11 @@ export function syncProductAliases(rows: AttributeRow[], previous: AttributeRow[
     records.push(row)
     byCode.set(code, records)
   }
-  const before = new Map(previous.map(row => [codeOf(row), splitLegacyProductMeasurements(row)]))
+  const before = new Map(previous.map((row) => [codeOf(row), splitLegacyProductMeasurements(row)]))
   for (const [primary, others] of Object.entries(aliases)) {
-    const family = [primary, ...others].map(code => byCode.get(code) ?? [])
+    const family = [primary, ...others].map((code) => byCode.get(code) ?? [])
     // Exact-SKU variants within one code have their own specifications.
-    if (family.some(records => records.length > 1)) continue
+    if (family.some((records) => records.length > 1)) continue
     const records = family.flat()
     if (records.length < 2) continue
     for (const field of fields) {
@@ -40,10 +43,16 @@ export function syncProductAliases(rows: AttributeRow[], previous: AttributeRow[
         const value = row[field] ?? null
         if (old ? (old[field] ?? null) !== value : value !== null) changed.add(value)
       }
-      if (changed.size > 1) throw new PublicError('INVALID_INPUT', `${primary} 主码和别名在同一个字段有不同修改，请核对。`, 400)
+      if (changed.size > 1)
+        throw new PublicError(
+          'INVALID_INPUT',
+          `${primary} 主码和别名在同一个字段有不同修改，请核对。`,
+          400,
+        )
       if (changed.size === 1) {
         const [value] = changed
-        for (const row of records) if ((row[field] ?? null) !== value) setProductAttribute(row, field, value)
+        for (const row of records)
+          if ((row[field] ?? null) !== value) setProductAttribute(row, field, value)
       }
     }
   }

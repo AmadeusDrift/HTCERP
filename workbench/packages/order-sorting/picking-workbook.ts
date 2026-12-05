@@ -1,5 +1,5 @@
-import type { Workbook } from 'exceljs'
 import { Buffer } from 'node:buffer'
+import type { Workbook } from 'exceljs'
 import type { ProductImage } from '../product-images/service'
 import type { SortGroup } from './rules'
 
@@ -116,7 +116,7 @@ export async function exportPickingSheet(
   }
   sheet.headerFooter.oddFooter = '第 &P 页 / 共 &N 页'
   raw.addRow(['Product title', 'SKU', 'FNSKU', 'Transfer Id', 'Units'])
-  group.raw.forEach((row) => raw.addRow(row))
+  for (const row of group.raw) raw.addRow(row)
   raw.columns = [45, 32, 22, 30, 12].map((width) => ({ width }))
   return new Uint8Array(await book.xlsx.writeBuffer())
 }

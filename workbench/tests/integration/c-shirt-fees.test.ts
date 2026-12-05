@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  type FeeRow,
   orderEvidence,
+  type Snapshot,
   shirtFeeTick,
   snapshotKey,
   summarizeFees,
-  type FeeRow,
-  type Snapshot,
 } from '../../packages/store-sales/c-shirt-fees'
 
 const time = '2026-11-20T00:55:00Z'

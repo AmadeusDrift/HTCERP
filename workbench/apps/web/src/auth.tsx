@@ -71,7 +71,10 @@ function Login({ next, expired }: { next: string; expired: boolean }) {
         </button>
       </form>
       <div className="auth-foot">
-        <a className="btn" href="/software"><Download aria-hidden="true" />软件发布页</a>
+        <a className="btn" href="/software">
+          <Download aria-hidden="true" />
+          软件发布页
+        </a>
         <p>需要开通账号或重置密码？请联系管理员。</p>
       </div>
     </AuthFrame>

@@ -1,17 +1,24 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
-import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
-import { unstable_splitSqlQuery as splitSQL } from 'wrangler'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import ExcelJS from 'exceljs'
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { PDFDocument, StandardFonts } from 'pdf-lib'
+import { unstable_splitSqlQuery as splitSQL } from 'wrangler'
 
-let apiLabelCalls=0, apiLabelFinished=false, imageCalls=0
-const imageBytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64')
-const native=await PDFDocument.create()
-const font=await native.embedFont(StandardFonts.Helvetica)
-native.addPage([70*72/25.4,30*72/25.4]).drawText('X005EVJ3LD',{x:10,y:20,size:10,font})
-const nativeBytes=await native.save()
+let apiLabelCalls = 0,
+  apiLabelFinished = false,
+  imageCalls = 0
+const imageBytes = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
+  'base64',
+)
+const native = await PDFDocument.create()
+const font = await native.embedFont(StandardFonts.Helvetica)
+native
+  .addPage([(70 * 72) / 25.4, (30 * 72) / 25.4])
+  .drawText('X005EVJ3LD', { x: 10, y: 20, size: 10, font })
+const nativeBytes = await native.save()
 const templatePdf = await PDFDocument.create()
 const templateFont = await templatePdf.embedFont(StandardFonts.Helvetica)
 const templateSize = (80 * 72) / 25.4
@@ -27,18 +34,52 @@ const mf = new Miniflare(
     modules: true,
     scriptPath: process.env.PACK_API_SCRIPT || '.local/pack-api/index.js',
     compatibilityDate: '2026-10-01',
-    bindings: { LOCAL_DEVELOPMENT: '1',SP_CLIENT_ID:'test',SP_CLIENT_SECRET:'test',SP_REFRESH_TOKEN:'test' },
+    bindings: {
+      LOCAL_DEVELOPMENT: '1',
+      SP_CLIENT_ID: 'test',
+      SP_CLIENT_SECRET: 'test',
+      SP_REFRESH_TOKEN: 'test',
+    },
     d1Databases: { DB: 'pack-runtime' },
     r2Buckets: { ARCHIVE: 'pack-runtime' },
-    outboundService: async request => {
-      const url=new URL(request.url)
-      if(url.hostname==='api.amazon.com')return Response.json({access_token:'test'})
-      if(url.pathname.includes('/listings/'))return Response.json({sku:decodeURIComponent(url.pathname.split('/').at(-1)),summaries:[{marketplaceId:'ATVPDKIKX0DER',asin:'B000000079'}]})
-      if(url.pathname.includes('/catalog/'))return Response.json({asin:'B000000079',images:[{marketplaceId:'ATVPDKIKX0DER',images:[{variant:'MAIN',link:'https://m.media-amazon.com/fixture.png',height:1000}]}]})
-      if(url.hostname==='m.media-amazon.com'){imageCalls++;return new Response(imageBytes)}
-      if(url.pathname.endsWith('/items/labels')){apiLabelCalls++;await new Promise(resolve=>setTimeout(resolve,1500));apiLabelFinished=true;const body=await request.json();assert.equal(body.mskuQuantities[0].quantity,1);return Response.json({documentDownloads:[{uri:'https://fixture.s3.us-east-1.amazonaws.com/labels.pdf',downloadType:'URL'}]})}
-      if(url.hostname==='fixture.s3.us-east-1.amazonaws.com')return new Response(nativeBytes)
-      throw Error('Unexpected network '+url.hostname)
+    outboundService: async (request) => {
+      const url = new URL(request.url)
+      if (url.hostname === 'api.amazon.com') return Response.json({ access_token: 'test' })
+      if (url.pathname.includes('/listings/'))
+        return Response.json({
+          sku: decodeURIComponent(url.pathname.split('/').at(-1)),
+          summaries: [{ marketplaceId: 'ATVPDKIKX0DER', asin: 'B000000079' }],
+        })
+      if (url.pathname.includes('/catalog/'))
+        return Response.json({
+          asin: 'B000000079',
+          images: [
+            {
+              marketplaceId: 'ATVPDKIKX0DER',
+              images: [
+                { variant: 'MAIN', link: 'https://m.media-amazon.com/fixture.png', height: 1000 },
+              ],
+            },
+          ],
+        })
+      if (url.hostname === 'm.media-amazon.com') {
+        imageCalls++
+        return new Response(imageBytes)
+      }
+      if (url.pathname.endsWith('/items/labels')) {
+        apiLabelCalls++
+        await new Promise((resolve) => setTimeout(resolve, 1500))
+        apiLabelFinished = true
+        const body = await request.json()
+        assert.equal(body.mskuQuantities[0].quantity, 1)
+        return Response.json({
+          documentDownloads: [
+            { uri: 'https://fixture.s3.us-east-1.amazonaws.com/labels.pdf', downloadType: 'URL' },
+          ],
+        })
+      }
+      if (url.hostname === 'fixture.s3.us-east-1.amazonaws.com') return new Response(nativeBytes)
+      throw Error('Unexpected network ' + url.hostname)
     },
   }),
 )
@@ -49,7 +90,7 @@ try {
     .filter((n) => n.endsWith('.sql'))
     .sort())
     for (const sql of splitSQL(readFileSync('migrations/' + name, 'utf8'))) await db.prepare(sql).run()
-  const archive=await mf.getR2Bucket('ARCHIVE')
+  const archive = await mf.getR2Bucket('ARCHIVE')
   await archive.put('product-labels/eu-rep-ceramic-80mm-v1.pdf', await templatePdf.save())
   await db.prepare("INSERT INTO title_audit_store(singleton,seller) VALUES(1,'FIXTURE')").run()
   await db
@@ -123,45 +164,72 @@ try {
     warehouse: 'A1C5',
     base64: Buffer.from(await book.xlsx.writeBuffer()).toString('base64'),
   }
-  const previewInput={revision:1,order:{date:'2026-11-17',rows:[['Ceramic','HUCTCGJ-JIT-00079','X005EC8JYT','TEST79',2],['Ceramic','HUCTCGJ-JIT-00058','X005EC4Z9R','TEST58',1]]}}
-  assert.equal((await api('/order-sorting/picking-preview',previewInput,'none')).status,401)
-  const previewResponse=await api('/order-sorting/picking-preview',previewInput,'session')
-  assert.equal(previewResponse.status,200,await previewResponse.clone().text())
-  const pickingBytes=Buffer.from(await previewResponse.arrayBuffer()),picking=new ExcelJS.Workbook()
+  const previewInput = {
+    revision: 1,
+    order: {
+      date: '2026-11-17',
+      rows: [
+        ['Ceramic', 'HUCTCGJ-JIT-00079', 'X005EC8JYT', 'TEST79', 2],
+        ['Ceramic', 'HUCTCGJ-JIT-00058', 'X005EC4Z9R', 'TEST58', 1],
+      ],
+    },
+  }
+  assert.equal((await api('/order-sorting/picking-preview', previewInput, 'none')).status, 401)
+  const previewResponse = await api('/order-sorting/picking-preview', previewInput, 'session')
+  assert.equal(previewResponse.status, 200, await previewResponse.clone().text())
+  const pickingBytes = Buffer.from(await previewResponse.arrayBuffer()),
+    picking = new ExcelJS.Workbook()
   await picking.xlsx.load(pickingBytes)
-  assert.equal(picking.worksheets[0].getImages().length,2)
-  assert.equal(picking.worksheets[0].getCell('H3').value.result,3)
-  const repeated=await api('/order-sorting/picking-preview',previewInput,'session')
-  assert.deepEqual(Buffer.from(await repeated.arrayBuffer()),pickingBytes)
-  assert.equal(imageCalls,2)
-  assert.equal((await db.prepare('SELECT count(*) n FROM order_sorting_runs').first()).n,0)
+  assert.equal(picking.worksheets[0].getImages().length, 2)
+  assert.equal(picking.worksheets[0].getCell('H3').value.result, 3)
+  const repeated = await api('/order-sorting/picking-preview', previewInput, 'session')
+  assert.deepEqual(Buffer.from(await repeated.arrayBuffer()), pickingBytes)
+  assert.equal(imageCalls, 2)
+  assert.equal((await db.prepare('SELECT count(*) n FROM order_sorting_runs').first()).n, 0)
   assert.equal((await api('/inventory-device/pack-orders/import', input, 'none')).status, 401)
   assert.equal((await api('/order-sorting/pack/batches', undefined, 'none')).status, 401)
   const streaming = await api('/inventory-device/pack-orders/import', input)
-  assert.equal(streaming.status,200)
-  assert.equal(apiLabelFinished,false,'Response headers must arrive before Amazon labels complete')
+  assert.equal(streaming.status, 200)
+  assert.equal(apiLabelFinished, false, 'Response headers must arrive before Amazon labels complete')
   const imported = await streaming.json()
   assert.equal(imported.newRows, 1)
   assert.equal(imported.state, 'READY')
-  assert.equal(imported.labelSource,'AMAZON_API')
-  assert.deepEqual(imported.pickingGroups,[{group:'HUAB',ready:true}])
+  assert.equal(imported.labelSource, 'AMAZON_API')
+  assert.deepEqual(imported.pickingGroups, [{ group: 'HUAB', ready: true }])
   assert.equal((await good('/inventory-device/pack-orders/import', input)).id, imported.id)
-  assert.equal((await api('/inventory-device/pack-orders/'+imported.id+'/labels',{})).status,409)
-  const label1=await api('/order-sorting/pack/'+imported.id+'/group-labels/HUAB',undefined,'session')
-  assert.equal(label1.status,200,await label1.clone().text())
-  const bytes1=new Uint8Array(await label1.arrayBuffer())
-  assert.equal((await PDFDocument.load(bytes1)).getPageCount(),2)
-  const label2=await api('/order-sorting/pack/'+imported.id+'/group-labels/HUAB',undefined,'session')
-  assert.deepEqual(new Uint8Array(await label2.arrayBuffer()),bytes1)
-  assert.equal(apiLabelCalls,1)
-  const factory=await api('/order-sorting/pack/'+imported.id+'/group-picking/HUAB',undefined,'session')
-  assert.equal(factory.status,200,await factory.clone().text())
-  const factoryBytes=Buffer.from(await factory.arrayBuffer()),factoryBook=new ExcelJS.Workbook()
+  assert.equal((await api('/inventory-device/pack-orders/' + imported.id + '/labels', {})).status, 409)
+  const label1 = await api(
+    '/order-sorting/pack/' + imported.id + '/group-labels/HUAB',
+    undefined,
+    'session',
+  )
+  assert.equal(label1.status, 200, await label1.clone().text())
+  const bytes1 = new Uint8Array(await label1.arrayBuffer())
+  assert.equal((await PDFDocument.load(bytes1)).getPageCount(), 2)
+  const label2 = await api(
+    '/order-sorting/pack/' + imported.id + '/group-labels/HUAB',
+    undefined,
+    'session',
+  )
+  assert.deepEqual(new Uint8Array(await label2.arrayBuffer()), bytes1)
+  assert.equal(apiLabelCalls, 1)
+  const factory = await api(
+    '/order-sorting/pack/' + imported.id + '/group-picking/HUAB',
+    undefined,
+    'session',
+  )
+  assert.equal(factory.status, 200, await factory.clone().text())
+  const factoryBytes = Buffer.from(await factory.arrayBuffer()),
+    factoryBook = new ExcelJS.Workbook()
   await factoryBook.xlsx.load(factoryBytes)
-  assert.equal(factoryBook.worksheets[0].getImages().length,1)
-  const factoryRepeat=await api('/order-sorting/pack/'+imported.id+'/group-picking/HUAB',undefined,'session')
-  assert.deepEqual(Buffer.from(await factoryRepeat.arrayBuffer()),factoryBytes)
-  assert.equal(imageCalls,3)
+  assert.equal(factoryBook.worksheets[0].getImages().length, 1)
+  const factoryRepeat = await api(
+    '/order-sorting/pack/' + imported.id + '/group-picking/HUAB',
+    undefined,
+    'session',
+  )
+  assert.deepEqual(Buffer.from(await factoryRepeat.arrayBuffer()), factoryBytes)
+  assert.equal(imageCalls, 3)
   assert.equal(
     (await good('/order-sorting/pack/batches', undefined, 'session')).batches[0].id,
     imported.id,
@@ -185,8 +253,13 @@ try {
     sourceAndLabelSessionProtected: true,
     inventoryEnabled: 0,
     state: 'READY',
-    apiLabelCalls,source:'AMAZON_API',repeatBytesIdentical:true,
-    previewImages:2,previewUnits:3,imageCalls,previewDoesNotCreateOrders:true,
+    apiLabelCalls,
+    source: 'AMAZON_API',
+    repeatBytesIdentical: true,
+    previewImages: 2,
+    previewUnits: 3,
+    imageCalls,
+    previewDoesNotCreateOrders: true,
   }
   mkdirSync('.local/pack-backend', { recursive: true })
   writeFileSync('.local/pack-backend/api-result.json', JSON.stringify(evidence, null, 2))

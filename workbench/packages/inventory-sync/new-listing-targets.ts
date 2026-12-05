@@ -13,7 +13,9 @@ export async function fiveUnitNewListings(db: D1Database, seller: string, skus: 
     salesSkuOwners(db, seller, candidates),
     salesTeamMembers(db),
     db
-      .prepare('SELECT sku,team FROM daily_sales_sku_teams WHERE sku IN (SELECT value FROM json_each(?))')
+      .prepare(
+        'SELECT sku,team FROM daily_sales_sku_teams WHERE sku IN (SELECT value FROM json_each(?))',
+      )
       .bind(JSON.stringify(candidates))
       .all<{ sku: string; team: keyof DailySalesGroups }>(),
   ])

@@ -1,8 +1,12 @@
-import { sharedInventoryReport, forgetInventoryReport } from '../../packages/inventory-sync/shared-inventory-report'
+import type { WorkflowStep } from 'cloudflare:workers'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { WorkflowStep } from 'cloudflare:workers'
+import {
+  forgetInventoryReport,
+  sharedInventoryReport,
+} from '../../packages/inventory-sync/shared-inventory-report'
+import { cacheSellableStock, recentSellableStock } from '../../packages/inventory-sync/stock-cache'
 import type { OpsBindings } from '../../packages/operations/model'
 import { csvRow, inventoryColumns, lowCostInventoryFile } from '../../packages/store-sales/cached-files'
 import {
@@ -11,7 +15,6 @@ import {
   readInventoryRefresh,
   scheduleRollingInventory,
 } from '../../packages/store-sales/inventory-refresh'
-import { cacheSellableStock, recentSellableStock } from '../../packages/inventory-sync/stock-cache'
 
 const fixture = vi.hoisted(() => ({
   identity: { seller: 'A39SUWL7QNLD9M', revision: 'a'.repeat(64) },
@@ -102,9 +105,12 @@ it.each([
     if (kind === 'terminal') return 'FATAL'
     return kind === 'slow' && Date.now() >= start + 125 * 60_000 ? 'DONE' : 'IN_PROGRESS'
   })
-  const elapsedStep = { ...step, sleep: async (_: string, ms: number) => {
-    vi.setSystemTime(Date.now() + ms)
-  } } as WorkflowStep
+  const elapsedStep = {
+    ...step,
+    sleep: async (_: string, ms: number) => {
+      vi.setSystemTime(Date.now() + ms)
+    },
+  } as WorkflowStep
   try {
     await scheduleRollingInventory(env, start)
     const run = inventoryReportWorkflow(env, elapsedStep, [...instances][0])
@@ -116,7 +122,9 @@ it.each([
     if (kind === 'slow') expect(fixture.poll.mock.calls.length).toBeLessThan(30)
     if (kind === 'terminal') expect(fixture.poll).toHaveBeenCalledTimes(1)
     if (kind === 'stalled') expect(Date.now() - start).toBe(4 * 3600_000)
-  } finally { sql.close() }
+  } finally {
+    sql.close()
+  }
 })
 
 it('keeps one rolling report in flight and publishes a 24-column cache after completion', async () => {
@@ -158,7 +166,8 @@ it('allows one failed morning refresh to retry early without delaying the regula
     const first = [...instances][0]
     await scheduleRollingInventory(env, start + 20 * 60_000)
     expect(instances.size).toBe(1)
-    const fail = (id: string) => sql.prepare("UPDATE u2_inventory_refresh_runs SET state='failed' WHERE id=?").run(id)
+    const fail = (id: string) =>
+      sql.prepare("UPDATE u2_inventory_refresh_runs SET state='failed' WHERE id=?").run(id)
     fail(first)
     await scheduleRollingInventory(env, start + 10 * 60_000)
     expect(instances.size).toBe(1)
@@ -173,52 +182,72 @@ it('allows one failed morning refresh to retry early without delaying the regula
     fail([...instances][2])
     await scheduleRollingInventory(env, start + 80 * 60_000)
     expect(instances.size).toBe(3)
-  } finally { sql.close() }
+  } finally {
+    sql.close()
+  }
 })
 
-it('uses the patrol inventory report and preserves its true age and the separate U2 schedule',async()=>{
-  const now=Date.parse('2026-11-25T01:10:00Z')
+it('uses the patrol inventory report and preserves its true age and the separate U2 schedule', async () => {
+  const now = Date.parse('2026-11-25T01:10:00Z')
   vi.useFakeTimers().setSystemTime(now)
-  const {sql,env,instances}=setup()
+  const { sql, env, instances } = setup()
   try {
-    await sharedInventoryReport(env.DB,fixture.identity,'ATVPDKIKX0DER',async()=>'patrol-report')
-    vi.setSystemTime(now+15*60_000)
+    await sharedInventoryReport(env.DB, fixture.identity, 'ATVPDKIKX0DER', async () => 'patrol-report')
+    vi.setSystemTime(now + 15 * 60_000)
     fixture.request.mockClear()
-    await scheduleRollingInventory(env,Date.now())
-    await inventoryReportWorkflow(env,step,[...instances][0])
+    await scheduleRollingInventory(env, Date.now())
+    await inventoryReportWorkflow(env, step, [...instances][0])
     expect(fixture.request).not.toHaveBeenCalled()
-    expect(sql.prepare('SELECT state,report_id,report_created_at,requested_at FROM u2_inventory_refresh_runs').get())
-      .toEqual({state:'complete',report_id:'patrol-report',report_created_at:fixture.created,requested_at:new Date(Date.now()).toISOString()})
+    expect(
+      sql
+        .prepare('SELECT state,report_id,report_created_at,requested_at FROM u2_inventory_refresh_runs')
+        .get(),
+    ).toEqual({
+      state: 'complete',
+      report_id: 'patrol-report',
+      report_created_at: fixture.created,
+      requested_at: new Date(Date.now()).toISOString(),
+    })
     // A later patrol obtains the same ID from the production request path.
-    expect((await sharedInventoryReport(env.DB,fixture.identity,'ATVPDKIKX0DER',async()=>'duplicate')).id).toBe('patrol-report')
-  } finally {sql.close()}
+    expect(
+      (await sharedInventoryReport(env.DB, fixture.identity, 'ATVPDKIKX0DER', async () => 'duplicate'))
+        .id,
+    ).toBe('patrol-report')
+  } finally {
+    sql.close()
+  }
 })
 
-it('serializes overlapping report creation and isolates authorization, market, expiry and failed reports',async()=>{
-  const now=Date.parse('2026-11-25T01:10:00Z')
+it('serializes overlapping report creation and isolates authorization, market, expiry and failed reports', async () => {
+  const now = Date.parse('2026-11-25T01:10:00Z')
   vi.useFakeTimers().setSystemTime(now)
-  const {sql,env}=setup()
+  const { sql, env } = setup()
   try {
-    let release!:(s:string)=>void
-    const pending = new Promise<string>(r=>{release=r})
-    const call=(create:()=>Promise<string>, identity=fixture.identity,market='US')=>sharedInventoryReport(env.DB,identity,market,create)
-    const one=call(()=>pending)
-    const other=vi.fn(async()=>'second')
+    let release!: (s: string) => void
+    const pending = new Promise<string>((r) => {
+      release = r
+    })
+    const call = (create: () => Promise<string>, identity = fixture.identity, market = 'US') =>
+      sharedInventoryReport(env.DB, identity, market, create)
+    const one = call(() => pending)
+    const other = vi.fn(async () => 'second')
     await expect(call(other)).rejects.toThrow('PENDING')
     release('first')
     await one
     expect((await call(other)).id).toBe('first')
     expect(other).not.toHaveBeenCalled()
-    expect((await call(other,{...fixture.identity,revision:'r2'})).id).toBe('second')
-    expect((await call(other,{...fixture.identity,seller:'s2'})).id).toBe('second')
-    expect((await call(other,fixture.identity,'CA')).id).toBe('second')
-    vi.setSystemTime(now+30*60_000)
+    expect((await call(other, { ...fixture.identity, revision: 'r2' })).id).toBe('second')
+    expect((await call(other, { ...fixture.identity, seller: 's2' })).id).toBe('second')
+    expect((await call(other, fixture.identity, 'CA')).id).toBe('second')
+    vi.setSystemTime(now + 30 * 60_000)
     expect((await call(other)).id).toBe('second')
-    await forgetInventoryReport(env.DB,fixture.identity,'US','first')
-    expect((await call(async()=>'duplicate')).id).toBe('second')
-    await forgetInventoryReport(env.DB,fixture.identity,'US','second')
-    expect((await call(async()=>'replacement')).id).toBe('replacement')
-  } finally {sql.close()}
+    await forgetInventoryReport(env.DB, fixture.identity, 'US', 'first')
+    expect((await call(async () => 'duplicate')).id).toBe('second')
+    await forgetInventoryReport(env.DB, fixture.identity, 'US', 'second')
+    expect((await call(async () => 'replacement')).id).toBe('replacement')
+  } finally {
+    sql.close()
+  }
 })
 
 it('rejects a report created before the rolling request without publishing it', async () => {
@@ -248,18 +277,42 @@ it('skips stock older than the committed order window while preserving its inclu
   const { seller, revision } = fixture.identity
   const t = Date.now()
   try {
-    sql.prepare("INSERT INTO inventory_delta_cursors(seller,revision,lane,watermark,last_success_at,lease_id,lease_until) VALUES(?,?,'orders',?,?,'',0)").run(seller, revision, t,t)
-    await cacheSellableStock(env.DB,seller,revision,[
-      {sku:'obsolete',sellable:1,sourceAt:t-600001},{sku:'boundary',sellable:0,sourceAt:t-600000},
-      {sku:'recent',sellable:2,sourceAt:t-120000},
+    sql
+      .prepare(
+        "INSERT INTO inventory_delta_cursors(seller,revision,lane,watermark,last_success_at,lease_id,lease_until) VALUES(?,?,'orders',?,?,'',0)",
+      )
+      .run(seller, revision, t, t)
+    await cacheSellableStock(env.DB, seller, revision, [
+      { sku: 'obsolete', sellable: 1, sourceAt: t - 600001 },
+      { sku: 'boundary', sellable: 0, sourceAt: t - 600000 },
+      { sku: 'recent', sellable: 2, sourceAt: t - 120000 },
     ])
-    await cacheSellableStock(env.DB,seller,revision,[{sku:'recent',sellable:9,sourceAt:t-10}])
-    expect(sql.prepare('SELECT sku,sellable FROM u2_stock_observation_cache ORDER BY sku').all())
-      .toEqual([{sku:'boundary',sellable:0},{sku:'recent',sellable:9}])
-    expect(await recentSellableStock(env.DB,seller,revision,['boundary','recent'],t)).toEqual(new Map([['boundary',0],['recent',9]]))
-    await cacheSellableStock(env.DB,seller,'uninitialized',[{sku:'initial',sellable:0,sourceAt:t-900000}])
-    expect(sql.prepare("SELECT count(*) n FROM u2_stock_observation_cache WHERE revision='uninitialized'").get()?.n).toBe(1)
-  } finally { sql.close() }
+    await cacheSellableStock(env.DB, seller, revision, [
+      { sku: 'recent', sellable: 9, sourceAt: t - 10 },
+    ])
+    expect(
+      sql.prepare('SELECT sku,sellable FROM u2_stock_observation_cache ORDER BY sku').all(),
+    ).toEqual([
+      { sku: 'boundary', sellable: 0 },
+      { sku: 'recent', sellable: 9 },
+    ])
+    expect(await recentSellableStock(env.DB, seller, revision, ['boundary', 'recent'], t)).toEqual(
+      new Map([
+        ['boundary', 0],
+        ['recent', 9],
+      ]),
+    )
+    await cacheSellableStock(env.DB, seller, 'uninitialized', [
+      { sku: 'initial', sellable: 0, sourceAt: t - 900000 },
+    ])
+    expect(
+      sql
+        .prepare("SELECT count(*) n FROM u2_stock_observation_cache WHERE revision='uninitialized'")
+        .get()?.n,
+    ).toBe(1)
+  } finally {
+    sql.close()
+  }
 })
 
 it('reads fresh sellable stock for U2 in the current authorization and keeps the newest observation', async () => {

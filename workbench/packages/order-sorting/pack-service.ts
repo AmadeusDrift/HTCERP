@@ -1,9 +1,9 @@
 import { z } from 'zod'
-import { productAttributeRows, readProductRecords } from '../product-data/records'
 import { PublicError } from '../contracts/errors'
 import { inventoryDeviceScope } from '../inventory-sync/connection'
-import { isPackOrderDate, packDateFromFilename, parsePackSource } from './pack-source'
+import { productAttributeRows, readProductRecords } from '../product-data/records'
 import { checkPackLabelQuantity } from './pack-label-limits'
+import { isPackOrderDate, packDateFromFilename, parsePackSource } from './pack-source'
 import type { PackBatch, PackBatchPage, PackDevice, PackLabel, PackOrderDay } from './pack-types'
 import { type OrderRow, type SortPlan, sortOrders } from './rules'
 

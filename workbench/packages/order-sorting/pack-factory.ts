@@ -1,6 +1,6 @@
-import { productAttributeRows, readProductRecords } from '../product-data/records'
 import { PublicError } from '../contracts/errors'
 import { connectionDigest, inventoryDeviceScope } from '../inventory-sync/connection'
+import { productAttributeRows, readProductRecords } from '../product-data/records'
 import { fileKey, PrivateFileCache } from '../product-images/cache'
 import type { ImageEnvironment } from '../product-images/service'
 import { pdfHash } from '../product-labels/cache'
@@ -93,7 +93,7 @@ export class PackFactoryPackages {
     }
     const config = await readProductRecords(this.env.DB)
     if (!config) throw new PublicError('INVALID_INPUT', '请先配置产品属性清单和分拣模板。', 409)
-    let plan
+    let plan: ReturnType<typeof sortOrders>
     try {
       plan = sortOrders({ date: order.date, rows }, productAttributeRows(config))
     } catch {
@@ -105,7 +105,7 @@ export class PackFactoryPackages {
   async preview(id: string) {
     const { rows, config, plan } = await this.readPlan(id)
     return {
-      orderCount: new Set(rows.map(row => row[3])).size,
+      orderCount: new Set(rows.map((row) => row[3])).size,
       revision: config.revision,
       groups: plan.groups.map(({ name, filename, raw, units }) => ({ name, filename, raw, units })),
     }

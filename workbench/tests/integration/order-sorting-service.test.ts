@@ -66,17 +66,24 @@ const rows = [
   ['HUAB-GL', 'AB', 'HUAB-MKB', 'HUAB-MKB-JIT-001', '杯子', null, null, 2, 'OPP', null, null],
 ]
 const order = { date: '2026-11-16', rows: [['Mug', 'HUAB-MKB-JIT-001', 'FNSKU', 'TRANSFER', 3]] }
-async function attributesFile(records: (string | number | boolean | null)[][] = rows, optionalIndex?: number) {
+async function attributesFile(
+  records: (string | number | boolean | null)[][] = rows,
+  optionalIndex?: number,
+) {
   const book = new ExcelJS.Workbook()
   const sheet = book.addWorksheet('产品属性清单')
   sheet.getCell('C1').value = '产品类别'
   if (optionalIndex === 15) sheet.getCell('P1').value = '宽（mm）'
-  records.forEach(row => sheet.addRow(row))
+  for (const row of records) sheet.addRow(row)
   return { name: '属性.xlsx', base64: Buffer.from(await book.xlsx.writeBuffer()).toString('base64') }
 }
 const attributes = await attributesFile()
 const init = (f: ReturnType<typeof fixture>) =>
-  f.service.configure('admin', { revision: 0, rows, attributeFile: attributes, templateFile: file }, 'owner')
+  f.service.configure(
+    'admin',
+    { revision: 0, rows, attributeFile: attributes, templateFile: file },
+    'owner',
+  )
 
 it('saves product data and its C sorting rule together and rejects a stale rule without changing product data', async () => {
   const f = fixture()
@@ -85,31 +92,67 @@ it('saves product data and its C sorting rule together and rejects a stale rule 
     f.db.exec(readFileSync('migrations/0086_fulfillment_pieces_per_sale.sql', 'utf8'))
     await init(f)
     const code = 'HUC.QA-XXYSK-SILVER'
-    const product = ['HUC-GL', '运营甲', code, code + '-JIT-001', '银色钥匙扣', null, null, null, null, null, null]
+    const product = [
+      'HUC-GL',
+      '运营甲',
+      code,
+      code + '-JIT-001',
+      '银色钥匙扣',
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+    ]
     const rule = { code, factory: '高璐工厂', craft: 'UV', pod: true, piecesPerSale: 3 }
-    const saved = await f.service.configure('operator', { revision: 1, rows: [...rows, product], fulfillmentRule: rule }, 'operator')
+    const saved = await f.service.configure(
+      'operator',
+      { revision: 1, rows: [...rows, product], fulfillmentRule: rule },
+      'operator',
+    )
     expect(saved.config).toMatchObject({ revision: 2, rows: [...rows, product] })
-    expect(f.db.prepare('SELECT factory,craft,pieces_per_sale FROM order_fulfillment_rules WHERE code=?').get(code))
-      .toEqual({ factory: '高璐工厂', craft: 'UV', pieces_per_sale: 3 })
+    expect(
+      f.db
+        .prepare('SELECT factory,craft,pieces_per_sale FROM order_fulfillment_rules WHERE code=?')
+        .get(code),
+    ).toEqual({ factory: '高璐工厂', craft: 'UV', pieces_per_sale: 3 })
     f.db.prepare('UPDATE order_fulfillment_rules SET pieces_per_sale=4 WHERE code=?').run(code)
-    const version = JSON.stringify(['高璐工厂','UV',1,0,3])
-    await expect(f.service.configure('admin', {
-      revision: 2, rows: [...rows, [...product.slice(0, 4), '并发修改', ...product.slice(5)]],
-      fulfillmentRule: { ...rule, version, piecesPerSale: 6 },
-    }, 'owner')).rejects.toThrow('分拣规则已更新')
+    const version = JSON.stringify(['高璐工厂', 'UV', 1, 0, 3])
+    await expect(
+      f.service.configure(
+        'admin',
+        {
+          revision: 2,
+          rows: [...rows, [...product.slice(0, 4), '并发修改', ...product.slice(5)]],
+          fulfillmentRule: { ...rule, version, piecesPerSale: 6 },
+        },
+        'owner',
+      ),
+    ).rejects.toThrow('分拣规则已更新')
     expect((await f.service.state()).config).toMatchObject({ revision: 2, rows: [...rows, product] })
-    expect(f.db.prepare('SELECT pieces_per_sale FROM order_fulfillment_rules WHERE code=?').get(code)).toEqual({ pieces_per_sale: 4 })
-    await expect(f.service.configure('viewer', { revision: 2, rows: [...rows, product] }, 'viewer')).rejects.toMatchObject({ status: 403 })
-  } finally { f.db.close() }
+    expect(
+      f.db.prepare('SELECT pieces_per_sale FROM order_fulfillment_rules WHERE code=?').get(code),
+    ).toEqual({ pieces_per_sale: 4 })
+    await expect(
+      f.service.configure('viewer', { revision: 2, rows: [...rows, product] }, 'viewer'),
+    ).rejects.toMatchObject({ status: 403 })
+  } finally {
+    f.db.close()
+  }
 })
 
 it('reads the uploaded workbook on the server and preserves the current revision when the wrong file is selected', async () => {
   const f = fixture()
   try {
     await init(f)
-    await expect(f.service.configure('admin', { revision: 1, rows, attributeFile: file }, 'owner')).rejects.toThrow('C1')
+    await expect(
+      f.service.configure('admin', { revision: 1, rows, attributeFile: file }, 'owner'),
+    ).rejects.toThrow('C1')
     expect((await f.service.state()).config).toMatchObject({ revision: 1, rows })
-  } finally { f.db.close() }
+  } finally {
+    f.db.close()
+  }
 })
 
 it('saves a production factory independently and preserves it when an older workbook is imported', async () => {
@@ -117,62 +160,133 @@ it('saves a production factory independently and preserves it when an older work
   try {
     await init(f)
     const assigned = [...rows[0], null, null, null, null, null, null, '王总工厂']
-    await expect(f.service.configure('operator', { revision: 1, rows: [assigned] }, 'operator'))
-      .resolves.toMatchObject({ config: { revision: 2, rows: [assigned] } })
-    await expect(f.service.configure('operator', { revision: 2, rows, attributeFile: attributes }, 'operator'))
-      .resolves.toMatchObject({ config: { revision: 3, rows: [assigned] } })
+    await expect(
+      f.service.configure('operator', { revision: 1, rows: [assigned] }, 'operator'),
+    ).resolves.toMatchObject({ config: { revision: 2, rows: [assigned] } })
+    await expect(
+      f.service.configure('operator', { revision: 2, rows, attributeFile: attributes }, 'operator'),
+    ).resolves.toMatchObject({ config: { revision: 3, rows: [assigned] } })
     const invalid = [...assigned.slice(0, 17), '无效工厂']
-    await expect(f.service.configure('operator', { revision: 3, rows: [invalid] }, 'operator')).rejects.toThrow('请选择有效的生产工厂')
+    await expect(
+      f.service.configure('operator', { revision: 3, rows: [invalid] }, 'operator'),
+    ).rejects.toThrow('请选择有效的生产工厂')
     const cleared = [...assigned.slice(0, 17), null]
-    await expect(f.service.configure('operator', { revision: 3, rows: [cleared] }, 'operator'))
-      .resolves.toMatchObject({ config: { revision: 4, rows: [cleared] } })
-  } finally { f.db.close() }
+    await expect(
+      f.service.configure('operator', { revision: 3, rows: [cleared] }, 'operator'),
+    ).resolves.toMatchObject({ config: { revision: 4, rows: [cleared] } })
+  } finally {
+    f.db.close()
+  }
 })
 
 it('propagates changed manufacturing fields to confirmed aliases, retaining the two exact SKU variant sizes', async () => {
   const f = fixture()
   try {
     await init(f)
-    const base = ['HUC-GL', 'HUC', 'HUC.DKH', null, '多框画', null, '木板', 3, null, null, null, null, null, 4, 200, 200, null]
+    const base = [
+      'HUC-GL',
+      'HUC',
+      'HUC.DKH',
+      null,
+      '多框画',
+      null,
+      '木板',
+      3,
+      null,
+      null,
+      null,
+      null,
+      null,
+      4,
+      200,
+      200,
+      null,
+    ]
     const alias = [...base]
     alias[2] = 'HUC.DKH-JIT-2020'
     alias[3] = 'HUC.DKH-JIT-2020-001'
     alias[7] = 4
-    const other = (sku: string, size: string, area: string) => [...rows[0].slice(0, 2), 'HUC.EXTRA', sku, ...rows[0].slice(4), size, area]
-    const items = [base, alias, other('HUC.EXTRA-1', '高11 mm', '10×12 mm'), other('HUC.EXTRA-2', '高22 mm', '20×24 mm')]
+    const other = (sku: string, size: string, area: string) => [
+      ...rows[0].slice(0, 2),
+      'HUC.EXTRA',
+      sku,
+      ...rows[0].slice(4),
+      size,
+      area,
+    ]
+    const items = [
+      base,
+      alias,
+      other('HUC.EXTRA-1', '高11 mm', '10×12 mm'),
+      other('HUC.EXTRA-2', '高22 mm', '20×24 mm'),
+    ]
     await f.service.configure('admin', { revision: 1, rows: items }, 'owner')
-    const modified = items.map(row => row.slice())
+    const modified = items.map((row) => row.slice())
     modified[0][4] = '新画框'
     modified[0][14] = 250
     const edited = await f.service.configure('admin', { revision: 2, rows: modified }, 'owner')
     expect(edited.config?.rows[1]).toMatchObject({ 4: '新画框', 7: 4, 14: 250 })
-    const legacy = edited.config!.rows.map(row => row.slice(0, 11))
-    const imported = await f.service.configure('admin', { revision: 3, rows: legacy, attributeFile: await attributesFile(legacy) }, 'owner')
-    expect(imported.config?.rows.slice(2).map(row => row.slice(11, 13))).toEqual([['高11 mm', '10×12 mm'], ['高22 mm', '20×24 mm']])
-    const invalid = imported.config!.rows.map(row => row.slice())
+    const legacy = edited.config!.rows.map((row) => row.slice(0, 11))
+    const imported = await f.service.configure(
+      'admin',
+      { revision: 3, rows: legacy, attributeFile: await attributesFile(legacy) },
+      'owner',
+    )
+    expect(imported.config?.rows.slice(2).map((row) => row.slice(11, 13))).toEqual([
+      ['高11 mm', '10×12 mm'],
+      ['高22 mm', '20×24 mm'],
+    ])
+    const invalid = imported.config!.rows.map((row) => row.slice())
     invalid[2][11] = '直径约九十'
-    await expect(f.service.configure('admin', { revision: 4, rows: invalid }, 'owner')).rejects.toThrow('水晶标')
-  } finally { f.db.close() }
+    await expect(f.service.configure('admin', { revision: 4, rows: invalid }, 'owner')).rejects.toThrow(
+      '水晶标',
+    )
+  } finally {
+    f.db.close()
+  }
 })
 
 it('preserves saved measurements when an older product workbook omits them and honors explicit blanks', async () => {
   const f = fixture()
   try {
     await init(f)
-    await f.service.configure('admin', { revision: 1, rows: [
-      [...rows[0], null, null, '0.2 cm', 90, 80, 100],
-    ] }, 'owner')
-    const oldWorkbook = await f.service.configure('admin', {
-      revision: 2, rows, attributeFile: attributes, attributeColumns: [],
-    }, 'owner')
+    await f.service.configure(
+      'admin',
+      { revision: 1, rows: [[...rows[0], null, null, '0.2 cm', 90, 80, 100]] },
+      'owner',
+    )
+    const oldWorkbook = await f.service.configure(
+      'admin',
+      {
+        revision: 2,
+        rows,
+        attributeFile: attributes,
+        attributeColumns: [],
+      },
+      'owner',
+    )
     expect(oldWorkbook.config?.rows[0].slice(13)).toEqual([2, 90, 80, 100])
-    const partialWorkbook = await f.service.configure('admin', {
-      revision: 3, rows, attributeFile: await attributesFile(rows, 15), attributeColumns: [15],
-    }, 'owner')
+    const partialWorkbook = await f.service.configure(
+      'admin',
+      {
+        revision: 3,
+        rows,
+        attributeFile: await attributesFile(rows, 15),
+        attributeColumns: [15],
+      },
+      'owner',
+    )
     expect(partialWorkbook.config?.rows[0].slice(13)).toEqual([2, 90, null, 100])
-    await expect(f.service.configure('admin', {
-      revision: 4, rows: [[...rows[0], null, null, 0]],
-    }, 'owner')).rejects.toThrow('厚度需为大于 0')
+    await expect(
+      f.service.configure(
+        'admin',
+        {
+          revision: 4,
+          rows: [[...rows[0], null, null, 0]],
+        },
+        'owner',
+      ),
+    ).rejects.toThrow('厚度需为大于 0')
   } finally {
     f.db.close()
   }

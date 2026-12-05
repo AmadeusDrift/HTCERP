@@ -136,9 +136,7 @@ export function InventorySync() {
             </p>
           )}
           <p>最近完整快照：{current ? time(current.started_at) : '暂无完整快照'}</p>
-          <p>
-            巡查同步 Amazon 订单、可售库存和刊登清单。巡查读取与自动上传可分别开启或暂停。
-          </p>
+          <p>巡查同步 Amazon 订单、可售库存和刊登清单。巡查读取与自动上传可分别开启或暂停。</p>
           <p>
             巡查报告的 Inactive
             可能表示缺货或停售，不需要逐个手工核验。开启自动补库后，系统会在上传前自动读取 API

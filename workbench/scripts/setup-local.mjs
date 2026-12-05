@@ -14,6 +14,9 @@ const env = {
   CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: 'false',
   WRANGLER_SEND_METRICS: 'false',
 }
+for (const proxyKey of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy']) {
+  delete env[proxyKey]
+}
 const cli = fileURLToPath(new URL('../node_modules/wrangler/bin/wrangler.js', import.meta.url))
 function run(command, args) {
   const result = spawnSync(command, args, { stdio: 'inherit', env })

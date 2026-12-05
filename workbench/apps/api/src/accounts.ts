@@ -25,7 +25,11 @@ const role = z.enum(['viewer', 'operator', 'admin'])
 const credentials = z.strictObject({ username, password: adminPassword })
 const loginInput = z.strictObject({ username, password: z.string().min(1).max(128) })
 const position = z.enum(positions).nullable().optional()
-const newAccount = credentials.extend({ password: memberPassword.optional(), role: role.default('viewer'), position })
+const newAccount = credentials.extend({
+  password: memberPassword.optional(),
+  role: role.default('viewer'),
+  position,
+})
 const editAccount = z
   .strictObject({
     role: role.optional(),
@@ -63,8 +67,11 @@ export function guardWrite(request: Request, form = false) {
 
 async function insertAccount(c: Context<AppEnv>, data: z.infer<typeof newAccount>, first: boolean) {
   if (first && data.role !== 'admin') throw new PublicError('FIRST_ADMIN', '请先建立管理员账号。', 409)
-  const initialPassword = data.password ?? (data.role === 'operator' ? defaultOperatorPassword : undefined)
-  const { salt, hash } = await newCredentials(parse(first ? adminPassword : memberPassword, initialPassword))
+  const initialPassword =
+    data.password ?? (data.role === 'operator' ? defaultOperatorPassword : undefined)
+  const { salt, hash } = await newCredentials(
+    parse(first ? adminPassword : memberPassword, initialPassword),
+  )
   const allowed = first
     ? 'NOT EXISTS(SELECT 1 FROM accounts)'
     : "EXISTS(SELECT 1 FROM accounts WHERE id=? AND active=1 AND role='admin')"
@@ -171,9 +178,10 @@ accountRoutes.patch('/accounts/:id', async (c) => {
       )
       .first<AccountRow>()
   if (!row) {
-    const existing = await c.env.DB.prepare('SELECT role FROM accounts WHERE id=?').bind(id).first<{ role: string }>()
-    if (!existing)
-      throw new PublicError('NOT_FOUND', '找不到该账号。', 404)
+    const existing = await c.env.DB.prepare('SELECT role FROM accounts WHERE id=?')
+      .bind(id)
+      .first<{ role: string }>()
+    if (!existing) throw new PublicError('NOT_FOUND', '找不到该账号。', 404)
     if (shortReset && existing.role === 'admin') throw invalid()
     throw new PublicError('CONFLICT', '需要保留至少一名启用的管理员，请确认当前账号仍有管理权限。', 409)
   }

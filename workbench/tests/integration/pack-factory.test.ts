@@ -4,17 +4,19 @@ import ExcelJS from 'exceljs'
 import JSZip from 'jszip'
 import { PDFDocument } from 'pdf-lib'
 import { afterEach, expect, it } from 'vitest'
+import { requiredRole } from '../../apps/api/src/access'
+import { PackApiLabels } from '../../packages/order-sorting/pack-api-labels'
 import { PackFactoryPackages } from '../../packages/order-sorting/pack-factory'
 import { PackOrders } from '../../packages/order-sorting/pack-service'
-import { OrderSorting } from '../../packages/order-sorting/service'
 import { PickingSheets } from '../../packages/order-sorting/picking-service'
-import { ProductImages } from '../../packages/product-images/service'
-import { PackApiLabels } from '../../packages/order-sorting/pack-api-labels'
 import type { OrderRow } from '../../packages/order-sorting/rules'
-import { requiredRole } from '../../apps/api/src/access'
+import { OrderSorting } from '../../packages/order-sorting/service'
+import { ProductImages } from '../../packages/product-images/service'
 
 const databases: DatabaseSync[] = []
-afterEach(() => databases.splice(0).forEach((db) => db.close()))
+afterEach(() => {
+  for (const db of databases.splice(0)) db.close()
+})
 const device = {
   id: 'isolated',
   scope_json: JSON.stringify({
@@ -38,7 +40,9 @@ async function source(input: OrderRow[]) {
   s.getCell('A3').value = 'Warehouse: A1C5'
   s.getCell('A4').value = 'Shipout: 2026-11-17 16:00'
   s.getRow(6).values = ['Product title', 'SKU', 'FNSKU', 'Transfer Id', 'Units']
-  input.forEach((r, i) => (s.getRow(7 + i).values = r))
+  input.forEach((r, i) => {
+    s.getRow(7 + i).values = r
+  })
   return {
     requestId: crypto.randomUUID(),
     filename: 'orders.xlsx',
@@ -49,7 +53,12 @@ async function source(input: OrderRow[]) {
 async function setup() {
   const db = new DatabaseSync(':memory:')
   databases.push(db)
-  for (const f of ['0049_order_sorting', '0052_pack_orders', '0055_product_image_cache', '0075_pack_order_days'])
+  for (const f of [
+    '0049_order_sorting',
+    '0052_pack_orders',
+    '0055_product_image_cache',
+    '0075_pack_order_days',
+  ])
     db.exec(readFileSync(`migrations/${f}.sql`, 'utf8'))
   db.exec(
     "CREATE TABLE title_audit_store(singleton INTEGER PRIMARY KEY,seller TEXT); INSERT INTO title_audit_store VALUES(1,'seller')",

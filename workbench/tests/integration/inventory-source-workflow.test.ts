@@ -13,11 +13,14 @@ import {
   launchInventoryPatrol,
   type SourceDependencies,
 } from '../../packages/inventory-sync/source-jobs'
-import type { OpsBindings } from '../../packages/operations/model'
 import { sourceShardPlans, stageSourceShard } from '../../packages/inventory-sync/source-pages'
+import type { OpsBindings } from '../../packages/operations/model'
 import { inventory as readPartnerInventory } from '../../packages/partner-api/reads'
 import { objectKey } from '../../packages/remote-amazon/archive'
-import { remoteInventoryWorkflow, scheduleRemoteInventory } from '../../packages/remote-amazon/inventory-snapshot'
+import {
+  remoteInventoryWorkflow,
+  scheduleRemoteInventory,
+} from '../../packages/remote-amazon/inventory-snapshot'
 import { remoteU4Revision } from '../../packages/remote-amazon/performance'
 
 const now = Date.parse('2026-11-16T10:00:00Z')
@@ -127,12 +130,16 @@ function fixture() {
 it('publishes a U4 stock snapshot through the shared source workflow using only device reports and U4 orders', async () => {
   const f = fixture()
   try {
-    f.sqlite.exec(readFileSync('migrations/0069_captainbi_connection.sql','utf8'))
+    f.sqlite.exec(readFileSync('migrations/0069_captainbi_connection.sql', 'utf8'))
     f.sqlite.exec(`INSERT INTO captainbi_connection(singleton,nonce,ciphertext) VALUES(1,'fixture','fixture');
       INSERT INTO captainbi_stores(revision,id,seller,site_id,title,country,currency,active,channel_hash,channel_nonce,channel_ciphertext,discovery_attempt)
       VALUES('fixture',6535,'REMOTESELLER',1,'U4','US','USD',1,'fixture','fixture','fixture',1);`)
-    for (const file of ['0101_remote_amazon.sql','0102_remote_amazon_exports.sql','0104_remote_amazon_reads.sql'])
-      f.sqlite.exec(readFileSync('migrations/' + file,'utf8'))
+    for (const file of [
+      '0101_remote_amazon.sql',
+      '0102_remote_amazon_exports.sql',
+      '0104_remote_amazon_reads.sql',
+    ])
+      f.sqlite.exec(readFileSync('migrations/' + file, 'utf8'))
     f.sqlite.exec(`INSERT INTO remote_amazon_devices(id,token_hash,seller,marketplace,name,last_seen,protocol_version)
       VALUES('u4-device','fixture','REMOTESELLER','ATVPDKIKX0DER','Win10',${now},3);
       INSERT INTO remote_amazon_jobs(id,device_id,kind,status,created_at,window_start,window_end,order_basis,performance_sync)
@@ -140,33 +147,66 @@ it('publishes a U4 stock snapshot through the shared source workflow using only 
     const insert = f.sqlite.prepare(`INSERT INTO performance_order_lines
       (seller,connection_revision,order_id,item_id,purchased_at,updated_at,sku,title,quantity,status,cancelled,raw_json,observed_at)
       VALUES(?,?,'order','item','2026-11-15T18:00:00.000Z','2026-11-15T18:00:00.000Z',?,'title',1,'SHIPPED',0,'{}','2026-11-15T19:00:00.000Z')`)
-    insert.run('REMOTESELLER',remoteU4Revision,'U4-JIT')
-    insert.run('SELLER','u2-fixture','U2-JIT')
-    await configureInventorySource(f.DB,'admin',{enabled:true},now)
-    const run = await scheduleRemoteInventory(f.env,now)
+    insert.run('REMOTESELLER', remoteU4Revision, 'U4-JIT')
+    insert.run('SELLER', 'u2-fixture', 'U2-JIT')
+    await configureInventorySource(f.DB, 'admin', { enabled: true }, now)
+    const run = await scheduleRemoteInventory(f.env, now)
     expect(run).toMatch(/^remote-u4-inventory-patrol-/)
 
     vi.mocked(f.step.sleep).mockImplementation(async () => {
-      const task = f.sqlite.prepare("SELECT id,kind FROM remote_amazon_jobs WHERE device_id='u4-device' AND status='pending'").get() as { id:string; kind:string }
-      const content = task.kind === 'inventory'
-        ? 'sku\tafn-fulfillable-quantity\tstore\tfnsku\nU4-JIT\t3\tLow-Cost Store\tX000000004\nU4-JIT\t999\tMAIN\tX000000005\n'
-        : 'seller-sku\tstatus\topen-date\nU4-JIT\tActive\t2026-11-14T10:00:00Z\n'
-      f.objects.set(objectKey(task.id,'fixture'),content)
-      f.sqlite.prepare("UPDATE remote_amazon_jobs SET status='ready',report_id=?,report_hash='fixture',report_source_at='2026-11-16T09:59:00Z' WHERE id=?")
-        .run('AMAZON-' + task.kind,task.id)
+      const task = f.sqlite
+        .prepare(
+          "SELECT id,kind FROM remote_amazon_jobs WHERE device_id='u4-device' AND status='pending'",
+        )
+        .get() as { id: string; kind: string }
+      const content =
+        task.kind === 'inventory'
+          ? 'sku\tafn-fulfillable-quantity\tstore\tfnsku\nU4-JIT\t3\tLow-Cost Store\tX000000004\nU4-JIT\t999\tMAIN\tX000000005\n'
+          : 'seller-sku\tstatus\topen-date\nU4-JIT\tActive\t2026-11-14T10:00:00Z\n'
+      f.objects.set(objectKey(task.id, 'fixture'), content)
+      f.sqlite
+        .prepare(
+          "UPDATE remote_amazon_jobs SET status='ready',report_id=?,report_hash='fixture',report_source_at='2026-11-16T09:59:00Z' WHERE id=?",
+        )
+        .run('AMAZON-' + task.kind, task.id)
     })
-    await remoteInventoryWorkflow(f.env,run!,f.step)
-    const current = f.sqlite.prepare(`SELECT seller,connection_revision AS revision,inventory_count,listings_count,inventory_report
-      FROM inventory_source_runs WHERE id=? AND state='COMPLETE'`).get(run!)
-    expect(current).toMatchObject({seller:'REMOTESELLER',revision:remoteU4Revision,inventory_count:1,listings_count:1,inventory_report:'AMAZON-inventory'})
-    const stock = await readPartnerInventory(f.DB,{ seller:'REMOTESELLER',amazon_revision:remoteU4Revision }, 'U4-JIT')
-    expect(stock).toMatchObject({ item:{ sku:'U4-JIT',sellable:3,fnsku:'X000000004',listing_status:'active' } })
-    expect(f.sqlite.prepare("SELECT sku FROM inventory_source_qualifications WHERE seller='REMOTESELLER' AND ordered_generation IS NOT NULL").all())
-      .toEqual([{sku:'U4-JIT'}])
-    expect(f.sqlite.prepare("SELECT COUNT(*) AS n FROM inventory_source_current WHERE seller='SELLER'").get()).toMatchObject({n:0})
-    expect(f.sqlite.prepare('SELECT COUNT(*) AS n FROM inventory_automatic_generations').get()).toMatchObject({n:0})
+    await remoteInventoryWorkflow(f.env, run!, f.step)
+    const current = f.sqlite
+      .prepare(`SELECT seller,connection_revision AS revision,inventory_count,listings_count,inventory_report
+      FROM inventory_source_runs WHERE id=? AND state='COMPLETE'`)
+      .get(run!)
+    expect(current).toMatchObject({
+      seller: 'REMOTESELLER',
+      revision: remoteU4Revision,
+      inventory_count: 1,
+      listings_count: 1,
+      inventory_report: 'AMAZON-inventory',
+    })
+    const stock = await readPartnerInventory(
+      f.DB,
+      { seller: 'REMOTESELLER', amazon_revision: remoteU4Revision },
+      'U4-JIT',
+    )
+    expect(stock).toMatchObject({
+      item: { sku: 'U4-JIT', sellable: 3, fnsku: 'X000000004', listing_status: 'active' },
+    })
+    expect(
+      f.sqlite
+        .prepare(
+          "SELECT sku FROM inventory_source_qualifications WHERE seller='REMOTESELLER' AND ordered_generation IS NOT NULL",
+        )
+        .all(),
+    ).toEqual([{ sku: 'U4-JIT' }])
+    expect(
+      f.sqlite.prepare("SELECT COUNT(*) AS n FROM inventory_source_current WHERE seller='SELLER'").get(),
+    ).toMatchObject({ n: 0 })
+    expect(
+      f.sqlite.prepare('SELECT COUNT(*) AS n FROM inventory_automatic_generations').get(),
+    ).toMatchObject({ n: 0 })
     expect(f.client.create).not.toHaveBeenCalled()
-  } finally { f.sqlite.close() }
+  } finally {
+    f.sqlite.close()
+  }
 })
 
 it('defaults disabled and preserves first activation when interval or enablement changes', async () => {
@@ -313,19 +353,50 @@ it('materializes both reports once per SKU, including one-sided SKUs and FNSKU l
     CREATE TRIGGER report_update AFTER UPDATE OF sellable,listing_status ON inventory_source_rows
     BEGIN INSERT INTO report_updates VALUES(NEW.sku); END;`)
   f.client.download = async (kind, _bucket, key) => {
-    f.objects.set(key, kind === 'inventory'
-      ? 'sku\tafn-fulfillable-quantity\tstore\tfnsku\nB-JIT\t0\tLow-Cost Store\t\nA-J1T\t4\tLow-Cost Store\tX000000001\n'
-      : 'seller-sku\tstatus\topen-date\nC-JIT\tClosed\t\nA-J1T\tActive\t2026-11-15T10:00:00Z\n')
+    f.objects.set(
+      key,
+      kind === 'inventory'
+        ? 'sku\tafn-fulfillable-quantity\tstore\tfnsku\nB-JIT\t0\tLow-Cost Store\t\nA-J1T\t4\tLow-Cost Store\tX000000001\n'
+        : 'seller-sku\tstatus\topen-date\nC-JIT\tClosed\t\nA-J1T\tActive\t2026-11-15T10:00:00Z\n',
+    )
   }
   await f.store.begin('merged', 'SELLER', now, now, now - 180000)
   await inventoryPatrolWorkflow(f.env, 'merged', f.step, { client: f.client, orders: f.orders })
   expect(f.sqlite.prepare('SELECT sku FROM report_updates').all()).toEqual([])
-  expect(f.sqlite.prepare(`SELECT sku,sellable,listing_status,ordered,new_listing,
+  expect(
+    f.sqlite
+      .prepare(`SELECT sku,sellable,listing_status,ordered,new_listing,
     inventory_chunk IS NOT NULL AS inventory,listings_chunk IS NOT NULL AS listing
-    FROM inventory_source_rows ORDER BY sku`).all()).toEqual([
-    { sku: 'A-J1T', sellable: 4, listing_status: 'active', ordered: null, new_listing: 1, inventory: 1, listing: 1 },
-    { sku: 'B-JIT', sellable: 0, listing_status: 'unknown', ordered: 1, new_listing: 0, inventory: 1, listing: 0 },
-    { sku: 'C-JIT', sellable: null, listing_status: 'closed', ordered: null, new_listing: 0, inventory: 0, listing: 1 },
+    FROM inventory_source_rows ORDER BY sku`)
+      .all(),
+  ).toEqual([
+    {
+      sku: 'A-J1T',
+      sellable: 4,
+      listing_status: 'active',
+      ordered: null,
+      new_listing: 1,
+      inventory: 1,
+      listing: 1,
+    },
+    {
+      sku: 'B-JIT',
+      sellable: 0,
+      listing_status: 'unknown',
+      ordered: 1,
+      new_listing: 0,
+      inventory: 1,
+      listing: 0,
+    },
+    {
+      sku: 'C-JIT',
+      sellable: null,
+      listing_status: 'closed',
+      ordered: null,
+      new_listing: 0,
+      inventory: 0,
+      listing: 1,
+    },
   ])
   expect(f.sqlite.prepare('SELECT sku,fnsku FROM inventory_source_fnskus').all()).toEqual([
     { sku: 'A-J1T', fnsku: 'X000000001' },
@@ -343,7 +414,10 @@ it('replays joined batches without writes and only updates changed order evidenc
   const rows = Array.from({ length: 500 }, (_, n) => ({ sku: 'R' + n + '-JIT', sellable: 3 }))
   f.objects.set('inventory/chunk-0.json', JSON.stringify(rows))
   f.objects.set('inventory/chunk-1.json', JSON.stringify([{ sku: 'tail-JIT', sellable: 0 }]))
-  f.objects.set('listings/chunk-3.json', JSON.stringify([{ sku: 'R0-JIT', status: 'active', createdAt: now }]))
+  f.objects.set(
+    'listings/chunk-3.json',
+    JSON.stringify([{ sku: 'R0-JIT', status: 'active', createdAt: now }]),
+  )
   const pages = [
     { key: 'inventory', kind: 'inventory' as const, index: 0 },
     { key: 'inventory', kind: 'inventory' as const, index: 1 },
@@ -359,14 +433,21 @@ it('replays joined batches without writes and only updates changed order evidenc
   await stageSourceShard(f.env.ARCHIVE, f.store, 'r', pages)
   await stageSourceShard(f.env.ARCHIVE, f.store, 'r', pages)
   expect(f.sqlite.prepare('SELECT * FROM mutations').all()).toEqual([{ sku: 'tail-JIT' }])
-  expect(f.sqlite.prepare("SELECT ordered,new_listing,inventory_chunk,listings_chunk FROM inventory_source_rows WHERE sku='R0-JIT'").get())
-    .toEqual({ ordered: 1, new_listing: 1, inventory_chunk: 0, listings_chunk: 3 })
+  expect(
+    f.sqlite
+      .prepare(
+        "SELECT ordered,new_listing,inventory_chunk,listings_chunk FROM inventory_source_rows WHERE sku='R0-JIT'",
+      )
+      .get(),
+  ).toEqual({ ordered: 1, new_listing: 1, inventory_chunk: 0, listings_chunk: 3 })
   await f.store.ordered('r', ['R0-JIT'], 'page-1')
   await f.store.ordered('r', ['R0-JIT'], 'page-1')
   await f.store.ordered('r', ['R0-JIT'], 'page-2')
   expect(f.sqlite.prepare("SELECT count(*) n FROM mutations WHERE sku='R0-JIT'").get()).toEqual({ n: 2 })
   f.objects.set('inventory/chunk-1.json', JSON.stringify([rows[0]]))
-  await expect(stageSourceShard(f.env.ARCHIVE, f.store, 'r', pages)).rejects.toThrow('SOURCE_REPORT_COUNT_MISMATCH')
+  await expect(stageSourceShard(f.env.ARCHIVE, f.store, 'r', pages)).rejects.toThrow(
+    'SOURCE_REPORT_COUNT_MISMATCH',
+  )
   f.sqlite.close()
 })
 
@@ -378,7 +459,9 @@ it('finishes a pre-upgrade Workflow using its original report checkpoints', asyn
   await inventoryPatrolWorkflow(f.env, 'legacy', f.step, { client: f.client, orders: f.orders })
   expect(f.cache.has('source-stage-inventory-0')).toBe(true)
   expect(f.cache.has('source-stage-listings-0')).toBe(true)
-  expect(JSON.parse(f.objects.get('inventory-source/legacy/inventory/manifest.json')!).shards).toBeUndefined()
+  expect(
+    JSON.parse(f.objects.get('inventory-source/legacy/inventory/manifest.json')!).shards,
+  ).toBeUndefined()
   expect((await inventorySourceCandidates(f.DB)).generation).toBe('legacy')
   f.sqlite.close()
 })
@@ -441,7 +524,7 @@ it('keeps oversized shards on bounded per-page ingestion and retains both source
   const f = fixture()
   await f.store.begin('r', 'SELLER', now, now, now)
   await inventoryPatrolWorkflow(f.env, 'r', f.step, { client: f.client, orders: f.orders })
-  const parts = (['inventory', 'listings'] as const).map(kind => {
+  const parts = (['inventory', 'listings'] as const).map((kind) => {
     const key = 'inventory-source/r/' + kind
     return { kind, key, sourceAt: null, manifest: JSON.parse(f.objects.get(key + '/manifest.json')!) }
   })
@@ -449,7 +532,7 @@ it('keeps oversized shards on bounded per-page ingestion and retains both source
   parts[0].manifest.shards[shard].chars = 3 * 1024 * 1024
   const plan = sourceShardPlans(parts)[shard]
   expect(plan.join).toBe(false)
-  expect(plan.pages.map(p => p.kind)).toEqual(['inventory', 'listings'])
+  expect(plan.pages.map((p) => p.kind)).toEqual(['inventory', 'listings'])
   f.sqlite.close()
 })
 
@@ -464,15 +547,25 @@ it('pages across the J1T/JIT boundary and uses indexed SKU seeks after a cursor'
   const first = await inventorySourceCandidates(f.DB, { limit: 2 })
   const second = await inventorySourceCandidates(f.DB, { limit: 2, after: first.next })
   const third = await inventorySourceCandidates(f.DB, { limit: 2, after: second.next })
-  expect([...first.rows,...second.rows,...third.rows].map(r => r.sku))
-    .toEqual(['A-J1T','Z-J1T','A-JIT','B-JIT','Z-JIT'])
+  expect([...first.rows, ...second.rows, ...third.rows].map((r) => r.sku)).toEqual([
+    'A-J1T',
+    'Z-J1T',
+    'A-JIT',
+    'B-JIT',
+    'Z-JIT',
+  ])
   expect(third.next).toBeNull()
   const mixed = await inventorySourceCandidates(f.DB, { limit: 3, after: { channel: 'J1T', sku: 'B' } })
-  expect(mixed.rows.map(r => r.sku)).toEqual(['Z-J1T','A-JIT','B-JIT'])
-  for (const [channel, index] of [['J1T','inventory_source_rows_j1t'],['JIT','sqlite_autoindex_inventory_source_rows_1']]) {
-    const plan = f.sqlite.prepare(`EXPLAIN QUERY PLAN SELECT sku FROM inventory_source_rows
-      WHERE generation=? AND channel='${channel}' AND sku>? ORDER BY sku LIMIT 10`).all('r','A')
-    expect(plan.map(p => p.detail).join(' ')).toContain(index)
+  expect(mixed.rows.map((r) => r.sku)).toEqual(['Z-J1T', 'A-JIT', 'B-JIT'])
+  for (const [channel, index] of [
+    ['J1T', 'inventory_source_rows_j1t'],
+    ['JIT', 'sqlite_autoindex_inventory_source_rows_1'],
+  ]) {
+    const plan = f.sqlite
+      .prepare(`EXPLAIN QUERY PLAN SELECT sku FROM inventory_source_rows
+      WHERE generation=? AND channel='${channel}' AND sku>? ORDER BY sku LIMIT 10`)
+      .all('r', 'A')
+    expect(plan.map((p) => p.detail).join(' ')).toContain(index)
   }
   f.sqlite.close()
 })
@@ -498,19 +591,27 @@ it('previews completed historical orders at target five, ahead of new-only targe
   f.sqlite.close()
 })
 
-it.each(['FATAL', 'IN_PROGRESS'])('recovers a failed listings report without recreating inventory (%s)', async status => {
-  const f = fixture()
-  await f.store.begin('r', 'SELLER', now, now, now - 180000)
-  let listings = 0
-  f.client.create = vi.fn(async kind => kind === 'listings' && ++listings === 1 ? 'bad' : kind)
-  f.client.poll = vi.fn(async id => id === 'bad' ? { status, documentId: null, sourceAt: null }
-    : { status: 'DONE', documentId: id, sourceAt: '2026-11-16T09:59:00Z' })
-  for (let replay = 0; replay < 2; replay++)
-    await inventoryPatrolWorkflow(f.env, 'r', f.step, { client: f.client, orders: f.orders })
-  expect(f.client.create).toHaveBeenCalledTimes(3)
-  expect(f.sqlite.prepare('SELECT state FROM inventory_source_runs').get()).toEqual({ state: 'COMPLETE' })
-  f.sqlite.close()
-})
+it.each(['FATAL', 'IN_PROGRESS'])(
+  'recovers a failed listings report without recreating inventory (%s)',
+  async (status) => {
+    const f = fixture()
+    await f.store.begin('r', 'SELLER', now, now, now - 180000)
+    let listings = 0
+    f.client.create = vi.fn(async (kind) => (kind === 'listings' && ++listings === 1 ? 'bad' : kind))
+    f.client.poll = vi.fn(async (id) =>
+      id === 'bad'
+        ? { status, documentId: null, sourceAt: null }
+        : { status: 'DONE', documentId: id, sourceAt: '2026-11-16T09:59:00Z' },
+    )
+    for (let replay = 0; replay < 2; replay++)
+      await inventoryPatrolWorkflow(f.env, 'r', f.step, { client: f.client, orders: f.orders })
+    expect(f.client.create).toHaveBeenCalledTimes(3)
+    expect(f.sqlite.prepare('SELECT state FROM inventory_source_runs').get()).toEqual({
+      state: 'COMPLETE',
+    })
+    f.sqlite.close()
+  },
+)
 
 it.each(['FATAL', 'CANCELLED'])('never publishes %s reports', async (status) => {
   const f = fixture()
@@ -554,7 +655,9 @@ it('a malformed second report leaves the last published snapshot visible', async
     inventoryPatrolWorkflow(f.env, 'bad', f.step, { client: f.client, orders: f.orders }),
   ).rejects.toThrow(/SOURCE_/)
   expect((await inventorySourceCandidates(f.DB)).generation).toBe('good')
-  expect(f.sqlite.prepare("SELECT count(*) AS n FROM inventory_source_rows WHERE generation='bad'").get()).toEqual({ n: 0 })
+  expect(
+    f.sqlite.prepare("SELECT count(*) AS n FROM inventory_source_rows WHERE generation='bad'").get(),
+  ).toEqual({ n: 0 })
   expect(f.sqlite.prepare("SELECT state FROM inventory_source_runs WHERE id='bad'").get()).toMatchObject(
     { state: 'FAILED' },
   )

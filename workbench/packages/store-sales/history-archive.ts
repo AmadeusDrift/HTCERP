@@ -16,14 +16,28 @@ const dateOf = (time: number) => iso(time).slice(0, 10)
 const retry = { retries: { limit: 4, delay: '30 seconds' as const, backoff: 'exponential' as const } }
 const archiveDay = (seller: string, date: string) => `haul-sales-history/v1/${seller}/${date}`
 
-export async function archivedHaulWindowUnits(bucket: Pick<R2Bucket, 'get'>, seller: string, from: string, through: string) {
+export async function archivedHaulWindowUnits(
+  bucket: Pick<R2Bucket, 'get'>,
+  seller: string,
+  from: string,
+  through: string,
+) {
   const object = await bucket.get(archiveDay(seller, from.slice(0, 10)) + '/manifest.json')
   if (!object) return null
   const manifest = await object.json<{
-    version?: number; seller?: string; from?: string; windows?: { to: string; units: number }[]
+    version?: number
+    seller?: string
+    from?: string
+    windows?: { to: string; units: number }[]
   }>()
-  if (manifest?.version !== 1 || manifest.seller !== seller || manifest.from !== from || !Array.isArray(manifest.windows)) return null
-  const units = manifest.windows.find(window => window.to === through)?.units
+  if (
+    manifest?.version !== 1 ||
+    manifest.seller !== seller ||
+    manifest.from !== from ||
+    !Array.isArray(manifest.windows)
+  )
+    return null
+  const units = manifest.windows.find((window) => window.to === through)?.units
   return typeof units === 'number' && Number.isSafeInteger(units) && units >= 0 ? units : null
 }
 
@@ -32,8 +46,15 @@ export async function haulHistoryArchiveWorkflow(env: OpsBindings, step: Workflo
   if (!date || !throughDate) throw new Error('Invalid Haul history archive ID')
   const fromMs = atCutoff(date)
   const limit = atCutoff(throughDate)
-  if (!Number.isFinite(fromMs) || !Number.isFinite(limit) || dateOf(fromMs) !== date ||
-    dateOf(limit) !== throughDate || fromMs >= limit || limit > Date.now() || limit - fromMs > 732 * dayMs) {
+  if (
+    !Number.isFinite(fromMs) ||
+    !Number.isFinite(limit) ||
+    dateOf(fromMs) !== date ||
+    dateOf(limit) !== throughDate ||
+    fromMs >= limit ||
+    limit > Date.now() ||
+    limit - fromMs > 732 * dayMs
+  ) {
     throw new Error('Invalid Haul history archive range')
   }
   const from = iso(fromMs)
@@ -41,17 +62,34 @@ export async function haulHistoryArchiveWorkflow(env: OpsBindings, step: Workflo
   const identity = await step.do('resolve-seller', retry, async () => {
     const { identity: resolved } = await sourceConnection(env)
     const seriesKey = `haul-sales-history/v1/series/${series}.json`
-    await env.ARCHIVE.put(seriesKey, JSON.stringify({ identity: resolved, throughDate }), { onlyIf: { etagDoesNotMatch: '*' } })
-    const record = await (await env.ARCHIVE.get(seriesKey))?.json<{ identity: SourceIdentity; throughDate: string }>()
-    if (record?.throughDate !== throughDate || record.identity.seller !== resolved.seller ||
-      record.identity.revision !== resolved.revision) throw new Error('Haul history series connection changed')
+    await env.ARCHIVE.put(seriesKey, JSON.stringify({ identity: resolved, throughDate }), {
+      onlyIf: { etagDoesNotMatch: '*' },
+    })
+    const record = await (await env.ARCHIVE.get(seriesKey))?.json<{
+      identity: SourceIdentity
+      throughDate: string
+    }>()
+    if (
+      record?.throughDate !== throughDate ||
+      record.identity.seller !== resolved.seller ||
+      record.identity.revision !== resolved.revision
+    )
+      throw new Error('Haul history series connection changed')
     return resolved
   })
   const prefix = archiveDay(identity.seller, date)
   const manifestKey = prefix + '/manifest.json'
-  const exists = await step.do('check-completed-day', retry, async () => !!(await env.ARCHIVE.head(manifestKey)))
+  const exists = await step.do(
+    'check-completed-day',
+    retry,
+    async () => !!(await env.ARCHIVE.head(manifestKey)),
+  )
   if (!exists) {
-    let rows = 0, units = 0, missingSku = 0, cancelledUnits = 0, excludedOrders = 0
+    let rows = 0,
+      units = 0,
+      missingSku = 0,
+      cancelledUnits = 0,
+      excludedOrders = 0
     const windowUnits = salesCutoffs.map(() => 0)
     let pageToken: string | null = null
     const seen = new Set<string>()
@@ -69,7 +107,10 @@ export async function haulHistoryArchiveWorkflow(env: OpsBindings, step: Workflo
           try {
             raw = await client.performanceOrders(from, through, 'created', token ?? undefined)
           } catch (error) {
-            if (error instanceof PublicError && ['SOURCE_THROTTLED', 'SOURCE_RATE_LIMIT'].includes(error.code))
+            if (
+              error instanceof PublicError &&
+              ['SOURCE_THROTTLED', 'SOURCE_RATE_LIMIT'].includes(error.code)
+            )
               return { wait: Math.max(30, Math.ceil(error.retryAfterSeconds ?? 60) + 1) }
             throw error
           }
@@ -82,19 +123,29 @@ export async function haulHistoryArchiveWorkflow(env: OpsBindings, step: Workflo
           }
           const lines = [...unique.values()]
           if (lines.length) {
-            const text = lines.map(line => JSON.stringify(line)).join('\n') + '\n'
+            const text = lines.map((line) => JSON.stringify(line)).join('\n') + '\n'
             const blob = new Blob([text])
-            const compressed = await new Response(blob.stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer()
-            await env.ARCHIVE.put(key, compressed, { httpMetadata: { contentType: 'application/x-ndjson', contentEncoding: 'gzip' } })
+            const compressed = await new Response(
+              blob.stream().pipeThrough(new CompressionStream('gzip')),
+            ).arrayBuffer()
+            await env.ARCHIVE.put(key, compressed, {
+              httpMetadata: { contentType: 'application/x-ndjson', contentEncoding: 'gzip' },
+            })
           }
           return {
-            nextToken: parsed.nextToken, lineIds: [...unique.keys()], rows: lines.length, excludedOrders: parsed.excludedOrders,
+            nextToken: parsed.nextToken,
+            lineIds: [...unique.keys()],
+            rows: lines.length,
+            excludedOrders: parsed.excludedOrders,
             units: lines.reduce((sum, line) => sum + line.quantity, 0),
-            missingSku: lines.filter(line => !line.sku).length,
+            missingSku: lines.filter((line) => !line.sku).length,
             cancelledUnits: lines.reduce((sum, line) => sum + (line.cancelled ? line.quantity : 0), 0),
-            windowUnits: salesCutoffs.map(hours => {
+            windowUnits: salesCutoffs.map((hours) => {
               const cutoff = iso(fromMs + hours * hourMs)
-              return lines.reduce((sum, line) => sum + (line.purchasedAt < cutoff ? line.quantity : 0), 0)
+              return lines.reduce(
+                (sum, line) => sum + (line.purchasedAt < cutoff ? line.quantity : 0),
+                0,
+              )
             }),
           }
         })
@@ -110,7 +161,9 @@ export async function haulHistoryArchiveWorkflow(env: OpsBindings, step: Workflo
         missingSku += result.missingSku
         cancelledUnits += result.cancelledUnits
         excludedOrders += result.excludedOrders
-        windowUnits.forEach((_, index) => { windowUnits[index] += result.windowUnits[index] })
+        windowUnits.forEach((_, index) => {
+          windowUnits[index] += result.windowUnits[index]
+        })
         if (result.rows) pages.push(key)
         break
       }
@@ -122,12 +175,30 @@ export async function haulHistoryArchiveWorkflow(env: OpsBindings, step: Workflo
     }
     await step.do('publish-day-manifest', retry, async () => {
       await sourceConnection(env, identity)
-      await env.ARCHIVE.put(manifestKey, JSON.stringify({
-        version: 1, seller: identity.seller, marketplace: 'ATVPDKIKX0DER', program: 'AMAZON_HAUL',
-        source: 'amazon-orders-v2026-01-01', from, through, rows, units, missingSku, cancelledUnits, excludedOrders, pages,
-        windows: salesCutoffs.map((hours, index) => ({ to: iso(fromMs + hours * hourMs), units: windowUnits[index] })),
-        archivedAt: new Date().toISOString(),
-      }), { onlyIf: { etagDoesNotMatch: '*' }, httpMetadata: { contentType: 'application/json' } })
+      await env.ARCHIVE.put(
+        manifestKey,
+        JSON.stringify({
+          version: 1,
+          seller: identity.seller,
+          marketplace: 'ATVPDKIKX0DER',
+          program: 'AMAZON_HAUL',
+          source: 'amazon-orders-v2026-01-01',
+          from,
+          through,
+          rows,
+          units,
+          missingSku,
+          cancelledUnits,
+          excludedOrders,
+          pages,
+          windows: salesCutoffs.map((hours, index) => ({
+            to: iso(fromMs + hours * hourMs),
+            units: windowUnits[index],
+          })),
+          archivedAt: new Date().toISOString(),
+        }),
+        { onlyIf: { etagDoesNotMatch: '*' }, httpMetadata: { contentType: 'application/json' } },
+      )
     })
   }
   if (fromMs + dayMs < limit) {
@@ -136,7 +207,9 @@ export async function haulHistoryArchiveWorkflow(env: OpsBindings, step: Workflo
       try {
         await env.RUNNER.create({ id: next, params: { runId: next } })
       } catch (error) {
-        const existing = await env.RUNNER.get(next).then(instance => instance.status()).catch(() => null)
+        const existing = await env.RUNNER.get(next)
+          .then((instance) => instance.status())
+          .catch(() => null)
         if (!existing) throw error
       }
     })

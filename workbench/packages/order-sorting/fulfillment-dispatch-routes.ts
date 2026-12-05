@@ -10,16 +10,23 @@ export function createFulfillmentDispatchRoutes(routes = new Hono<AppEnv>()) {
     c.json(await new FulfillmentDispatch(c.env).history(c.req.param('date'))),
   )
   routes.post('/days/:date/dispatch', async (c) =>
-    c.json(await new FulfillmentDispatch(c.env).start(c.req.param('date'), await c.req.json(), c.var.actor.email), 202),
+    c.json(
+      await new FulfillmentDispatch(c.env).start(
+        c.req.param('date'),
+        await c.req.json(),
+        c.var.actor.email,
+      ),
+      202,
+    ),
   )
   routes.post('/days/:date/dispatch/skip', async (c) =>
     c.json(await new FulfillmentDispatch(c.env).skip(c.req.param('date'), await c.req.json())),
   )
-  routes.get('/dispatch-files/:id', (c) =>
-    new FulfillmentDispatch(c.env).file(c.req.param('id')),
-  )
+  routes.get('/dispatch-files/:id', (c) => new FulfillmentDispatch(c.env).file(c.req.param('id')))
   routes.get('/dispatch-images/:sku', (c) =>
-    new FulfillmentDispatch(c.env).thumbnail(c.req.param('sku'), task => c.executionCtx.waitUntil(task)),
+    new FulfillmentDispatch(c.env).thumbnail(c.req.param('sku'), (task) =>
+      c.executionCtx.waitUntil(task),
+    ),
   )
   return routes
 }

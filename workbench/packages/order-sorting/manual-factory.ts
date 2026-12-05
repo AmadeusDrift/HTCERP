@@ -59,7 +59,11 @@ export class ManualFactory {
 }
 
 function fileStatus({
-  state, labelGroups, pickingGroups, labelError, pickingError,
+  state,
+  labelGroups,
+  pickingGroups,
+  labelError,
+  pickingError,
 }: OrderOutputBatch): ManualFactoryStatus {
   return { state, labelGroups, pickingGroups, labelError, pickingError }
 }

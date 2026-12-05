@@ -16,29 +16,49 @@ test('管理员必须先试发成功，再确认切换侵权提醒接收群', as
     const { origin, pathname } = new URL(request.url())
     if (origin !== new URL(baseURL!).origin) return route.abort()
     if (!pathname.startsWith('/api/')) return route.continue()
-    if (pathname === '/api/rpc/session') return route.fulfill({
-      json: { json: { id: 'admin', username: '预览管理员', role: 'admin', local: false } },
-    })
-    if (pathname === '/api/me/preferences') return route.fulfill({ json: { view: 'table', presets: [] } })
-    if (pathname === servicePath) return route.fulfill({
-      json: { groups: [
-        { id: 'test', name: '测试群', webhookKey: 'trial' },
-        ...(formalCreated ? [{ id: 'formal', name: '正式群', webhookKey: null, webhookHint: '2222' }] : []),
-      ].map((group) => ({
-        ...group,
-        status: current === group.id ? 'active' : 'test',
-        services: current === group.id ? ['infringement'] : [],
-      })) },
-    })
-    if (pathname === `${targetPath}/members` && request.method() === 'GET') return route.fulfill({
-      json: { members: [
-        { accountId: 'peter', name: 'Peter', userid: 'peter', enabled: peterEnabled },
-        { accountId: 'disabled', name: '停用账号', userid: 'disabled', enabled: false },
-      ] },
-    })
-    if (pathname === `${targetPath}/deliveries`) return route.fulfill({
-      json: { deliveries: [{ id: String(trialId), phase: 'image', status, error: status === 'failed' ? '模拟主图发送失败' : null }] },
-    })
+    if (pathname === '/api/rpc/session')
+      return route.fulfill({
+        json: { json: { id: 'admin', username: '预览管理员', role: 'admin', local: false } },
+      })
+    if (pathname === '/api/me/preferences')
+      return route.fulfill({ json: { view: 'table', presets: [] } })
+    if (pathname === servicePath)
+      return route.fulfill({
+        json: {
+          groups: [
+            { id: 'test', name: '测试群', webhookKey: 'trial' },
+            ...(formalCreated
+              ? [{ id: 'formal', name: '正式群', webhookKey: null, webhookHint: '2222' }]
+              : []),
+          ].map((group) => ({
+            ...group,
+            status: current === group.id ? 'active' : 'test',
+            services: current === group.id ? ['infringement'] : [],
+          })),
+        },
+      })
+    if (pathname === `${targetPath}/members` && request.method() === 'GET')
+      return route.fulfill({
+        json: {
+          members: [
+            { accountId: 'peter', name: 'Peter', userid: 'peter', enabled: peterEnabled },
+            { accountId: 'disabled', name: '停用账号', userid: 'disabled', enabled: false },
+          ],
+        },
+      })
+    if (pathname === `${targetPath}/deliveries`)
+      return route.fulfill({
+        json: {
+          deliveries: [
+            {
+              id: String(trialId),
+              phase: 'image',
+              status,
+              error: status === 'failed' ? '模拟主图发送失败' : null,
+            },
+          ],
+        },
+      })
     if (request.method() !== 'POST') return route.abort()
     writes.push({ path: pathname, body: request.postDataJSON() })
     if (pathname === `${servicePath}/groups`) {
@@ -61,7 +81,10 @@ test('管理员必须先试发成功，再确认切换侵权提醒接收群', as
   })
 
   await page.goto('/settings?tab=notifications')
-  await expect(page.getByRole('button', { name: '侵权提醒', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByRole('button', { name: '侵权提醒', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
   const receiving = page.getByRole('heading', { name: '当前接收群' }).locator('..').locator('..')
   await expect(receiving).toContainText('测试群')
   await expect(page.getByText('没有可切换的群。', { exact: false })).toBeVisible()
@@ -106,8 +129,14 @@ test('管理员必须先试发成功，再确认切换侵权提醒接收群', as
   expect(writes).toEqual([
     { path: `${servicePath}/groups`, body: { name: '正式群', webhookUrl, enabled: true } },
     { path: `${targetPath}/members`, body: { accountId: 'peter', enabled: true } },
-    { path: `${targetPath}/trial`, body: { service: 'infringement', accountId: 'peter', sku: 'HUC.FXJP-HEI-JIT-02618' } },
-    { path: `${targetPath}/trial`, body: { service: 'infringement', accountId: 'peter', sku: 'HUC.FXJP-HEI-JIT-02618' } },
+    {
+      path: `${targetPath}/trial`,
+      body: { service: 'infringement', accountId: 'peter', sku: 'HUC.FXJP-HEI-JIT-02618' },
+    },
+    {
+      path: `${targetPath}/trial`,
+      body: { service: 'infringement', accountId: 'peter', sku: 'HUC.FXJP-HEI-JIT-02618' },
+    },
     { path: `${servicePath}/services/infringement`, body: { groupId: 'formal' } },
   ])
 })

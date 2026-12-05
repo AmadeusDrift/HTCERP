@@ -47,9 +47,19 @@ export async function cachedPlan(
   const ids = await categoryIds(db, s)
   if (input.preset === 'potential') {
     const report = await potentialProducts(db, job.created_at, 1, 5)
-    return { summary: '按团队新品预设完成库存商品评估，共 ' + report.total + ' 件候选。',
-      result: { preset: 'potential', categoryIds: ids, focus: [], sampled: report.total, matched: report.total,
-        examples: report.items, plannedMaxDataPoints: s.pageLimit * 10, plannedMaxAiMicros: 0 } }
+    return {
+      summary: '按团队新品预设完成库存商品评估，共 ' + report.total + ' 件候选。',
+      result: {
+        preset: 'potential',
+        categoryIds: ids,
+        focus: [],
+        sampled: report.total,
+        matched: report.total,
+        examples: report.items,
+        plannedMaxDataPoints: s.pageLimit * 10,
+        plannedMaxAiMicros: 0,
+      },
+    }
   }
   let target = input.productId
     ? await db
@@ -133,7 +143,12 @@ export async function cachedPlan(
   const aggregate = s.tiers
     .map(
       (_, i) =>
-        'SUM(CASE WHEN '+tierVolume+'>=?' + (i ? ' AND '+tierVolume+'<?' : '') + ' THEN 1 ELSE 0 END) AS t' + i,
+        'SUM(CASE WHEN ' +
+        tierVolume +
+        '>=?' +
+        (i ? ' AND ' + tierVolume + '<?' : '') +
+        ' THEN 1 ELSE 0 END) AS t' +
+        i,
     )
     .join(',')
   const cutoffs = s.tiers.flatMap((v, i) => (i ? [v, s.tiers[i - 1]] : [v]))
@@ -168,7 +183,9 @@ export async function cachedPlan(
         (batchResearch ? ',variants_json' : '') +
         ' FROM products WHERE ' +
         where +
-        ' AND '+tierVolume+'>=? ORDER BY total_sold DESC,id LIMIT 5',
+        ' AND ' +
+        tierVolume +
+        '>=? ORDER BY total_sold DESC,id LIMIT 5',
     )
     .bind(...binds, s.tiers[s.tiers.length - 1])
     .all<Record<string, unknown>>()

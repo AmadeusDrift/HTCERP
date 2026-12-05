@@ -1,8 +1,8 @@
+import type { CustomTerm } from './catalog'
 import dictionary from './dictionary.json'
 import podSupplement from './pod-supplement.json'
 import shirtThemes from './reviewed-shirt-themes.json'
 import verifiedAliases from './verified-ip-aliases.json'
-import type { CustomTerm } from './catalog'
 
 export const version = 'US-v0.3-r8'
 export const verdicts = ['通过', '建议改写', '重点提醒', '冲突'] as const
@@ -29,7 +29,13 @@ type TermInfo = {
 }
 const index = new Map<string, TermInfo>()
 let longest = 1
-function add(term: string, name?: string, family?: string, rule?: string, context?: TermInfo['context']) {
+function add(
+  term: string,
+  name?: string,
+  family?: string,
+  rule?: string,
+  context?: TermInfo['context'],
+) {
   const parts = tokens(normalize(term)).map((m) => m[0])
   if (!parts.length) return
   const key = parts.join(' ')
@@ -59,7 +65,12 @@ function initialize() {
     add(name, name, name, requiresContext ? '结合上下文' : '提示复核', context)
   }
   for (const { name, family, aliases, contextTerms } of verifiedAliases) {
-    const context = contextTerms?.map((term) => ` ${tokens(normalize(term)).map((m) => m[0]).join(' ')} `)
+    const context = contextTerms?.map(
+      (term) =>
+        ` ${tokens(normalize(term))
+          .map((m) => m[0])
+          .join(' ')} `,
+    )
     for (const alias of [name, ...aliases])
       add(alias, name, family, context ? '结合上下文' : '提示复核', context)
   }
@@ -80,13 +91,26 @@ const descriptions = [
   /\b(?:in the|in your|or other|home or office|indoor or outdoor)\b/gi,
 ]
 // Only explain the matched occurrence. Names elsewhere in the same title are still checked.
-const motifs = new Set(('cat ghost daisy coastal fern angel blossom iris tiger eagle lemon reef canyon swan bison bluebird goat owl zebra harvest raven crescent phoenix poppy calf husky hummingbird dove calico retriever crane rocky seashell wave mosaic silhouette willow giraffe bulldog boathouse pumpkin deer jellyfish goldfish white_cat').split(' ').map(x => x.replace('_',' ')))
-const decor = /\b(?:coasters?|decor|pattern|printed|magnets?|suncatcher|canvas|posters?|wall art|trivet|doormat|bath mat|tapestry|sign|stickers?|garden stake|planter|sculpture|ornament)\b/i
-const usagePhrases = /\b(?:cat silhouette|halloween ghost|rock guitar|rock music|rock formation|coastal crab|tree of life|still life|sea life|surface protection|flat surface|smooth surface|surface of|e[- ]reader|hook (?:&|and) loop|hong kong|frozen (?:lake|pond|river)|apple (?:tea|farm|cup|bread|tree|pie)|tangled (?:green|smoke)|dove of peace|white dove|stay wild|wild flowers?|dragon red wings)\b/gi
+const motifs = new Set(
+  'cat ghost daisy coastal fern angel blossom iris tiger eagle lemon reef canyon swan bison bluebird goat owl zebra harvest raven crescent phoenix poppy calf husky hummingbird dove calico retriever crane rocky seashell wave mosaic silhouette willow giraffe bulldog boathouse pumpkin deer jellyfish goldfish white_cat'
+    .split(' ')
+    .map((x) => x.replace('_', ' ')),
+)
+const decor =
+  /\b(?:coasters?|decor|pattern|printed|magnets?|suncatcher|canvas|posters?|wall art|trivet|doormat|bath mat|tapestry|sign|stickers?|garden stake|planter|sculpture|ornament)\b/i
+const usagePhrases =
+  /\b(?:cat silhouette|halloween ghost|rock guitar|rock music|rock formation|coastal crab|tree of life|still life|sea life|surface protection|flat surface|smooth surface|surface of|e[- ]reader|hook (?:&|and) loop|hong kong|frozen (?:lake|pond|river)|apple (?:tea|farm|cup|bread|tree|pie)|tangled (?:green|smoke)|dove of peace|white dove|stay wild|wild flowers?|dragon red wings)\b/gi
 const reviewedLamp = '1pc mini genie aladdin lamp incense burner,home decor, idea'
-const vehicleContext = /\b(?:automotive|auto parts|car models?|motor vehicles?|(?:car|truck|vehicle|suv) floor mats?|brake pads?|wheel hubs?|engine parts?|headlights?)\b|汽车配件|车型/i
-const weakDescriptors = new Set(('art black pink gold tan idea ideal style tin stained_glass soft tapestry classic easy pouch strap gift heat arch flip ' +
-  'leaf pumpkin owl hummingbird in or the at be half full extra').split(' ').map(s => s.replace('_', ' ')))
+const vehicleContext =
+  /\b(?:automotive|auto parts|car models?|motor vehicles?|(?:car|truck|vehicle|suv) floor mats?|brake pads?|wheel hubs?|engine parts?|headlights?)\b|汽车配件|车型/i
+const weakDescriptors = new Set(
+  (
+    'art black pink gold tan idea ideal style tin stained_glass soft tapestry classic easy pouch strap gift heat arch flip ' +
+    'leaf pumpkin owl hummingbird in or the at be half full extra'
+  )
+    .split(' ')
+    .map((s) => s.replace('_', ' ')),
+)
 export function buildInspector(custom: CustomTerm[]) {
   initialize()
   const extra = new Map<string, TermInfo>()
@@ -115,11 +139,14 @@ export function inspectTitle(title: string, extra = new Map<string, TermInfo>(),
     keys = parts.map((m) => normalize(m[0])),
     hits: Hit[] = []
   const titleKey = ` ${keys.join(' ')} `
-  const spans = [...descriptions, usagePhrases].flatMap(pattern => Array.from(title.matchAll(pattern), m => [m.index!, m.index! + m[0].length]))
-  const shirt = /^(Men's Cotton Blend T-Shirt,\s*)([\w -]+?)\s+Crew Neck Short Sleeve Shirt(?: Black)?$/i.exec(title)
+  const spans = [...descriptions, usagePhrases].flatMap((pattern) =>
+    Array.from(title.matchAll(pattern), (m) => [m.index!, m.index! + m[0].length]),
+  )
+  const shirt =
+    /^(Men's Cotton Blend T-Shirt,\s*)([\w -]+?)\s+Crew Neck Short Sleeve Shirt(?: Black)?$/i.exec(title)
   const theme = shirt?.[2].toLowerCase()
-  const reviewedTerms = theme && Object.hasOwn(shirtThemes, theme)
-    ? shirtThemes[theme as keyof typeof shirtThemes] : []
+  const reviewedTerms =
+    theme && Object.hasOwn(shirtThemes, theme) ? shirtThemes[theme as keyof typeof shirtThemes] : []
   let verdict: Verdict = '通过'
   for (let i = 0; i < parts.length; i++) {
     for (let stop = Math.min(parts.length, i + (limit ?? longest)); stop > i; stop--) {
@@ -132,7 +159,8 @@ export function inspectTitle(title: string, extra = new Map<string, TermInfo>(),
         after = normalize(title.slice(end)),
         term = title.slice(start, end)
       const claimed = /\b(?:official|licensed|genuine|authentic)\s+$/.test(before)
-      const sourceCue = claimed || /\b(?:by|brand|from)\s*[:=-]?\s*$/.test(before) || /^\s*(?:[®™]|brand\b)/.test(after)
+      const sourceCue =
+        claimed || /\b(?:by|brand|from)\s*[:=-]?\s*$/.test(before) || /^\s*(?:[®™]|brand\b)/.test(after)
       if (Array.isArray(item.context)) {
         if (!item.context.some((term) => titleKey.includes(term))) continue
       } else if (item.context && !sourceCue && !(item.context === 'vehicle' && hasVehicleContext)) {
@@ -140,41 +168,73 @@ export function inspectTitle(title: string, extra = new Map<string, TermInfo>(),
       }
       if (!extra.has(key) && !sourceCue) {
         // "Goat Crew" can cross from the theme "Karate Goat" into the collar specification.
-        if (shirt && reviewedTerms.includes(key) && start >= shirt[1].length &&
-            (end <= shirt[1].length + shirt[2].length || key === 'goat crew')) {
+        if (
+          shirt &&
+          reviewedTerms.includes(key) &&
+          start >= shirt[1].length &&
+          (end <= shirt[1].length + shirt[2].length || key === 'goat crew')
+        ) {
           i = stop - 1
           break
         }
-        const ordinaryPhrase = (key === 'cat' && /\bflower[ -]+$/.exec(before)) ||
+        const ordinaryPhrase =
+          (key === 'cat' && /\bflower[ -]+$/.exec(before)) ||
           (key === 'up' && /\bnever[ -]+give[ -]+$/.exec(before))
-        if (ordinaryPhrase && !/\b(?:official|licensed|genuine|authentic|by|brand|from)\s*[:=-]?\s*$/.test(before.slice(0, ordinaryPhrase.index))) {
+        if (
+          ordinaryPhrase &&
+          !/\b(?:official|licensed|genuine|authentic|by|brand|from)\s*[:=-]?\s*$/.test(
+            before.slice(0, ordinaryPhrase.index),
+          )
+        ) {
           i = stop - 1
           break
         }
-        const modelCode = /^[a-z]{1,3}$/.test(key) && (/^[-_](?:jit[-_])?\d/.test(after) || /\d[-_]$/.test(before) && /^[-_]\w/.test(after))
-        const motif = motifs.has(key) && !item.priority && decor.test(title) && !/\b(?:boots?|footwear|workwear|tools?|equipment|excavator)\b/i.test(title)
-        const compatible = key === 'crocs' && /\bshoe (?:charms?|decorations?)\s+(?:for|compatible with|intended for|that fit)\s+$/.test(before)
-        const reviewed = ['aladdin','genie'].includes(key) && normalize(title.trim()) === reviewedLamp
-        if (modelCode && !item.priority || motif || compatible || reviewed) {
+        const modelCode =
+          /^[a-z]{1,3}$/.test(key) &&
+          (/^[-_](?:jit[-_])?\d/.test(after) || (/\d[-_]$/.test(before) && /^[-_]\w/.test(after)))
+        const motif =
+          motifs.has(key) &&
+          !item.priority &&
+          decor.test(title) &&
+          !/\b(?:boots?|footwear|workwear|tools?|equipment|excavator)\b/i.test(title)
+        const compatible =
+          key === 'crocs' &&
+          /\bshoe (?:charms?|decorations?)\s+(?:for|compatible with|intended for|that fit)\s+$/.test(
+            before,
+          )
+        const reviewed = ['aladdin', 'genie'].includes(key) && normalize(title.trim()) === reviewedLamp
+        if ((modelCode && !item.priority) || motif || compatible || reviewed) {
           i = stop - 1
           break
         }
       }
-      const descriptive = spans.some(([a,b]) => a <= start && end <= b)
-      if (!extra.has(key) && !item.priority && descriptive && (!claimed || (key === 'style' && /\bauthentic\s+$/.test(before)))) {
+      const descriptive = spans.some(([a, b]) => a <= start && end <= b)
+      if (
+        !extra.has(key) &&
+        !item.priority &&
+        descriptive &&
+        (!claimed || (key === 'style' && /\bauthentic\s+$/.test(before)))
+      ) {
         i = stop - 1
         break
       }
       // Suppress descriptive tokens only in context. Explicit operator rules and source claims win.
       if (!extra.has(key) && !/\b(?:official|licensed|genuine|authentic)\s+$/.test(before)) {
-        const attribute = !item.priority && (
-          (key === 's' && /['’]$/.test(before)) ||
-          (/^colou?rs?$/.test(key) && /\d+\s*$/.test(before)) ||
-          (key === 'up' && /\bblow[ -]+$/.test(before) && /\bcostumes?\b/i.test(title)) ||
-          (key === 'style' && /\bbutton\s+$/.test(before)) ||
-          (!item.names.size && /^\d+$/.test(key) && (/[.,-]\s*$/.test(before) || /^[-.,]/.test(after) || /^\s*(?:cm|mm|years?|months?|inch(?:es)?)\b/.test(after)))
-        )
-        if (attribute) { i = stop - 1; break }
+        const attribute =
+          !item.priority &&
+          ((key === 's' && /['’]$/.test(before)) ||
+            (/^colou?rs?$/.test(key) && /\d+\s*$/.test(before)) ||
+            (key === 'up' && /\bblow[ -]+$/.test(before) && /\bcostumes?\b/i.test(title)) ||
+            (key === 'style' && /\bbutton\s+$/.test(before)) ||
+            (!item.names.size &&
+              /^\d+$/.test(key) &&
+              (/[.,-]\s*$/.test(before) ||
+                /^[-.,]/.test(after) ||
+                /^\s*(?:cm|mm|years?|months?|inch(?:es)?)\b/.test(after))))
+        if (attribute) {
+          i = stop - 1
+          break
+        }
       }
       let v: Verdict = '冲突',
         reason = '名称命中，标题不足以确认其用途。'
@@ -207,7 +267,10 @@ export function inspectTitle(title: string, extra = new Map<string, TermInfo>(),
         v = '重点提醒'
         reason = '标题声称官方、授权或原厂来源。'
       } else if (item.families.size > 1 || item.ambiguous) {
-        reason = key === 'stitch' ? 'Stitch 可指针法或角色。请核对商品图案是否使用角色形象。' : term + ' 有普通释义或多个品牌／IP 归属，请核对是否用作品牌或角色名。'
+        reason =
+          key === 'stitch'
+            ? 'Stitch 可指针法或角色。请核对商品图案是否使用角色形象。'
+            : term + ' 有普通释义或多个品牌／IP 归属，请核对是否用作品牌或角色名。'
       } else if (
         /^\s*(?:[\w.-]+\s+){0,3}(?:case|cover|charger|filter|adapter|protector|replacement band|lid)\b/i.test(
           after,
@@ -228,9 +291,16 @@ export function inspectTitle(title: string, extra = new Map<string, TermInfo>(),
       }
       // A federal word mark alone is weak evidence for common attributes within a longer title.
       // Preserve possible source use at the beginning, explicit brand cues, and curated identities.
-      if (v === '冲突' && !extra.has(key) && !item.names.size && start > 0 &&
-          !claimed && !/\b(?:brand|by|from)\s*[:=-]?\s*$/.test(before) && !/^\s*(?:[®™]|brand\b)/.test(after) &&
-          (weakDescriptors.has(key) || /^[a-z]$|^\d+(?:x\d+)?$/.test(key))) {
+      if (
+        v === '冲突' &&
+        !extra.has(key) &&
+        !item.names.size &&
+        start > 0 &&
+        !claimed &&
+        !/\b(?:brand|by|from)\s*[:=-]?\s*$/.test(before) &&
+        !/^\s*(?:[®™]|brand\b)/.test(after) &&
+        (weakDescriptors.has(key) || /^[a-z]$|^\d+(?:x\d+)?$/.test(key))
+      ) {
         i = stop - 1
         break
       }

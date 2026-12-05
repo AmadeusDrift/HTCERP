@@ -3,22 +3,32 @@ import { z } from 'zod'
 import { AmazonUS } from '../amazon/adapter'
 import { sourceConnection } from '../inventory-sync/source'
 import type { OpsBindings } from '../operations/model'
-import { remotePerformanceIdentity,remotePerformanceState } from '../remote-amazon/performance'
+import { remotePerformanceIdentity, remotePerformanceState } from '../remote-amazon/performance'
 import { remoteWorkflowRead } from '../remote-amazon/read-workflow'
 import { matchSkuTeam, salesSkuTeamPrefixes } from './team-rules'
 
 const dayMs = 86400000
 type Product = 'shirt' | 'frame'
 const policies = {
-  shirt: { label: 'T恤', prefix: 'reports/c-team-shirt-fba/shipped-v2/', globs: ['HUC.TX-BLACK-*', 'HUBTX-BLACK-*'] },
-  frame: { label: '三联帆布内框画 1624', prefix: 'reports/c-team-frame-fba/shipped-v1/', globs: ['HUC.SLNKH-1624-*', 'HUC.SLNKFBH-1624-*'] },
+  shirt: {
+    label: 'T恤',
+    prefix: 'reports/c-team-shirt-fba/shipped-v2/',
+    globs: ['HUC.TX-BLACK-*', 'HUBTX-BLACK-*'],
+  },
+  frame: {
+    label: '三联帆布内框画 1624',
+    prefix: 'reports/c-team-frame-fba/shipped-v1/',
+    globs: ['HUC.SLNKH-1624-*', 'HUC.SLNKFBH-1624-*'],
+  },
 } as const
 const usd = (cents: number) => '$' + (cents / 100).toFixed(2)
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 export const feeDay = (time: number) => new Date(time + 8 * 3600000).toISOString().slice(0, 10)
-export const snapshotKey = (day: string, product: Product = 'shirt') => policies[product].prefix + day + '/snapshot.json'
-export const remoteFeeSnapshotKey = (day:string,product:Product) => 'remote-amazon/U4/' + snapshotKey(day,product)
-type RemoteFees = { step:WorkflowStep; seller:string }
+export const snapshotKey = (day: string, product: Product = 'shirt') =>
+  policies[product].prefix + day + '/snapshot.json'
+export const remoteFeeSnapshotKey = (day: string, product: Product) =>
+  'remote-amazon/U4/' + snapshotKey(day, product)
+type RemoteFees = { step: WorkflowStep; seller: string }
 const timeLabel = (iso: string) => new Date(Date.parse(iso) + 8 * 3600000).toISOString().slice(11, 16)
 type Env = OpsBindings & { C_TEAM_TSHIRT_FEE_WEBHOOK?: string }
 export type FeeRow = {
@@ -64,20 +74,29 @@ export function orderEvidence(
   return 1
 }
 
-export async function readShirtFees(env: Env, day: string, history: Snapshot[] = [], product: Product = 'shirt', remote?:RemoteFees) {
+export async function readShirtFees(
+  env: Env,
+  day: string,
+  history: Snapshot[] = [],
+  product: Product = 'shirt',
+  remote?: RemoteFees,
+) {
   const direct = remote ? null : await sourceConnection(env)
-  const identity = direct?.identity ?? await remotePerformanceIdentity(env.DB)
-  if (!identity || (remote && remote.seller!==identity.seller)) throw new Error('SOURCE_CONNECTION_CHANGED')
+  const identity = direct?.identity ?? (await remotePerformanceIdentity(env.DB))
+  if (!identity || (remote && remote.seller !== identity.seller))
+    throw new Error('SOURCE_CONNECTION_CHANGED')
   const scope = identity.seller + '/' + identity.revision
   const previous = history
     .filter((h) => h.scope === scope && h.day < day)
     .sort((a, b) => b.day.localeCompare(a.day))
   const teams = await salesSkuTeamPrefixes(env.DB, identity.seller)
-  const state = remote ? await remotePerformanceState(env.DB,identity.seller) : await env.DB.prepare(
-    'SELECT coverage_from,through_at FROM performance_sync_state WHERE seller=? AND connection_revision=?',
-  )
-    .bind(identity.seller, identity.revision)
-    .first<{ coverage_from: string; through_at: string }>()
+  const state = remote
+    ? await remotePerformanceState(env.DB, identity.seller)
+    : await env.DB.prepare(
+        'SELECT coverage_from,through_at FROM performance_sync_state WHERE seller=? AND connection_revision=?',
+      )
+        .bind(identity.seller, identity.revision)
+        .first<{ coverage_from: string; through_at: string }>()
   if (!state?.coverage_from || !state.through_at || !Number.isFinite(Date.parse(state.through_at)))
     throw new Error('ORDER_COVERAGE_MISSING')
   const facts = await env.DB.prepare(`SELECT sku,status,cancelled,quantity,
@@ -118,18 +137,43 @@ export async function readShirtFees(env: Env, day: string, history: Snapshot[] =
     const batch = skus.slice(i, i + 20)
     let stage = 'LISTINGS'
     try {
-      const listings = remote ? z.array(z.object({sku:z.string(),asin:z.string().nullable(),price:z.number().nullable()})).parse(
-        await remoteWorkflowRead(env.DB,remote.step,'u4-fee-prices-'+i,remote.seller,{kind:'fee-prices',skus:batch}),
-      ) : await queryWithRetry(() => amazon!.haulPricesForFees(identity.seller, batch))
+      const listings = remote
+        ? z
+            .array(
+              z.object({ sku: z.string(), asin: z.string().nullable(), price: z.number().nullable() }),
+            )
+            .parse(
+              await remoteWorkflowRead(env.DB, remote.step, 'u4-fee-prices-' + i, remote.seller, {
+                kind: 'fee-prices',
+                skus: batch,
+              }),
+            )
+        : await queryWithRetry(() => amazon!.haulPricesForFees(identity.seller, batch))
       const quotes = new Map(listings.map((item) => [item.sku, item]))
       const priced = listings.filter(
         (q): q is typeof q & { price: number } => batch.includes(q.sku) && q.price !== null,
       )
       stage = 'FEES'
-      const estimates = !priced.length ? [] : remote ? z.array(z.object({sku:z.string(),cents:z.number().nullable(),at:z.string().nullable(),error:z.string().nullable()})).parse(
-        await remoteWorkflowRead(env.DB,remote.step,'u4-fees-'+i,remote.seller,{kind:'fees',items:priced.map(({sku,price})=>({sku,price}))}),
-      ) : await queryWithRetry(() => amazon!.fbaFeesForSkus(priced))
-      const fees = new Map(estimates.map((f) => [f.sku,f]))
+      const estimates = !priced.length
+        ? []
+        : remote
+          ? z
+              .array(
+                z.object({
+                  sku: z.string(),
+                  cents: z.number().nullable(),
+                  at: z.string().nullable(),
+                  error: z.string().nullable(),
+                }),
+              )
+              .parse(
+                await remoteWorkflowRead(env.DB, remote.step, 'u4-fees-' + i, remote.seller, {
+                  kind: 'fees',
+                  items: priced.map(({ sku, price }) => ({ sku, price })),
+                }),
+              )
+          : await queryWithRetry(() => amazon!.fbaFeesForSkus(priced))
+      const fees = new Map(estimates.map((f) => [f.sku, f]))
       for (const sku of batch) {
         const q = quotes.get(sku),
           f = fees.get(sku)
@@ -143,7 +187,7 @@ export async function readShirtFees(env: Env, day: string, history: Snapshot[] =
         })
       }
     } catch (error) {
-      if (error instanceof Error && error.name==='WorkflowInternalError') throw error
+      if (error instanceof Error && error.name === 'WorkflowInternalError') throw error
       const status = (error as { status?: number }).status
       if (!status) throw error
       rows.push(
@@ -178,7 +222,13 @@ export async function readShirtFees(env: Env, day: string, history: Snapshot[] =
   }
 }
 
-export function summarizeFees(day: string, observed: string, rows: FeeRow[], history: Snapshot[], product: Product = 'shirt') {
+export function summarizeFees(
+  day: string,
+  observed: string,
+  rows: FeeRow[],
+  history: Snapshot[],
+  product: Product = 'shirt',
+) {
   const valid = rows.filter((r): r is FeeRow & { cents: number } => r.cents !== null)
   const peerLabel = product === 'frame' ? '同规格' : '同尺码'
   const median = (list: number[]) => {
@@ -189,10 +239,13 @@ export function summarizeFees(day: string, observed: string, rows: FeeRow[], his
   const highs = valid
     .flatMap((row) => {
       const peers = valid.filter(
-        (p) => p.sku !== row.sku && (product === 'frame' || (family(p.sku) === family(row.sku) && size(p.sku) === size(row.sku))),
+        (p) =>
+          p.sku !== row.sku &&
+          (product === 'frame' || (family(p.sku) === family(row.sku) && size(p.sku) === size(row.sku))),
       )
       if (peers.length < 2) return []
-      if (product === 'frame' && valid.filter((p) => p.cents >= row.cents).length >= valid.length * 0.2) return []
+      if (product === 'frame' && valid.filter((p) => p.cents >= row.cents).length >= valid.length * 0.2)
+        return []
       const typical = median(peers.map((p) => p.cents)),
         diff = row.cents - typical
       return diff >= 50 && diff >= typical * 0.25 ? [{ row, typical, diff }] : []
@@ -291,7 +344,10 @@ export function summarizeFees(day: string, observed: string, rows: FeeRow[], his
     }
   if (!valid.length) summary.push('本次未取得有效配送费，无法判断异常。')
   summary.push(
-    (product === 'frame' ? '高费用：该价位及以上占比低于 20%，且比同规格参考高至少 $0.50 和 25%。' : '高费用：比同款型同尺码参考高至少 $0.50 且高出 25%。') + '变动：涨跌至少 $0.30 且达 15%，或涨跌达 $1。',
+    (product === 'frame'
+      ? '高费用：该价位及以上占比低于 20%，且比同规格参考高至少 $0.50 和 25%。'
+      : '高费用：比同款型同尺码参考高至少 $0.50 且高出 25%。') +
+      '变动：涨跌至少 $0.30 且达 15%，或涨跌达 $1。',
   )
   return {
     text: summary.join('\n\n'),
@@ -355,7 +411,8 @@ export async function shirtFeeTick(env: Env, tick: number, product: Product = 's
   }
   const day = feeDay(tick),
     delivery = prefix + day + '/delivery.json'
-  const resend = product === 'shirt' && day === '2026-11-21' && minute >= 545 && (await env.ARCHIVE.head(delivery))
+  const resend =
+    product === 'shirt' && day === '2026-11-21' && minute >= 545 && (await env.ARCHIVE.head(delivery))
   const deliveryKey = resend ? prefix + day + '/distribution-resend.json' : delivery
   if (minute >= 540 && (await env.ARCHIVE.head(deliveryKey))) return
   let snap: Snapshot | null = null
@@ -396,7 +453,8 @@ export async function shirtFeeTick(env: Env, tick: number, product: Product = 's
     }
   }
   const content =
-    snap?.text ?? `C组 ${policies[product].label}｜${day} 配送费日报\nAmazon 查询或快照存储未完成。今日没有可核实的异常结论。`
+    snap?.text ??
+    `C组 ${policies[product].label}｜${day} 配送费日报\nAmazon 查询或快照存储未完成。今日没有可核实的异常结论。`
   const claimed = await env.ARCHIVE.put(
     deliveryKey,
     JSON.stringify({ status: 'sending', at: new Date().toISOString() }),

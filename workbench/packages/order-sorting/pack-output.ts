@@ -41,13 +41,18 @@ export async function exportPackBundle(
   writeGroup: typeof exportGroup = exportGroup,
 ): Promise<Uint8Array> {
   if (batch.state !== 'READY' || !batch.plan) throw new Error('本批标签尚未收齐，不能生成完整交付包。')
-  if (readPicking && (!batch.pickingGroups?.length || batch.pickingGroups.some(g => !g.ready))) throw new Error('带图备货单尚未完成，请先重试取图。')
+  if (readPicking && (!batch.pickingGroups?.length || batch.pickingGroups.some((g) => !g.ready)))
+    throw new Error('带图备货单尚未完成，请先重试取图。')
   const JSZip = (await import('jszip')).default,
     zip = new JSZip()
   if (source) zip.file('原始订单.xlsx', source)
   for (const group of batch.plan.groups) {
     zip.file(`分拣表/${group.filename}`, await writeGroup(template, group, batch.date))
-    if (readPicking) zip.file(`带图备货单/${group.filename.replace(/\.xlsx$/i, '-带图备货单.xlsx')}`, await readPicking(group.name))
+    if (readPicking)
+      zip.file(
+        `带图备货单/${group.filename.replace(/\.xlsx$/i, '-带图备货单.xlsx')}`,
+        await readPicking(group.name),
+      )
     zip.file(
       `SKU标签/${group.filename.replace(/\.xlsx$/i, '.pdf')}`,
       await mergePackLabels(batch, group.name, readLabel),

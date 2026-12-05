@@ -1,14 +1,14 @@
 import { type Context, Hono } from 'hono'
 import type { AppEnv } from '../../apps/api/src/bindings'
 import { PublicError } from '../contracts/errors'
+import { createFulfillmentDispatchRoutes } from './fulfillment-dispatch-routes'
+import { FulfillmentPackages } from './fulfillment-package'
 import { PackApiLabels } from './pack-api-labels'
+import { PackFactoryPackages } from './pack-factory'
+import { preparePackOutputs, viewPackOutputs } from './pack-prepare'
 import { PackOrders } from './pack-service'
 import type { PackBatch, PackDevice } from './pack-types'
-import { preparePackOutputs, viewPackOutputs } from './pack-prepare'
 import { PickingSheets } from './picking-service'
-import { PackFactoryPackages } from './pack-factory'
-import { FulfillmentPackages } from './fulfillment-package'
-import { createFulfillmentDispatchRoutes } from './fulfillment-dispatch-routes'
 
 // Mount under the existing session authentication/ERP read permissions.
 export const packOrdersRoutes = new Hono<AppEnv>()
@@ -17,9 +17,7 @@ packOrdersRoutes.post('/manual-import', async (c) => {
   const batch = await new PackOrders(c.env).importManual(c.var.actor.email, await c.req.json())
   return c.json(new FulfillmentPackages(c.env).summary(batch))
 })
-packOrdersRoutes.get('/recent-dates', async (c) =>
-  c.json(await new PackOrders(c.env).recentDates()),
-)
+packOrdersRoutes.get('/recent-dates', async (c) => c.json(await new PackOrders(c.env).recentDates()))
 packOrdersRoutes.get('/:id/order-date', async (c) =>
   c.json(await new PackOrders(c.env).orderDateForBatch(c.req.param('id'))),
 )
@@ -49,16 +47,21 @@ packOrdersRoutes.get('/batches', async (c) => {
   )
   const batches: PackBatch[] = []
   for (const batch of page.batches) batches.push(await viewPackOutputs(c.env, batch))
-  return c.json({...page,batches})
+  return c.json({ ...page, batches })
 })
 packOrdersRoutes.get('/:id', async (c) =>
   c.json(await viewPackOutputs(c.env, await new PackOrders(c.env).view(c.req.param('id')))),
 )
 packOrdersRoutes.post('/:id/prepare-labels', async (c) =>
-  streamPackLabelResult(async () => preparePackOutputs(c.env, await new PackOrders(c.env).view(c.req.param('id')))),
+  streamPackLabelResult(async () =>
+    preparePackOutputs(c.env, await new PackOrders(c.env).view(c.req.param('id'))),
+  ),
 )
 packOrdersRoutes.get('/:id/group-picking/:group', async (c) =>
-  new PickingSheets(c.env).download(await new PackOrders(c.env).view(c.req.param('id')), c.req.param('group')),
+  new PickingSheets(c.env).download(
+    await new PackOrders(c.env).view(c.req.param('id')),
+    c.req.param('group'),
+  ),
 )
 packOrdersRoutes.get('/:id/group-labels/:group', async (c) =>
   new PackApiLabels(c.env).download(
@@ -96,15 +99,26 @@ export function streamPackLabelResult<T>(prepare: () => Promise<T>) {
   // MV3 terminates fetches whose response headers do not arrive within 30 seconds.
   // Send valid JSON whitespace immediately, then the final JSON after generation.
   const encoder = new TextEncoder()
-  return new Response(new ReadableStream<Uint8Array>({
-    async start(controller) {
-      controller.enqueue(encoder.encode(' \n'))
-      try {
-        controller.enqueue(encoder.encode(JSON.stringify(await prepare())))
-        controller.close()
-      } catch (error) { controller.error(error) }
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      async start(controller) {
+        controller.enqueue(encoder.encode(' \n'))
+        try {
+          controller.enqueue(encoder.encode(JSON.stringify(await prepare())))
+          controller.close()
+        } catch (error) {
+          controller.error(error)
+        }
+      },
+    }),
+    {
+      headers: {
+        'Content-Type': 'application/json; charset=UTF-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      },
     },
-  }), { headers: { 'Content-Type': 'application/json; charset=UTF-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } })
+  )
 }
 
 export function mountPackOrderDeviceRoutes(
@@ -128,7 +142,15 @@ export function mountPackOrderDeviceRoutes(
 }
 
 function fulfillmentImportReply(batch: PackBatch) {
-  const labelGroups = [...new Set(batch.labels.map(label => label.group))].map(group => ({ group, ready: false }))
-  return { ...batch, state: batch.newRows ? 'LABELS_PENDING' : 'NO_NEW',
-    fulfillmentMode: 'C_GROUP', labelGroups, labelSource: 'AMAZON_API' }
+  const labelGroups = [...new Set(batch.labels.map((label) => label.group))].map((group) => ({
+    group,
+    ready: false,
+  }))
+  return {
+    ...batch,
+    state: batch.newRows ? 'LABELS_PENDING' : 'NO_NEW',
+    fulfillmentMode: 'C_GROUP',
+    labelGroups,
+    labelSource: 'AMAZON_API',
+  }
 }

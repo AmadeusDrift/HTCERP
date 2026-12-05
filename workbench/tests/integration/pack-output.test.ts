@@ -104,10 +104,30 @@ it('rejects legacy Flex labels even if their old status is ready', async () => {
 })
 it('includes ERP-produced picking workbooks and refuses incomplete image groups', async () => {
   const template = new ExcelJS.Workbook()
-  template.addWorksheet('订单明细'); template.addWorksheet('原始订单')
+  template.addWorksheet('订单明细')
+  template.addWorksheet('原始订单')
   const bytes = new Uint8Array(await template.xlsx.writeBuffer())
-  const completed = { ...batch, pickingGroups: batch.plan.groups.map(group => ({group: group.name, ready: true})) }
-  const zip = await JSZip.loadAsync(await exportPackBundle(completed, bytes, bytes, async () => label(226,226), async () => bytes))
+  const completed = {
+    ...batch,
+    pickingGroups: batch.plan.groups.map((group) => ({ group: group.name, ready: true })),
+  }
+  const zip = await JSZip.loadAsync(
+    await exportPackBundle(
+      completed,
+      bytes,
+      bytes,
+      async () => label(226, 226),
+      async () => bytes,
+    ),
+  )
   expect(await zip.file('带图备货单/HUAB-261117-带图备货单.xlsx')!.async('uint8array')).toEqual(bytes)
-  await expect(exportPackBundle({...completed,pickingGroups:[{group:'HUAB',ready:false}]},bytes,bytes,async()=>label(226,226),async()=>bytes)).rejects.toThrow('备货单尚未完成')
+  await expect(
+    exportPackBundle(
+      { ...completed, pickingGroups: [{ group: 'HUAB', ready: false }] },
+      bytes,
+      bytes,
+      async () => label(226, 226),
+      async () => bytes,
+    ),
+  ).rejects.toThrow('备货单尚未完成')
 })

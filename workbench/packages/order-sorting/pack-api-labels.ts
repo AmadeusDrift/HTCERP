@@ -1,12 +1,12 @@
 import { PDFDocument, PrintScaling } from 'pdf-lib'
-import { PublicError } from '../contracts/errors'
 import { acquireSlot, observeLimit, pacedOperation } from '../amazon/request-pacing'
+import { PublicError } from '../contracts/errors'
 import { connectionDigest } from '../inventory-sync/connection'
 import { pdfHash } from '../product-labels/cache'
 import { downloadMergedProductLabels, type ProductLabelEnvironment } from '../product-labels/download'
+import { orderOutputScope } from './output-scope'
 import { checkPackLabelQuantity } from './pack-label-limits'
 import type { OrderOutputBatch } from './pack-types'
-import { orderOutputScope } from './output-scope'
 
 type Env = ProductLabelEnvironment & { ARCHIVE: R2Bucket }
 const templateKey = 'product-labels/eu-rep-ceramic-80mm-v1.pdf'
@@ -169,10 +169,16 @@ export class PackApiLabels {
       if (!bytes || bytes.byteLength > 32 * 1024 * 1024) throw unavailable()
       const sha = await pdfHash(bytes),
         objectKey = key.replace(/\.json$/, `/${sha}.pdf`)
-      const saved = await this.env.ARCHIVE.put(objectKey, bytes, { httpMetadata: { contentType: 'application/pdf' } })
-      await this.env.ARCHIVE.put(key, JSON.stringify({ objectKey, sha, size: bytes.byteLength, etag: saved?.etag }), {
-        httpMetadata: { contentType: 'application/json' },
+      const saved = await this.env.ARCHIVE.put(objectKey, bytes, {
+        httpMetadata: { contentType: 'application/pdf' },
       })
+      await this.env.ARCHIVE.put(
+        key,
+        JSON.stringify({ objectKey, sha, size: bytes.byteLength, etag: saved?.etag }),
+        {
+          httpMetadata: { contentType: 'application/json' },
+        },
+      )
     }
     return new Response(bytes.slice().buffer, {
       headers: {

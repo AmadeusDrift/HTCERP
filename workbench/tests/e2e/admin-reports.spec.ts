@@ -120,7 +120,9 @@ for (const [width, height] of [
       await expect(page.locator('.rp-number')).toHaveText('33.3%')
       await expect(page.locator('.rp-unit-grid i')).toHaveCount(6)
       await expect(page.locator('.rp-unit-grid .rp-match')).toHaveCount(2)
-      const cellHeights = await page.locator('.rp-unit-grid i').evaluateAll(cells => cells.map(cell => cell.getBoundingClientRect().height))
+      const cellHeights = await page
+        .locator('.rp-unit-grid i')
+        .evaluateAll((cells) => cells.map((cell) => cell.getBoundingClientRect().height))
       expect(new Set(cellHeights).size).toBe(1)
       await expect(page.getByText(/来源更新.*需复核近期销量/)).toBeVisible()
       await expect(page.getByText(/日销量较前一日/)).toHaveCount(0)

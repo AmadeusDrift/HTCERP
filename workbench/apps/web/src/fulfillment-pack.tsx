@@ -4,13 +4,24 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FulfillmentDispatch } from '../../../packages/order-sorting/fulfillment-dispatch'
 import type { FulfillmentPackages } from '../../../packages/order-sorting/fulfillment-package'
 import type { FulfillmentRule } from '../../../packages/order-sorting/fulfillment-rules'
+import type { PackOrders } from '../../../packages/order-sorting/pack-service'
 import type { AttributeRow } from '../../../packages/order-sorting/rules'
+import { type ProductFactory, resolvedProductFactory } from '../../../packages/product-data/factory'
 import { isCGroupProduct, isSkuInProductCode } from '../../../packages/product-data/sku'
 import { matchSkuTeam, type SkuTeamPrefix } from '../../../packages/product-data/team-prefixes'
-import { type ProductFactory, resolvedProductFactory } from '../../../packages/product-data/factory'
-import type { PackOrders } from '../../../packages/order-sorting/pack-service'
 import { packPath } from './order-sorting-queries'
-import { ErrorBox, Loading, Notice, PageLink, Panel, request, useAccess, useData, useGo, useLocation } from './ui'
+import {
+  ErrorBox,
+  Loading,
+  Notice,
+  PageLink,
+  Panel,
+  request,
+  useAccess,
+  useData,
+  useGo,
+  useLocation,
+} from './ui'
 import './fulfillment-pack.css'
 
 type Summary = ReturnType<FulfillmentPackages['summary']>
@@ -26,15 +37,23 @@ const orderDate = (value: string | null | undefined) => {
   return Number.isFinite(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === value ? value : null
 }
 const storedOrderDate = (key: string) => {
-  try { return orderDate(sessionStorage.getItem(key)) } catch { return null }
+  try {
+    return orderDate(sessionStorage.getItem(key))
+  } catch {
+    return null
+  }
 }
 const isPreparing = (entry: ExportEntry) => ['queued', 'preparing', 'cooldown'].includes(entry.state)
 const orderStates = { pending: '待发', reserved: '生成中', shipped: '已导出', skipped: '不发' } as const
-const exportStates = { queued: '已加入后台队列', preparing: '正在准备主图、标签和备货单', cooldown: '后台继续准备资料',
-  ready: '工作包已生成', failed: '生成未完成' } as const
-const exportLabel = (entry: ExportEntry) => entry.factoryOrderDate
-  ? `工厂下单 ${entry.factoryOrderDate}`
-  : exportStates[entry.state]
+const exportStates = {
+  queued: '已加入后台队列',
+  preparing: '正在准备主图、标签和备货单',
+  cooldown: '后台继续准备资料',
+  ready: '工作包已生成',
+  failed: '生成未完成',
+} as const
+const exportLabel = (entry: ExportEntry) =>
+  entry.factoryOrderDate ? `工厂下单 ${entry.factoryOrderDate}` : exportStates[entry.state]
 
 async function encodeExcel(file: File) {
   if (!/\.xlsx$/i.test(file.name) || !file.size || file.size > 12_000_000)
@@ -51,12 +70,29 @@ function OrderThumbnail({ sku }: { sku: string }) {
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     if (!failed || attempt >= 4) return
-    const timer = window.setTimeout(() => { setAttempt(value => value + 1); setFailed(false) }, 7000 + attempt * 2500)
+    const timer = window.setTimeout(
+      () => {
+        setAttempt((value) => value + 1)
+        setFailed(false)
+      },
+      7000 + attempt * 2500,
+    )
     return () => window.clearTimeout(timer)
   }, [failed, attempt])
-  return <span className="dispatch-thumbnail">{failed ? <ImageIcon aria-label="主图暂未缓存" size={17} /> :
-    <img src={'/api' + packPath + '/dispatch-images/' + encodeURIComponent(sku) + '?preview=' + attempt}
-      alt={sku + ' 主图'} loading="lazy" onError={() => setFailed(true)} />}</span>
+  return (
+    <span className="dispatch-thumbnail">
+      {failed ? (
+        <ImageIcon aria-label="主图暂未缓存" size={17} />
+      ) : (
+        <img
+          src={'/api' + packPath + '/dispatch-images/' + encodeURIComponent(sku) + '?preview=' + attempt}
+          alt={sku + ' 主图'}
+          loading="lazy"
+          onError={() => setFailed(true)}
+        />
+      )}
+    </span>
+  )
 }
 
 export function FulfillmentPackPanel() {
@@ -81,8 +117,11 @@ export function FulfillmentPackPanel() {
   const day = useData<DispatchDay>(dayPath, hasDate)
   const historyPath = dayPath + '/history'
   const history = useQuery({
-    queryKey: [historyPath], queryFn: () => request<ExportHistory>(historyPath), enabled: hasDate,
-    refetchInterval: query => query.state.data?.some(isPreparing) ? 3000 : false,
+    queryKey: [historyPath],
+    queryFn: () => request<ExportHistory>(historyPath),
+    enabled: hasDate,
+    refetchInterval: (query) => (query.state.data?.some(isPreparing) ? 3000 : false),
+    refetchIntervalInBackground: true,
   })
   const [source, setSource] = useState<File | null>(null)
   const [inputKey, setInputKey] = useState(0)
@@ -90,7 +129,10 @@ export function FulfillmentPackPanel() {
   const [busy, setBusy] = useState<'import' | 'export' | 'skip' | null>(null)
   const [message, setMessage] = useState('')
   const [justImported, setJustImported] = useState<string | null>(null)
-  const [checklist, setChecklist] = useState<{ date: string; ids: Set<string> }>({ date: '', ids: new Set() })
+  const [checklist, setChecklist] = useState<{ date: string; ids: Set<string> }>({
+    date: '',
+    ids: new Set(),
+  })
   const [craft, setCraft] = useState('')
   const [factory, setFactory] = useState('')
   const [orderSearch, setOrderSearch] = useState('')
@@ -99,28 +141,46 @@ export function FulfillmentPackPanel() {
   const input = useRef<HTMLInputElement>(null)
   const requestedDownloads = useRef(new Set<string>())
   const orders = day.data?.lines ?? []
-  const pendingIds = new Set(orders.filter(row => row.state === 'pending').map(row => row.transferId))
-  const selected = checklist.date === date ? new Set([...checklist.ids].filter(id => pendingIds.has(id))) : new Set<string>()
+  const pendingIds = new Set(
+    orders.filter((row) => row.state === 'pending').map((row) => row.transferId),
+  )
+  const selected =
+    checklist.date === date
+      ? new Set([...checklist.ids].filter((id) => pendingIds.has(id)))
+      : new Set<string>()
   const term = orderSearch.trim().toLowerCase()
-  const factoryOptions = [...new Set<string>(orders.map(row => row.factory ?? '待核对'))].sort()
-  const scoped = orders.filter(row => row.state === status && (!craft || craft === (row.craft ?? '待核对')) &&
-    (!factory || factory === (row.factory ?? '待核对')) &&
-    (!term || [row.sku, row.fnsku, row.transferId, row.title].some(value => value?.toLowerCase().includes(term))))
+  const factoryOptions = [...new Set<string>(orders.map((row) => row.factory ?? '待核对'))].sort()
+  const scoped = orders.filter(
+    (row) =>
+      row.state === status &&
+      (!craft || craft === (row.craft ?? '待核对')) &&
+      (!factory || factory === (row.factory ?? '待核对')) &&
+      (!term ||
+        [row.sku, row.fnsku, row.transferId, row.title].some((value) =>
+          value?.toLowerCase().includes(term),
+        )),
+  )
   const scopedRows = new Set(scoped)
-  const filteredIds = [...new Set(scoped.map(row => row.transferId))]
-  const allFilteredSelected = filteredIds.every(id => selected.has(id))
-  const selectedRows = orders.filter(row => selected.has(row.transferId))
-  const outsideFilter = selectedRows.filter(row => !scopedRows.has(row)).length
+  const filteredIds = [...new Set(scoped.map((row) => row.transferId))]
+  const allFilteredSelected = filteredIds.every((id) => selected.has(id))
+  const selectedRows = orders.filter((row) => selected.has(row.transferId))
+  const outsideFilter = selectedRows.filter((row) => !scopedRows.has(row)).length
   const exports = history.data ?? []
   const active = exports.filter(isPreparing)
-  const latestReady = exports.find(entry => entry.state === 'ready')
-  const otherExports = exports.filter(entry => entry.id !== latestReady?.id)
-  const finished = history.data?.filter(item => !isPreparing(item)).map(item => item.id + item.state).join(',')
+  const latestReady = exports.find((entry) => entry.state === 'ready')
+  const otherExports = exports.filter((entry) => entry.id !== latestReady?.id)
+  const finished = history.data
+    ?.filter((item) => !isPreparing(item))
+    .map((item) => item.id + item.state)
+    .join(',')
   const refetchDay = day.refetch
-  useEffect(() => { if (finished) void refetchDay() }, [finished, refetchDay])
+  useEffect(() => {
+    if (finished) void refetchDay()
+  }, [finished, refetchDay])
   useEffect(() => {
     for (const job of history.data ?? []) {
-      if (isPreparing(job) || !requestedDownloads.current.delete(job.id) || job.state !== 'ready') continue
+      if (isPreparing(job) || !requestedDownloads.current.delete(job.id) || job.state !== 'ready')
+        continue
       const link = document.createElement('a')
       link.href = exportFile(job.id)
       link.download = job.filename
@@ -130,18 +190,25 @@ export function FulfillmentPackPanel() {
     }
   }, [history.data])
 
-  const selectDate = useCallback((value: string, replace = false, remember = true) => {
-    if (!orderDate(value)) return
-    if (remember && session) {
-      try { sessionStorage.setItem(storageKey, value) } catch { /* The URL still preserves the date. */ }
-    }
-    const target = new URL(url, window.location.origin)
-    target.searchParams.set('packDate', value)
-    target.searchParams.delete('packBatch')
-    target.searchParams.delete('factoryDay')
-    const next = target.pathname + target.search + target.hash
-    if (next !== url) go(next, replace)
-  }, [go, session, storageKey, url])
+  const selectDate = useCallback(
+    (value: string, replace = false, remember = true) => {
+      if (!orderDate(value)) return
+      if (remember && session) {
+        try {
+          sessionStorage.setItem(storageKey, value)
+        } catch {
+          /* The URL still preserves the date. */
+        }
+      }
+      const target = new URL(url, window.location.origin)
+      target.searchParams.set('packDate', value)
+      target.searchParams.delete('packBatch')
+      target.searchParams.delete('factoryDay')
+      const next = target.pathname + target.search + target.hash
+      if (next !== url) go(next, replace)
+    },
+    [go, session, storageKey, url],
+  )
   useEffect(() => {
     if (!explicitDate && !resolvingLink && discoveredDate) {
       if (linkedDate) setJustImported(linkedDate)
@@ -182,22 +249,32 @@ export function FulfillmentPackPanel() {
   async function act(action: NonNullable<typeof busy>, operation: () => Promise<void>) {
     setBusy(action)
     setError(null)
-    try { await operation() }
-    catch (failure) { setError(failure instanceof Error ? failure : new Error('操作失败。')) }
-    finally { setBusy(null) }
+    try {
+      await operation()
+    } catch (failure) {
+      setError(failure instanceof Error ? failure : new Error('操作失败。'))
+    } finally {
+      setBusy(null)
+    }
   }
 
   async function importExcel() {
     if (!source) return
     await act('import', async () => {
       const batch = await request<Summary>(packPath + '/manual-import', {
-        requestId: crypto.randomUUID(), filename: source.name, base64: await encodeExcel(source),
+        requestId: crypto.randomUUID(),
+        filename: source.name,
+        base64: await encodeExcel(source),
       })
       setSource(null)
-      setInputKey(key => key + 1)
+      setInputKey((key) => key + 1)
       changeDate(batch.date)
       setJustImported(batch.date)
-      setMessage(batch.newRows ? `已合并 ${batch.newRows} 条新明细，跳过 ${batch.skippedRows} 条重复。` : '订单已核对，本次没有新增明细。')
+      setMessage(
+        batch.newRows
+          ? `已合并 ${batch.newRows} 条新明细，跳过 ${batch.skippedRows} 条重复。`
+          : '订单已核对，本次没有新增明细。',
+      )
       const importedDay = [packPath + '/days/' + batch.date + '/dispatch']
       await queryClient.cancelQueries({ queryKey: importedDay, exact: true })
       await Promise.all([
@@ -212,8 +289,10 @@ export function FulfillmentPackPanel() {
     if (skip && !window.confirm(`将选中的 ${selected.size} 个订单标记为「不发」？`)) return
     await act(skip ? 'skip' : 'export', async () => {
       const input = { ids: [...selected] }
-      await Promise.all([queryClient.cancelQueries({ queryKey: [dayPath], exact: true }),
-        queryClient.cancelQueries({ queryKey: [historyPath], exact: true })])
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: [dayPath], exact: true }),
+        queryClient.cancelQueries({ queryKey: [historyPath], exact: true }),
+      ])
       if (skip) {
         await request(dayPath + '/skip', input)
         setChecklist({ date, ids: new Set() })
@@ -221,15 +300,22 @@ export function FulfillmentPackPanel() {
       } else {
         const job = await request<ExportEntry>(dayPath, input)
         requestedDownloads.current.add(job.id)
-        queryClient.setQueryData<ExportHistory>([historyPath], previous =>
-          [job, ...(previous ?? []).filter(entry => entry.id !== job.id)])
+        queryClient.setQueryData<ExportHistory>([historyPath], (previous) => [
+          job,
+          ...(previous ?? []).filter((entry) => entry.id !== job.id),
+        ])
         setMessage('')
       }
-      queryClient.setQueryData<DispatchDay>([dayPath], previous => previous && ({
-        ...previous,
-        lines: previous.lines.map(row => selected.has(row.transferId)
-          ? { ...row, state: skip ? 'skipped' : 'reserved' } : row),
-      }))
+      queryClient.setQueryData<DispatchDay>(
+        [dayPath],
+        (previous) =>
+          previous && {
+            ...previous,
+            lines: previous.lines.map((row) =>
+              selected.has(row.transferId) ? { ...row, state: skip ? 'skipped' : 'reserved' } : row,
+            ),
+          },
+      )
       await Promise.all([day.refetch(), history.refetch()])
     })
   }
@@ -238,132 +324,411 @@ export function FulfillmentPackPanel() {
   const waiting = active.length > 0 || busy === 'export'
   const loading = resolvingLink || discovering || day.isLoading
   const canSelect = edit && status === 'pending'
-  return <div className="stack fulfillment-workbench">
-    <ErrorBox error={error || day.error || recent.error || batchDate.error || history.error}
-      retry={history.error ? () => { void history.refetch() } : undefined} />
-    {edit && <form className="panel fulfillment-import" aria-label="导入 Seller Flex 订单"
-      onSubmit={event => { event.preventDefault(); void importExcel() }}>
-        <input ref={input} key={inputKey} className="fulfillment-file-input" type="file" accept=".xlsx"
-          aria-label="选择 Seller Flex 订单 Excel" tabIndex={-1} disabled={!!busy} onChange={event => {
-            setSource(event.target.files?.[0] ?? null); setMessage(''); setError(null)
-          }} />
-        <button type="button" className="fulfillment-file-trigger" disabled={!!busy} onClick={() => input.current?.click()}>
-          {source ? <FileSpreadsheet size={16} aria-hidden="true" /> : <Upload size={16} aria-hidden="true" />}
-          <strong className="fulfillment-file-name" title={source?.name}>{source?.name ?? '选择 Seller Flex 订单 Excel'}</strong>
-          {source && <span className="fulfillment-file-cta">更换</span>}
-        </button>
-        <button type="submit" className="primary fulfillment-import-action" disabled={!source || !!busy}>
-          {busy === 'import' ? '正在导入…' : '导入去重并分解'}
-        </button>
-    </form>}
-    <section className="panel dispatch-panel" aria-label="订单清单">
-      <div className="panel-body stack">
-        <div className="dispatch-filters dispatch-order-filters" role="group" aria-label="订单筛选">
-          <label className="dispatch-date">Flex 要求发货日 <input type="date" value={date} disabled={!!busy} onChange={event => changeDate(event.target.value)} /></label>
-          {!!recent.data?.length && <label>最近 Flex 日期 <select value={recent.data.some(item => item.date === date) ? date : ''} disabled={!!busy}
-            onChange={event => changeDate(event.target.value)}>
-            <option value="" disabled>选择日期</option>
-            {recent.data.map(item => <option key={item.date} value={item.date}>{item.date}</option>)}
-          </select></label>}
-          <label className="product-filter-search">搜索订单 <span><Search size={16} aria-hidden="true" />
-            <input type="search" placeholder="SKU、调拨单号或商品名称" value={orderSearch} disabled={!!busy || !date}
-              onChange={event => { setOrderSearch(event.target.value); setLimit(80) }} />
-          </span></label>
-          <label>工艺 <select value={craft} disabled={!!busy || !date} onChange={event => { setCraft(event.target.value); setLimit(80) }}>
-            <option value="">全部工艺</option>
-            {['UV', '水晶标', '烫画', '帆布画', '待核对'].map(value => <option key={value}>{value}</option>)}
-          </select></label>
-          <label>工厂 <select value={factory} disabled={!!busy || !date}
-            onChange={event => { setFactory(event.target.value); setLimit(80) }}>
-            <option value="">全部工厂</option>
-            {factory && !factoryOptions.includes(factory) && <option>{factory}</option>}
-            {factoryOptions.map(value => <option key={value}>{value}</option>)}
-          </select></label>
-          <label>状态 <select value={status} disabled={!!busy || !date}
-            onChange={event => { setStatus(event.target.value as typeof status); setLimit(80) }}>
-            {Object.entries(orderStates).map(([value, name]) => <option value={value} key={value}>{name}</option>)}
-          </select></label>
-          {(term || craft || factory || status !== 'pending') && <button type="button" className="secondary" disabled={!!busy} onClick={() => {
-            setOrderSearch(''); setCraft(''); setFactory(''); setStatus('pending'); setLimit(80)
-          }}>清除筛选</button>}
-          {edit && date && <PageLink className="btn secondary" href={'/product-data?view=rules&packDate=' + encodeURIComponent(date) + '&rulesScope=orders'}>
-            查看分拣规则
-          </PageLink>}
-        </div>
-        {(message || (justImported === date && pendingIds.size > 0)) && <div className="dispatch-next" role="status">
-          <Check size={16} aria-hidden="true" /> {message || '订单已分解。勾选要发的订单后下载汇总。'}
-        </div>}
-        {waiting && <div className="dispatch-job" role="status" aria-live="polite">
-          <div><strong>{busy === 'export' && !active.length ? '正在提交工作包' : exportStates[active[0]?.state ?? 'preparing']}</strong>
-            <span>{active.length > 1 ? `${active.length} 个工作包处理中` : '可以继续处理其他订单'}</span></div>
-          <progress aria-label="工作包生成进度" />
-        </div>}
-        {latestReady && <div className="dispatch-job dispatch-ready">
-          <div><strong>工作包已生成</strong>
-            <span>{exportLabel(latestReady)} · {latestReady.count} 个订单</span>
-            <a className="btn primary" href={exportFile(latestReady.id)}>
-              <Download size={15} aria-hidden="true" /> 下载 ZIP</a>
-          </div>
-        </div>}
-        {exports[0]?.state === 'failed' && <Notice>{exports[0].note || '工作包生成未完成，订单仍在待发清单，可重新导出。'}</Notice>}
-        {loading ? <Loading /> : <>
-          <div className="dispatch-selection">
-            <div className="dispatch-selection-main">
-              <span aria-live="polite"><strong>{filteredIds.length} 个订单</strong><small> · {scoped.length} 条明细</small></span>
-              {canSelect && <div className="actions wrap">
-                <button type="button" className={selected.size ? 'secondary' : 'primary'}
-                  disabled={allFilteredSelected || !!busy} onClick={() => choose(filteredIds, true)}>全选筛选结果</button>
-                <button type="button" className="secondary" disabled={!filteredIds.length || !!busy}
-                  onClick={invertFilteredSelection}>反选筛选结果</button>
-                {!!selected.size && <button type="button" className="secondary" disabled={!!busy}
-                  onClick={() => setChecklist({ date, ids: new Set() })}>清除选择</button>}
-              </div>}
-            </div>
-            {canSelect && <div className="dispatch-export-actions">
-              <small aria-live="polite" id="dispatch-selection-summary">{selected.size
-                ? <><strong>已选 {selected.size} 单 · {selectedUnits} 件</strong>{outsideFilter ? ` · ${outsideFilter} 条明细在当前筛选之外` : ''}</>
-                : pendingIds.size ? '勾选待发订单后下载' : '该日期暂无待发订单'}</small>
-              {!!selected.size && <button type="button" className="secondary" disabled={!!busy}
-                onClick={() => void submit(true)}>标记不发</button>}
-              <button type="button" className="primary dispatch-download" disabled={!selected.size || !!busy}
-                aria-describedby="dispatch-selection-summary" onClick={() => void submit()}>
-                <Download size={16} aria-hidden="true" /> 下载本日汇总
+  return (
+    <div className="stack fulfillment-workbench">
+      <ErrorBox
+        error={error || day.error || recent.error || batchDate.error || history.error}
+        retry={
+          history.error
+            ? () => {
+                void history.refetch()
+              }
+            : undefined
+        }
+      />
+      {edit && (
+        <form
+          className="panel fulfillment-import"
+          aria-label="导入 Seller Flex 订单"
+          onSubmit={(event) => {
+            event.preventDefault()
+            void importExcel()
+          }}
+        >
+          <input
+            ref={input}
+            key={inputKey}
+            className="fulfillment-file-input"
+            type="file"
+            accept=".xlsx"
+            aria-label="选择 Seller Flex 订单 Excel"
+            tabIndex={-1}
+            disabled={!!busy}
+            onChange={(event) => {
+              setSource(event.target.files?.[0] ?? null)
+              setMessage('')
+              setError(null)
+            }}
+          />
+          <button
+            type="button"
+            className="fulfillment-file-trigger"
+            disabled={!!busy}
+            onClick={() => input.current?.click()}
+          >
+            {source ? (
+              <FileSpreadsheet size={16} aria-hidden="true" />
+            ) : (
+              <Upload size={16} aria-hidden="true" />
+            )}
+            <strong className="fulfillment-file-name" title={source?.name}>
+              {source?.name ?? '选择 Seller Flex 订单 Excel'}
+            </strong>
+            {source && <span className="fulfillment-file-cta">更换</span>}
+          </button>
+          <button
+            type="submit"
+            className="primary fulfillment-import-action"
+            disabled={!source || !!busy}
+          >
+            {busy === 'import' ? '正在导入…' : '导入去重并分解'}
+          </button>
+        </form>
+      )}
+      <section className="panel dispatch-panel" aria-label="订单清单">
+        <div className="panel-body stack">
+          <fieldset className="dispatch-filters dispatch-order-filters" aria-label="订单筛选">
+            <label className="dispatch-date">
+              Flex 要求发货日{' '}
+              <input
+                type="date"
+                value={date}
+                disabled={!!busy}
+                onChange={(event) => changeDate(event.target.value)}
+              />
+            </label>
+            {!!recent.data?.length && (
+              <label>
+                最近 Flex 日期{' '}
+                <select
+                  value={recent.data.some((item) => item.date === date) ? date : ''}
+                  disabled={!!busy}
+                  onChange={(event) => changeDate(event.target.value)}
+                >
+                  <option value="" disabled>
+                    选择日期
+                  </option>
+                  {recent.data.map((item) => (
+                    <option key={item.date} value={item.date}>
+                      {item.date}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <label className="product-filter-search">
+              搜索订单{' '}
+              <span>
+                <Search size={16} aria-hidden="true" />
+                <input
+                  type="search"
+                  placeholder="SKU、调拨单号或商品名称"
+                  value={orderSearch}
+                  disabled={!!busy || !date}
+                  onChange={(event) => {
+                    setOrderSearch(event.target.value)
+                    setLimit(80)
+                  }}
+                />
+              </span>
+            </label>
+            <label>
+              工艺{' '}
+              <select
+                value={craft}
+                disabled={!!busy || !date}
+                onChange={(event) => {
+                  setCraft(event.target.value)
+                  setLimit(80)
+                }}
+              >
+                <option value="">全部工艺</option>
+                {['UV', '水晶标', '烫画', '帆布画', '待核对'].map((value) => (
+                  <option key={value}>{value}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              工厂{' '}
+              <select
+                value={factory}
+                disabled={!!busy || !date}
+                onChange={(event) => {
+                  setFactory(event.target.value)
+                  setLimit(80)
+                }}
+              >
+                <option value="">全部工厂</option>
+                {factory && !factoryOptions.includes(factory) && <option>{factory}</option>}
+                {factoryOptions.map((value) => (
+                  <option key={value}>{value}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              状态{' '}
+              <select
+                value={status}
+                disabled={!!busy || !date}
+                onChange={(event) => {
+                  setStatus(event.target.value as typeof status)
+                  setLimit(80)
+                }}
+              >
+                {Object.entries(orderStates).map(([value, name]) => (
+                  <option value={value} key={value}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {(term || craft || factory || status !== 'pending') && (
+              <button
+                type="button"
+                className="secondary"
+                disabled={!!busy}
+                onClick={() => {
+                  setOrderSearch('')
+                  setCraft('')
+                  setFactory('')
+                  setStatus('pending')
+                  setLimit(80)
+                }}
+              >
+                清除筛选
               </button>
-            </div>}
+            )}
+            {edit && date && (
+              <PageLink
+                className="btn secondary"
+                href={
+                  '/product-data?view=rules&packDate=' + encodeURIComponent(date) + '&rulesScope=orders'
+                }
+              >
+                查看分拣规则
+              </PageLink>
+            )}
+          </fieldset>
+          {(message || (justImported === date && pendingIds.size > 0)) && (
+            <div className="dispatch-next" role="status">
+              <Check size={16} aria-hidden="true" />{' '}
+              {message || '订单已分解。勾选要发的订单后下载汇总。'}
+            </div>
+          )}
+          {waiting && (
+            <div className="dispatch-job" role="status" aria-live="polite">
+              <div>
+                <strong>
+                  {busy === 'export' && !active.length
+                    ? '正在提交工作包'
+                    : exportStates[active[0]?.state ?? 'preparing']}
+                </strong>
+                <span>
+                  {active.length > 1 ? `${active.length} 个工作包处理中` : '可以继续处理其他订单'}
+                </span>
+              </div>
+              <progress aria-label="工作包生成进度" />
+            </div>
+          )}
+          {latestReady && (
+            <div className="dispatch-job dispatch-ready">
+              <div>
+                <strong>工作包已生成</strong>
+                <span>
+                  {exportLabel(latestReady)} · {latestReady.count} 个订单
+                </span>
+                <a className="btn primary" href={exportFile(latestReady.id)}>
+                  <Download size={15} aria-hidden="true" /> 下载 ZIP
+                </a>
+              </div>
+            </div>
+          )}
+          {exports[0]?.state === 'failed' && (
+            <Notice>{exports[0].note || '工作包生成未完成，订单仍在待发清单，可重新导出。'}</Notice>
+          )}
+          {loading ? (
+            <Loading />
+          ) : (
+            <>
+              <div className="dispatch-selection">
+                <div className="dispatch-selection-main">
+                  <span aria-live="polite">
+                    <strong>{filteredIds.length} 个订单</strong>
+                    <small> · {scoped.length} 条明细</small>
+                  </span>
+                  {canSelect && (
+                    <div className="actions wrap">
+                      <button
+                        type="button"
+                        className={selected.size ? 'secondary' : 'primary'}
+                        disabled={allFilteredSelected || !!busy}
+                        onClick={() => choose(filteredIds, true)}
+                      >
+                        全选筛选结果
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={!filteredIds.length || !!busy}
+                        onClick={invertFilteredSelection}
+                      >
+                        反选筛选结果
+                      </button>
+                      {!!selected.size && (
+                        <button
+                          type="button"
+                          className="secondary"
+                          disabled={!!busy}
+                          onClick={() => setChecklist({ date, ids: new Set() })}
+                        >
+                          清除选择
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+                {canSelect && (
+                  <div className="dispatch-export-actions">
+                    <small aria-live="polite" id="dispatch-selection-summary">
+                      {selected.size ? (
+                        <>
+                          <strong>
+                            已选 {selected.size} 单 · {selectedUnits} 件
+                          </strong>
+                          {outsideFilter ? ` · ${outsideFilter} 条明细在当前筛选之外` : ''}
+                        </>
+                      ) : pendingIds.size ? (
+                        '勾选待发订单后下载'
+                      ) : (
+                        '该日期暂无待发订单'
+                      )}
+                    </small>
+                    {!!selected.size && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={!!busy}
+                        onClick={() => void submit(true)}
+                      >
+                        标记不发
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="primary dispatch-download"
+                      disabled={!selected.size || !!busy}
+                      aria-describedby="dispatch-selection-summary"
+                      onClick={() => void submit()}
+                    >
+                      <Download size={16} aria-hidden="true" /> 下载本日汇总
+                    </button>
+                  </div>
+                )}
+              </div>
+              {scoped.length ? (
+                <div className="table-wrap dispatch-order-table">
+                  <table>
+                    <thead>
+                      <tr>
+                        {canSelect && <th scope="col">选择</th>}
+                        <th scope="col">主图与 SKU</th>
+                        <th scope="col">工艺</th>
+                        <th scope="col">工厂</th>
+                        <th scope="col">件数</th>
+                        <th scope="col">状态</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {scoped.slice(0, limit).map((row) => (
+                        <tr
+                          key={JSON.stringify([row.transferId, row.sku, row.fnsku])}
+                          data-selected={selected.has(row.transferId)}
+                        >
+                          {canSelect && (
+                            <td>
+                              <input
+                                type="checkbox"
+                                aria-label={'选择订单 ' + row.transferId + ' ' + row.sku}
+                                checked={selected.has(row.transferId)}
+                                disabled={!!busy}
+                                onChange={(event) => choose([row.transferId], event.target.checked)}
+                              />
+                            </td>
+                          )}
+                          <td>
+                            <div className="dispatch-product">
+                              <OrderThumbnail sku={row.sku} />
+                              <div>
+                                <strong>{row.sku}</strong>
+                                <small title={row.title}>{row.title || row.fnsku}</small>
+                                <small>{row.transferId}</small>
+                              </div>
+                            </div>
+                          </td>
+                          <td>{row.craft ?? '待核对'}</td>
+                          <td>{row.factory ?? '待核对'}</td>
+                          <td>{row.units}</td>
+                          <td>
+                            <span className="dispatch-state" data-state={row.state}>
+                              {orderStates[row.state]}
+                            </span>
+                            {!!row.pending.length && (
+                              <small className="dispatch-review">{row.pending.join('、')}</small>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <Notice>
+                  {!date
+                    ? '请先导入 Seller Flex 订单 Excel。'
+                    : orders.length
+                      ? '当前筛选下没有订单。'
+                      : '这个 Flex 日期没有 C 组订单。'}
+                </Notice>
+              )}
+              {scoped.length > limit && (
+                <button
+                  type="button"
+                  className="secondary dispatch-more"
+                  onClick={() => setLimit((value) => value + 80)}
+                >
+                  显示更多订单
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      </section>
+      {!!otherExports.length && (
+        <Panel title="导出记录">
+          <div className="panel-body dispatch-history">
+            {otherExports.map((entry) => (
+              <div className="dispatch-history-item" key={entry.id}>
+                <div>
+                  <strong>{exportLabel(entry)}</strong>
+                  <small>
+                    {entry.count} 个订单 · {entry.filename}
+                  </small>
+                  {entry.note && <small>{entry.note}</small>}
+                </div>
+                {entry.state === 'ready' ? (
+                  <a className="btn secondary" href={exportFile(entry.id)}>
+                    <Download size={15} aria-hidden="true" /> 下载 ZIP
+                  </a>
+                ) : (
+                  <span className="dispatch-state">{exportStates[entry.state]}</span>
+                )}
+              </div>
+            ))}
           </div>
-          {scoped.length ? <div className="table-wrap dispatch-order-table"><table>
-            <thead><tr>{canSelect && <th scope="col">选择</th>}<th scope="col">主图与 SKU</th>
-              <th scope="col">工艺</th><th scope="col">工厂</th><th scope="col">件数</th><th scope="col">状态</th></tr></thead>
-            <tbody>{scoped.slice(0, limit).map(row => <tr key={JSON.stringify([row.transferId, row.sku, row.fnsku])} data-selected={selected.has(row.transferId)}>
-              {canSelect && <td><input type="checkbox" aria-label={'选择订单 ' + row.transferId + ' ' + row.sku}
-                checked={selected.has(row.transferId)} disabled={!!busy} onChange={event => choose([row.transferId], event.target.checked)} /></td>}
-              <td><div className="dispatch-product"><OrderThumbnail sku={row.sku} /><div>
-                <strong>{row.sku}</strong><small title={row.title}>{row.title || row.fnsku}</small><small>{row.transferId}</small>
-              </div></div></td>
-              <td>{row.craft ?? '待核对'}</td><td>{row.factory ?? '待核对'}</td><td>{row.units}</td>
-              <td><span className="dispatch-state" data-state={row.state}>{orderStates[row.state]}</span>
-                {!!row.pending.length && <small className="dispatch-review">{row.pending.join('、')}</small>}</td>
-            </tr>)}</tbody>
-          </table></div> : <Notice>{!date ? '请先导入 Seller Flex 订单 Excel。'
-            : orders.length ? '当前筛选下没有订单。' : '这个 Flex 日期没有 C 组订单。'}</Notice>}
-          {scoped.length > limit && <button type="button" className="secondary dispatch-more" onClick={() => setLimit(value => value + 80)}>
-            显示更多订单
-          </button>}
-        </>}
-      </div>
-    </section>
-    {!!otherExports.length && <Panel title="导出记录">
-      <div className="panel-body dispatch-history">
-        {otherExports.map(entry => <div className="dispatch-history-item" key={entry.id}>
-          <div><strong>{exportLabel(entry)}</strong>
-            <small>{entry.count} 个订单 · {entry.filename}</small>
-            {entry.note && <small>{entry.note}</small>}</div>
-          {entry.state === 'ready' ? <a className="btn secondary" href={exportFile(entry.id)}>
-            <Download size={15} aria-hidden="true" /> 下载 ZIP</a> : <span className="dispatch-state">{exportStates[entry.state]}</span>}
-        </div>)}
-      </div>
-    </Panel>}
-  </div>
+        </Panel>
+      )}
+    </div>
+  )
 }
 
 const factories = ['高璐工厂', '王总工厂', '石狮工厂'] as const
@@ -372,128 +737,386 @@ export const fulfillmentRulePath = '/order-sorting/fulfillment-rules'
 type PendingRules = Awaited<ReturnType<FulfillmentPackages['pendingRules']>>
 
 function productRuleRows(products: AttributeRow[], rules: FulfillmentRule[], prefixes: SkuTeamPrefix[]) {
-  const rows = new Map(rules.map(rule => [rule.code, {
-    code: rule.code, name: '', terms: new Set<string>(), rule: rule as FulfillmentRule | undefined,
-    factory: rule.factory as ProductFactory | null | undefined,
-  }]))
+  const rows = new Map(
+    rules.map((rule) => [
+      rule.code,
+      {
+        code: rule.code,
+        name: '',
+        terms: new Set<string>(),
+        rule: rule as FulfillmentRule | undefined,
+        factory: rule.factory as ProductFactory | null | undefined,
+      },
+    ]),
+  )
   const matchingRules = [...rules].sort((a, b) => b.code.length - a.code.length)
   for (const product of products) {
-    const code = String(product[2] ?? '').trim().toUpperCase()
-    const group = String(product[0] ?? '').trim().toUpperCase()
-    if (!isCGroupProduct(code, group, matchSkuTeam(String(product[3] || code).trim(), prefixes))) continue
-    const row = rows.get(code) ?? { code, name: '', terms: new Set<string>(), factory: undefined,
-      rule: matchingRules.find(rule => isSkuInProductCode(code, rule.code)) }
+    const code = String(product[2] ?? '')
+      .trim()
+      .toUpperCase()
+    const group = String(product[0] ?? '')
+      .trim()
+      .toUpperCase()
+    if (!isCGroupProduct(code, group, matchSkuTeam(String(product[3] || code).trim(), prefixes)))
+      continue
+    const row = rows.get(code) ?? {
+      code,
+      name: '',
+      terms: new Set<string>(),
+      factory: undefined,
+      rule: matchingRules.find((rule) => isSkuInProductCode(code, rule.code)),
+    }
     const name = String(product[4] ?? '').trim()
     row.name ||= name
     row.factory = resolvedProductFactory(product, row.rule) ?? row.factory
     row.terms.add(name.toUpperCase())
-    row.terms.add(String(product[3] ?? '').trim().toUpperCase())
+    row.terms.add(
+      String(product[3] ?? '')
+        .trim()
+        .toUpperCase(),
+    )
     rows.set(code, row)
   }
   return [...rows.values()]
 }
 
-export function FulfillmentRulesPanel({ products, prefixes, rules, canMaintain, onMaintain }: {
+export function FulfillmentRulesPanel({
+  products,
+  prefixes,
+  rules,
+  canMaintain,
+  onMaintain,
+}: {
   products?: AttributeRow[]
   prefixes?: SkuTeamPrefix[]
   rules: ReturnType<typeof useData<FulfillmentRule[]>>
   canMaintain: boolean
-  onMaintain: (code: string, sample?: string, suggestion?: Pick<FulfillmentRule, 'factory' | 'craft' | 'pod'>) => void
+  onMaintain: (
+    code: string,
+    sample?: string,
+    suggestion?: Pick<FulfillmentRule, 'factory' | 'craft' | 'pod'>,
+  ) => void
 }) {
   const { edit, session } = useAccess()
   const { params } = useLocation()
   const recent = useData<RecentDates>(packPath + '/recent-dates', edit)
   const [selectedDate, setSelectedDate] = useState('')
   const recentDates = recent.data ?? []
-  const date = selectedDate || (orderDate(params.get('packDate')) ?? storedOrderDate('pack-order-date:' + (session?.id ?? ''))
-    ?? recentDates[0]?.date) || ''
+  const date =
+    selectedDate ||
+    (orderDate(params.get('packDate')) ??
+      storedOrderDate('pack-order-date:' + (session?.id ?? '')) ??
+      recentDates[0]?.date) ||
+    ''
   const pending = useData<PendingRules>(fulfillmentRulePath + '/pending/' + date, edit && Boolean(date))
   const [search, setSearch] = useState('')
   const [factoryFilter, setFactoryFilter] = useState('')
   const [craftFilter, setCraftFilter] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [page, setPage] = useState(0)
-  const [view, setView] = useState<'catalog' | 'pending'>(() => params.get('rulesScope') === 'orders' ? 'pending' : 'catalog')
+  const [view, setView] = useState<'catalog' | 'pending'>(() =>
+    params.get('rulesScope') === 'orders' ? 'pending' : 'catalog',
+  )
   if (!edit) return null
   const term = search.trim().toUpperCase()
   const allRules = rules.data ?? []
   const catalog = productRuleRows(products ?? [], allRules, prefixes ?? [])
   const filtered = Boolean(term || factoryFilter || craftFilter || statusFilter)
-  const list = catalog.filter(({ code, terms, rule, factory }) =>
-    (!term || code.includes(term) || isSkuInProductCode(term, code) || [...terms].some(value => value.includes(term))) &&
-    (!factoryFilter || factory === factoryFilter) && (!craftFilter || rule?.craft === craftFilter) &&
-    (!statusFilter || (statusFilter === 'missing' && !rule) || (statusFilter === 'saved' && rule) ||
-      (statusFilter === 'excluded' && rule?.excluded) || (statusFilter === 'pod' && rule?.pod && !rule.excluded)))
+  const list = catalog.filter(
+    ({ code, terms, rule, factory }) =>
+      (!term ||
+        code.includes(term) ||
+        isSkuInProductCode(term, code) ||
+        [...terms].some((value) => value.includes(term))) &&
+      (!factoryFilter || factory === factoryFilter) &&
+      (!craftFilter || rule?.craft === craftFilter) &&
+      (!statusFilter ||
+        (statusFilter === 'missing' && !rule) ||
+        (statusFilter === 'saved' && rule) ||
+        (statusFilter === 'excluded' && rule?.excluded) ||
+        (statusFilter === 'pod' && rule?.pod && !rule.excluded)),
+  )
   const pageCount = Math.max(1, Math.ceil(list.length / 25))
   const currentPage = Math.min(page, pageCount - 1)
-  return <Panel title="C 组分拣规则" className="product-rules">
-    <div className="panel-body stack">
-      <ErrorBox error={view === 'pending' ? recent.error || pending.error : rules.error} />
-      <div className="product-segment" role="group" aria-label="分拣规则列表">
-        <button type="button" aria-pressed={view === 'catalog'} onClick={() => setView('catalog')}>按产品查规则</button>
-        <button type="button" aria-pressed={view === 'pending'} onClick={() => setView('pending')}>订单待补规则{pending.data && <span>{pending.data.length}</span>}</button>
+  return (
+    <Panel title="C 组分拣规则" className="product-rules">
+      <div className="panel-body stack">
+        <ErrorBox error={view === 'pending' ? recent.error || pending.error : rules.error} />
+        <fieldset className="product-segment" aria-label="分拣规则列表">
+          <button type="button" aria-pressed={view === 'catalog'} onClick={() => setView('catalog')}>
+            按产品查规则
+          </button>
+          <button type="button" aria-pressed={view === 'pending'} onClick={() => setView('pending')}>
+            订单待补规则{pending.data && <span>{pending.data.length}</span>}
+          </button>
+        </fieldset>
+        {view === 'pending' && (
+          <div className="stack">
+            <div className="product-filter-bar">
+              <label>
+                订单日期{' '}
+                <select
+                  value={date}
+                  disabled={recent.isLoading || !recentDates.length}
+                  onChange={(event) => setSelectedDate(event.target.value)}
+                >
+                  {!recentDates.some((item) => item.date === date) && (
+                    <option value={date}>{date || '暂无导入日期'}</option>
+                  )}
+                  {recentDates.map((item) => (
+                    <option key={item.date} value={item.date}>
+                      {item.date}（{item.batchCount} 批）
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            {recent.isLoading || (date && pending.isLoading) ? (
+              <Loading />
+            ) : pending.data?.length ? (
+              <div className="table-wrap product-rule-table">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>产品代码 / SKU</th>
+                      <th>商品</th>
+                      <th>件数</th>
+                      <th>参考规则</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pending.data.map((item) => (
+                      <tr key={item.code}>
+                        <td>
+                          <strong className="product-code">{item.code}</strong>
+                          {item.skus
+                            .filter((sku) => sku !== item.code)
+                            .map((sku) => (
+                              <div className="muted" key={sku}>
+                                {sku}
+                              </div>
+                            ))}
+                        </td>
+                        <td>{item.name || '—'}</td>
+                        <td>{item.units}</td>
+                        <td>
+                          {item.suggestion
+                            ? `${item.suggestion.factory} · ${item.suggestion.craft}`
+                            : item.relatedCodes.length
+                              ? '同系列规则不一致'
+                              : '—'}
+                          {!!item.relatedCodes.length && (
+                            <div className="muted">{item.relatedCodes.join('、')}</div>
+                          )}
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="secondary"
+                            disabled={!canMaintain}
+                            onClick={() =>
+                              onMaintain(item.code, item.skus[0], item.suggestion ?? undefined)
+                            }
+                          >
+                            维护产品资料
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              !pending.error &&
+              !recent.error && (
+                <Notice>{date ? '该日期的 C 组产品已有分拣规则。' : '暂无已导入的订单。'}</Notice>
+              )
+            )}
+          </div>
+        )}
+        {view === 'catalog' && (
+          <>
+            <fieldset className="product-filter-bar" aria-label="规则筛选">
+              <label className="product-filter-search">
+                搜索分拣规则{' '}
+                <span>
+                  <Search size={16} aria-hidden="true" />
+                  <input
+                    type="search"
+                    placeholder="产品代码、SKU 或名称"
+                    value={search}
+                    onChange={(event) => {
+                      setSearch(event.target.value)
+                      setPage(0)
+                    }}
+                  />
+                </span>
+              </label>
+              <label>
+                工厂{' '}
+                <select
+                  aria-label="工厂筛选"
+                  value={factoryFilter}
+                  onChange={(event) => {
+                    setFactoryFilter(event.target.value)
+                    setPage(0)
+                  }}
+                >
+                  <option value="">全部工厂</option>
+                  {factories.map((factory) => (
+                    <option key={factory}>{factory}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                工艺{' '}
+                <select
+                  aria-label="工艺筛选"
+                  value={craftFilter}
+                  onChange={(event) => {
+                    setCraftFilter(event.target.value)
+                    setPage(0)
+                  }}
+                >
+                  <option value="">全部工艺</option>
+                  {crafts.map((craft) => (
+                    <option key={craft}>{craft}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                范围{' '}
+                <select
+                  value={statusFilter}
+                  onChange={(event) => {
+                    setStatusFilter(event.target.value)
+                    setPage(0)
+                  }}
+                >
+                  <option value="">全部状态</option>
+                  <option value="missing">待补规则</option>
+                  <option value="saved">已有规则</option>
+                  <option value="pod">包含八点半</option>
+                  <option value="excluded">已排除</option>
+                </select>
+              </label>
+              {filtered && (
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => {
+                    setSearch('')
+                    setFactoryFilter('')
+                    setCraftFilter('')
+                    setStatusFilter('')
+                    setPage(0)
+                  }}
+                >
+                  清除筛选
+                </button>
+              )}
+            </fieldset>
+            {rules.isLoading ? (
+              <Loading />
+            ) : (
+              rules.data && (
+                <>
+                  <div className="product-results" aria-live="polite">
+                    <strong>{filtered ? `${list.length} / ${catalog.length}` : list.length}</strong>{' '}
+                    条记录
+                  </div>
+                  <div className="table-wrap product-rule-table">
+                    <table aria-label="C 组产品与分拣规则">
+                      <thead>
+                        <tr>
+                          <th>产品代码</th>
+                          <th>名称</th>
+                          <th>工厂</th>
+                          <th>工艺</th>
+                          <th>采购件数 / 件</th>
+                          <th>状态</th>
+                          <th>操作</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {list
+                          .slice(currentPage * 25, (currentPage + 1) * 25)
+                          .map(({ code, name, rule, factory }) => (
+                            <tr key={code}>
+                              <td className="product-code">{code}</td>
+                              <td>{name || '—'}</td>
+                              <td>{factory ?? '—'}</td>
+                              <td>{rule?.craft ?? '—'}</td>
+                              <td>{!rule || rule.excluded ? '—' : (rule.piecesPerSale ?? 1)}</td>
+                              <td>
+                                {!rule ? (
+                                  <span className="product-gap-tag">待补规则</span>
+                                ) : (
+                                  <>
+                                    <span
+                                      className="dispatch-state"
+                                      data-state={rule.pod ? 'pending' : undefined}
+                                    >
+                                      {rule.excluded ? '已排除' : rule.pod ? '八点半' : '已有规则'}
+                                    </span>
+                                    {rule.code !== code && (
+                                      <small className="sorting-filename">匹配 {rule.code}</small>
+                                    )}
+                                  </>
+                                )}
+                              </td>
+                              <td>
+                                <button
+                                  type="button"
+                                  className="secondary"
+                                  disabled={!canMaintain}
+                                  onClick={() => onMaintain(rule?.code ?? code)}
+                                >
+                                  {rule?.code && rule.code !== code
+                                    ? '维护匹配规则产品'
+                                    : '维护产品资料'}
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                    {!list.length && (
+                      <p className="sorting-empty">
+                        {filtered ? '当前筛选下没有产品或规则' : '暂无 C 组产品和规则'}
+                      </p>
+                    )}
+                  </div>
+                  {pageCount > 1 && (
+                    <div className="actions product-rule-actions product-list-footer">
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={!currentPage}
+                        onClick={() => setPage(currentPage - 1)}
+                      >
+                        上一页
+                      </button>
+                      <span>
+                        {currentPage + 1} / {pageCount}
+                      </span>
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={currentPage + 1 >= pageCount}
+                        onClick={() => setPage(currentPage + 1)}
+                      >
+                        下一页
+                      </button>
+                    </div>
+                  )}
+                </>
+              )
+            )}
+          </>
+        )}
       </div>
-      {view === 'pending' && <div className="stack">
-        <div className="product-filter-bar">
-        <label>订单日期 <select value={date} disabled={recent.isLoading || !recentDates.length}
-          onChange={event => setSelectedDate(event.target.value)}>
-          {!recentDates.some(item => item.date === date) && <option value={date}>{date || '暂无导入日期'}</option>}
-          {recentDates.map(item => <option key={item.date} value={item.date}>{item.date}（{item.batchCount} 批）</option>)}
-        </select></label>
-        </div>
-        {recent.isLoading || (date && pending.isLoading) ? <Loading /> : pending.data?.length ? <div className="table-wrap product-rule-table"><table>
-          <thead><tr><th>产品代码 / SKU</th><th>商品</th><th>件数</th><th>参考规则</th><th>操作</th></tr></thead>
-          <tbody>{pending.data.map(item => <tr key={item.code}>
-            <td><strong className="product-code">{item.code}</strong>{item.skus.filter(sku => sku !== item.code).map(sku => <div className="muted" key={sku}>{sku}</div>)}</td><td>{item.name || '—'}</td><td>{item.units}</td>
-            <td>{item.suggestion ? `${item.suggestion.factory} · ${item.suggestion.craft}` : item.relatedCodes.length ? '同系列规则不一致' : '—'}
-              {!!item.relatedCodes.length && <div className="muted">{item.relatedCodes.join('、')}</div>}</td>
-            <td><button type="button" className="secondary" disabled={!canMaintain} onClick={() =>
-              onMaintain(item.code, item.skus[0], item.suggestion ?? undefined)}>维护产品资料</button></td>
-          </tr>)}</tbody>
-        </table></div> : !pending.error && !recent.error && <Notice>{date ? '该日期的 C 组产品已有分拣规则。' : '暂无已导入的订单。'}</Notice>}
-      </div>}
-      {view === 'catalog' && <>
-      <div className="product-filter-bar" role="group" aria-label="规则筛选">
-        <label className="product-filter-search">搜索分拣规则 <span><Search size={16} aria-hidden="true" />
-          <input type="search" placeholder="产品代码、SKU 或名称" value={search}
-            onChange={event => { setSearch(event.target.value); setPage(0) }} />
-        </span></label>
-        <label>工厂 <select aria-label="工厂筛选" value={factoryFilter} onChange={event => { setFactoryFilter(event.target.value); setPage(0) }}>
-          <option value="">全部工厂</option>{factories.map(factory => <option key={factory}>{factory}</option>)}
-        </select></label>
-        <label>工艺 <select aria-label="工艺筛选" value={craftFilter} onChange={event => { setCraftFilter(event.target.value); setPage(0) }}>
-          <option value="">全部工艺</option>{crafts.map(craft => <option key={craft}>{craft}</option>)}
-        </select></label>
-        <label>范围 <select value={statusFilter} onChange={event => { setStatusFilter(event.target.value); setPage(0) }}>
-          <option value="">全部状态</option><option value="missing">待补规则</option><option value="saved">已有规则</option>
-          <option value="pod">包含八点半</option><option value="excluded">已排除</option>
-        </select></label>
-        {filtered && <button type="button" className="secondary" onClick={() => {
-          setSearch(''); setFactoryFilter(''); setCraftFilter(''); setStatusFilter(''); setPage(0)
-        }}>清除筛选</button>}
-      </div>
-      {rules.isLoading ? <Loading /> : rules.data && <>
-        <div className="product-results" aria-live="polite"><strong>{filtered ? `${list.length} / ${catalog.length}` : list.length}</strong> 条记录</div>
-        <div className="table-wrap product-rule-table"><table aria-label="C 组产品与分拣规则">
-        <thead><tr><th>产品代码</th><th>名称</th><th>工厂</th><th>工艺</th><th>采购件数 / 件</th><th>状态</th><th>操作</th></tr></thead>
-        <tbody>{list.slice(currentPage * 25, (currentPage + 1) * 25).map(({ code, name, rule, factory }) => <tr key={code}>
-          <td className="product-code">{code}</td><td>{name || '—'}</td><td>{factory ?? '—'}</td><td>{rule?.craft ?? '—'}</td>
-          <td>{!rule || rule.excluded ? '—' : rule.piecesPerSale ?? 1}</td>
-          <td>{!rule ? <span className="product-gap-tag">待补规则</span> : <>
-            <span className="dispatch-state" data-state={rule.pod ? 'pending' : undefined}>{rule.excluded ? '已排除' : rule.pod ? '八点半' : '已有规则'}</span>
-            {rule.code !== code && <small className="sorting-filename">匹配 {rule.code}</small>}
-          </>}</td>
-          <td><button type="button" className="secondary" disabled={!canMaintain} onClick={() =>
-            onMaintain(rule?.code ?? code)}>{rule?.code && rule.code !== code ? '维护匹配规则产品' : '维护产品资料'}</button></td>
-        </tr>)}</tbody>
-        </table>{!list.length && <p className="sorting-empty">{filtered ? '当前筛选下没有产品或规则' : '暂无 C 组产品和规则'}</p>}</div>
-        {pageCount > 1 && <div className="actions product-rule-actions product-list-footer">
-          <button type="button" className="secondary" disabled={!currentPage} onClick={() => setPage(currentPage - 1)}>上一页</button>
-          <span>{currentPage + 1} / {pageCount}</span>
-          <button type="button" className="secondary" disabled={currentPage + 1 >= pageCount} onClick={() => setPage(currentPage + 1)}>下一页</button>
-        </div>}
-      </>}
-      </>}
-    </div>
-  </Panel>
+    </Panel>
+  )
 }

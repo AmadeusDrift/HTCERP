@@ -2,8 +2,7 @@ import type { WorkflowStep } from 'cloudflare:workers'
 import { expect, it, vi } from 'vitest'
 import { AmazonUS } from '../../packages/amazon/adapter'
 import type { OpsBindings } from '../../packages/operations/model'
-import { readLowRatings } from '../../packages/weekly-feedback/low-ratings'
-import { stageLowRatingListings } from '../../packages/weekly-feedback/low-ratings'
+import { readLowRatings, stageLowRatingListings } from '../../packages/weekly-feedback/low-ratings'
 import { investigationFixture } from './assistant-run-fixture'
 
 it('retains dated positive low-rating counts and separates unknown from zero', async () => {

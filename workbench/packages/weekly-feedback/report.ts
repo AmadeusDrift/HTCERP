@@ -93,10 +93,12 @@ export async function feedbackRows(
     .bind(run.seller, run.marketplace, asins)
     .all<Action>()
   for (const item of items.results) {
-    const linked = listings.results.filter((row) => row.asin === item.asin).map((row) => {
-      const team = matchSkuTeam(row.sku, teamPrefixes)
-      return team ? { ...row, operator_name: skuTeamNames[team] } : row
-    })
+    const linked = listings.results
+      .filter((row) => row.asin === item.asin)
+      .map((row) => {
+        const team = matchSkuTeam(row.sku, teamPrefixes)
+        return team ? { ...row, operator_name: skuTeamNames[team] } : row
+      })
     const data: Feedback | null = item.data ? JSON.parse(item.data) : null
     rows.push({
       asin: item.asin,
@@ -105,7 +107,9 @@ export async function feedbackRows(
       title: linked[0]?.title || item.asin,
       skus: linked.map((row) => row.sku),
       image: run.id.startsWith('remote-u4-weekly-feedback-')
-        ? (item.image && /^\/api\/weekly-feedback\/u4\/image\/[a-f0-9-]{36}$/.test(item.image) ? item.image : null)
+        ? item.image && /^\/api\/weekly-feedback\/u4\/image\/[a-f0-9-]{36}$/.test(item.image)
+          ? item.image
+          : null
         : safeImage(linked.find((row) => row.image)?.image ?? item.image),
       imageError: item.image_error,
       assignments: linked.map((row) => ({
@@ -191,22 +195,32 @@ function groupMessage(
   link: string,
   translatedNames: ReadonlyMap<string, string>,
 ) {
-  const lines = result.rows.flatMap((row) => {
-    const topics = [...row.topics].sort((a, b) => (b.mentions ?? -1) - (a.mentions ?? -1))
-    const reasons = [...new Set(topics.map((topic) => {
-      const name = topic.name.trim().replace(/\s+/g, ' ')
-      return groupTopicNames.get(name.toLowerCase()) ??
-        (topic.label === '待人工归类' ? [...name].slice(0, 32).join('') : topic.label)
-    }).filter(Boolean))].slice(0, 3)
-    const low = row.lowRatingCount === null ? '未统计' : `${row.lowRatingCount} 条`
-    return row.assignments
-      .filter((assignment) => assignment.accountId === owner.accountId)
-      .map(({ sku, title }) => {
-        const name = translatedNames.get(title) ?? shortProductName(title)
-        const fields = [name, sku, row.asin, low, reasons.join('、') || '暂无主题']
-        return { sku, text: fields.join('｜') }
-      })
-  }).sort((a, b) => a.sku.localeCompare(b.sku))
+  const lines = result.rows
+    .flatMap((row) => {
+      const topics = [...row.topics].sort((a, b) => (b.mentions ?? -1) - (a.mentions ?? -1))
+      const reasons = [
+        ...new Set(
+          topics
+            .map((topic) => {
+              const name = topic.name.trim().replace(/\s+/g, ' ')
+              return (
+                groupTopicNames.get(name.toLowerCase()) ??
+                (topic.label === '待人工归类' ? [...name].slice(0, 32).join('') : topic.label)
+              )
+            })
+            .filter(Boolean),
+        ),
+      ].slice(0, 3)
+      const low = row.lowRatingCount === null ? '未统计' : `${row.lowRatingCount} 条`
+      return row.assignments
+        .filter((assignment) => assignment.accountId === owner.accountId)
+        .map(({ sku, title }) => {
+          const name = translatedNames.get(title) ?? shortProductName(title)
+          const fields = [name, sku, row.asin, low, reasons.join('、') || '暂无主题']
+          return { sku, text: fields.join('｜') }
+        })
+    })
+    .sort((a, b) => a.sku.localeCompare(b.sku))
   const complete = result.total === result.rows.length
   const header = [`商品差评周报｜${run.week}｜${owner.name}`]
   if (complete) {
@@ -247,10 +261,12 @@ export async function notificationDraft(
   for (const owner of owners.results) {
     if (options.recipients && !options.recipients.has(owner.accountId)) continue
     const result = await feedbackRows(db, run, { status: 'available', owner: owner.accountId })
-    const titles = result.rows.flatMap((row) => row.assignments
-      .filter((assignment) => assignment.accountId === owner.accountId)
-      .map((assignment) => assignment.title))
-    const translatedNames = await options.names?.(titles) ?? new Map<string, string>()
+    const titles = result.rows.flatMap((row) =>
+      row.assignments
+        .filter((assignment) => assignment.accountId === owner.accountId)
+        .map((assignment) => assignment.title),
+    )
+    const translatedNames = (await options.names?.(titles)) ?? new Map<string, string>()
     const lines = [
       `商品差评原因周报｜${run.week}`,
       '负责运营：' + owner.name,

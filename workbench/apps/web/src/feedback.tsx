@@ -368,23 +368,35 @@ export function FeedbackCenter() {
         <div className="actions">
           <label>
             店铺{' '}
-            <select aria-label="差评店铺" value={shop} disabled={write.isPending} onChange={(event) => {
-              setShop(event.target.value === 'U4' ? 'U4' : 'U2'); setRunId(''); setPage(0)
-              setDraft(null); setConfigure(false); setDraftError(''); write.reset()
-            }}>
+            <select
+              aria-label="差评店铺"
+              value={shop}
+              disabled={write.isPending}
+              onChange={(event) => {
+                setShop(event.target.value === 'U4' ? 'U4' : 'U2')
+                setRunId('')
+                setPage(0)
+                setDraft(null)
+                setConfigure(false)
+                setDraftError('')
+                write.reset()
+              }}
+            >
               <option value="U2">U2</option>
               <option value="U4">U4</option>
             </select>
           </label>
-          {shop === 'U2' && <button
-            type="button"
-            className="btn"
-            disabled={!run || run.status === 'running' || draftLoading}
-            onClick={() => void preview()}
-          >
-            <FileText size={16} />
-            {draftLoading ? '读取中…' : '企业微信草稿'}
-          </button>}
+          {shop === 'U2' && (
+            <button
+              type="button"
+              className="btn"
+              disabled={!run || run.status === 'running' || draftLoading}
+              onClick={() => void preview()}
+            >
+              <FileText size={16} />
+              {draftLoading ? '读取中…' : '企业微信草稿'}
+            </button>
+          )}
           {edit && (
             <button
               type="button"
@@ -733,7 +745,13 @@ export function FeedbackCenter() {
                   </p>
                 ) : (
                   row.topics.map((topic) => (
-                    <TopicHandling key={run.id + topic.name} row={row} topic={topic} run={run.id} shop={shop} />
+                    <TopicHandling
+                      key={run.id + topic.name}
+                      row={row}
+                      topic={topic}
+                      run={run.id}
+                      shop={shop}
+                    />
                   ))
                 )}
               </article>

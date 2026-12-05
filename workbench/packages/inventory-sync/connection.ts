@@ -24,8 +24,14 @@ export class InventoryConnection {
   constructor(private readonly db: D1Database) {}
   async session(actor: ConnectionActor) {
     const capability = actor.role === 'admin' ? undefined : packOrdersCapability
-    if (capability && !await this.db.prepare(`SELECT 1 FROM accounts a WHERE a.id=? AND a.active=1 AND ${packAuthorized}`)
-      .bind(actor.id).first()) throw new PublicError('FORBIDDEN', '当前账户没有订单插件连接权限。', 403)
+    if (
+      capability &&
+      !(await this.db
+        .prepare(`SELECT 1 FROM accounts a WHERE a.id=? AND a.active=1 AND ${packAuthorized}`)
+        .bind(actor.id)
+        .first())
+    )
+      throw new PublicError('FORBIDDEN', '当前账户没有订单插件连接权限。', 403)
     return {
       actor: { id: actor.id, displayName: actor.username, role: actor.role },
       scope: await inventoryDeviceScope(this.db),
@@ -85,11 +91,20 @@ export class InventoryConnection {
       )
       .first<{ id: string; expires_at: number }>()
     if (!saved) throw denied()
-    return { grantId: saved.id, expiresAt: saved.expires_at, scope, ...(capability ? { capability } : {}) }
+    return {
+      grantId: saved.id,
+      expiresAt: saved.expires_at,
+      scope,
+      ...(capability ? { capability } : {}),
+    }
   }
   async connect(input: unknown, now: number) {
     const data = z
-      .object({ grantId: z.uuid(), verifier: z.string().regex(/^[a-f0-9]{64}$/), capability: z.literal(packOrdersCapability).optional() })
+      .object({
+        grantId: z.uuid(),
+        verifier: z.string().regex(/^[a-f0-9]{64}$/),
+        capability: z.literal(packOrdersCapability).optional(),
+      })
       .strict()
       .parse(input)
     const challenge = await connectionDigest(data.verifier)
@@ -104,7 +119,9 @@ export class InventoryConnection {
     const allowed = capability ? packAuthorized : `a.role='admin'`
     const ownerColumns = capability ? ',owner_id,owner_auth_version' : ''
     const ownerValues = capability ? ',g.actor_id,a.auth_version' : ''
-    const ownerCheck = capability ? 'AND d.owner_id=g.actor_id AND d.owner_auth_version=a.auth_version' : ''
+    const ownerCheck = capability
+      ? 'AND d.owner_id=g.actor_id AND d.owner_auth_version=a.auth_version'
+      : ''
     const validGrant = `FROM ${grants} g JOIN accounts a ON a.id=g.actor_id
       JOIN account_sessions s ON s.token_hash=g.session_hash AND s.account_id=a.id AND s.auth_version=a.auth_version
       WHERE g.id=? AND g.challenge=? AND g.scope_json=? AND g.expires_at>?
@@ -130,6 +147,13 @@ export class InventoryConnection {
       .bind(...args, tokenHash)
       .first<{ device_id: string }>()
     if (!saved) throw denied()
-    return { deviceId: saved.device_id, token, mode: 'SIMULATION' as const, scope, pollSeconds: 60, ...(capability ? { capability } : {}) }
+    return {
+      deviceId: saved.device_id,
+      token,
+      mode: 'SIMULATION' as const,
+      scope,
+      pollSeconds: 60,
+      ...(capability ? { capability } : {}),
+    }
   }
 }

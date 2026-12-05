@@ -17,10 +17,10 @@ import {
   type JobKind,
   type Meta,
   modelLabel,
-  runModeLabels,
   type PageResult,
   type Product,
   platforms,
+  runModeLabels,
   type Strategy,
 } from './models'
 import { ReferenceImage } from './reference-image'
@@ -75,18 +75,20 @@ function Selector({ choose }: { choose: (p: Product) => void }) {
           <div className="plain-empty">本地商品库未匹配到该商品。</div>
         ) : (
           <div className="picker-list">
-            {result.data.items.filter(p => ['amazon','temu'].includes(p.platform)).map((p) => (
-              <button key={p.id} type="button" className="picker-row" onClick={() => choose(p)}>
-                <Thumb p={p} />
-                <div>
-                  <b>{p.title_cn || p.title}</b>
-                  <small>
-                    {platforms[p.platform]} · {p.external_id}
-                  </small>
-                </div>
-                <ChevronRight size={15} />
-              </button>
-            ))}
+            {result.data.items
+              .filter((p) => ['amazon', 'temu'].includes(p.platform))
+              .map((p) => (
+                <button key={p.id} type="button" className="picker-row" onClick={() => choose(p)}>
+                  <Thumb p={p} />
+                  <div>
+                    <b>{p.title_cn || p.title}</b>
+                    <small>
+                      {platforms[p.platform]} · {p.external_id}
+                    </small>
+                  </div>
+                  <ChevronRight size={15} />
+                </button>
+              ))}
           </div>
         ))}
     </div>
@@ -158,7 +160,9 @@ export function Research() {
       : [
           '确定研究范围',
           '整理事实与缺失项',
-          ...(mode === 'live' ? ['检索 Amazon 美国站候选', '保存研究结论和后续行动'] : ['保存已有资料的核验结果']),
+          ...(mode === 'live'
+            ? ['检索 Amazon 美国站候选', '保存研究结论和后续行动']
+            : ['保存已有资料的核验结果']),
         ]
   const pending = !strategy || create.isPending
   function validate() {
@@ -178,7 +182,13 @@ export function Research() {
       boundaries.some((n, i) => !Number.isSafeInteger(n) || n < 0 || (i > 0 && n >= boundaries[i - 1]))
     )
       return '销量分层需填写从高到低的不重复整数。'
-    if (mode === 'live' && kind === 'discovery' && plat !== 'amazon' && !inputs.categoryId && !inputs.keyword)
+    if (
+      mode === 'live' &&
+      kind === 'discovery' &&
+      plat !== 'amazon' &&
+      !inputs.categoryId &&
+      !inputs.keyword
+    )
       return '在线发现需要至少一个来源类目或关键词。'
     if (
       mode === 'live' &&
@@ -321,18 +331,26 @@ export function Research() {
                     />
                   </Field>
                   <Field label="商品类目">
-                    {plat === 'amazon' ? <input aria-label="Amazon 类目编号" placeholder="全部类目，或输入 Amazon 类目编号"
-                      value={effectiveCategory} onChange={e => setCategory(e.target.value.replace(/\D/g,'') || '__all')} /> : <Select
-                      value={effectiveCategory}
-                      onValueChange={(value) => setCategory(value || '__all')}
-                      options={[
-                        { value: '', label: '全部类目' },
-                        ...cats.map((c) => ({
-                          value: c.value.replace(/^[^:]+:/, ''),
-                          label: c.label,
-                        })),
-                      ]}
-                    />}
+                    {plat === 'amazon' ? (
+                      <input
+                        aria-label="Amazon 类目编号"
+                        placeholder="全部类目，或输入 Amazon 类目编号"
+                        value={effectiveCategory}
+                        onChange={(e) => setCategory(e.target.value.replace(/\D/g, '') || '__all')}
+                      />
+                    ) : (
+                      <Select
+                        value={effectiveCategory}
+                        onValueChange={(value) => setCategory(value || '__all')}
+                        options={[
+                          { value: '', label: '全部类目' },
+                          ...cats.map((c) => ({
+                            value: c.value.replace(/^[^:]+:/, ''),
+                            label: c.label,
+                          })),
+                        ]}
+                      />
+                    )}
                   </Field>
                   <Field label="关键词">
                     <input
@@ -351,7 +369,10 @@ export function Research() {
                       onChange={(e) => setPrice(e.target.value)}
                     />
                   </Field>
-                  <Field label="各层累计销量至少多少件" hint="按从高到低的顺序填写，各层之间用逗号分隔。">
+                  <Field
+                    label="各层累计销量至少多少件"
+                    hint="按从高到低的顺序填写，各层之间用逗号分隔。"
+                  >
                     <input
                       value={tiers}
                       placeholder={f?.tiers?.join(', ') || '50000, 30000, 10000'}
@@ -409,7 +430,10 @@ export function Research() {
         <div className="stack">
           <Panel title="运行配置" extra={<SlidersIcon />}>
             <div className="panel-body stack">
-              <Field label="执行方式" hint="使用已有资料免费。获取最新资料可能消耗数据积分或产生 AI 费用，受本次任务和团队每日预算限制。">
+              <Field
+                label="执行方式"
+                hint="使用已有资料免费。获取最新资料可能消耗数据积分或产生 AI 费用，受本次任务和团队每日预算限制。"
+              >
                 <Select
                   value={mode}
                   onValueChange={(value) => setMode(value as typeof mode)}
@@ -484,7 +508,9 @@ export function Research() {
               {planned && (
                 <Notice success>
                   已核对输入范围。策略 v{strategy?.version}，
-                  {mode === 'cache' ? '本次使用已有资料，免费核验。' : '本次获取最新资料，按实际用量计费。'}
+                  {mode === 'cache'
+                    ? '本次使用已有资料，免费核验。'
+                    : '本次获取最新资料，按实际用量计费。'}
                 </Notice>
               )}
               <button

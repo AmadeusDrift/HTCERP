@@ -66,7 +66,9 @@ it('writes zero SKU and label rows for 10,000 unchanged items in the D1 runtime'
       prepare: (sql: string) => wrap(sql, db.prepare(sql)),
       batch: async (ss: ReturnType<typeof wrap>[]) => {
         const out = await db.batch(ss.map((s) => s.raw))
-        out.forEach((r, i) => record(ss[i].sql, r.meta.rows_written))
+        out.forEach((r, i) => {
+          record(ss[i].sql, r.meta.rows_written)
+        })
         return out
       },
     } as unknown as D1Database

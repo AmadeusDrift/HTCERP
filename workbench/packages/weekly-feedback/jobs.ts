@@ -9,7 +9,15 @@ import { remotePerformanceIdentity } from '../remote-amazon/performance'
 import { remoteReadDevice } from '../remote-amazon/read-queue'
 import { remoteWorkflowRead, remoteWorkflowReceipt } from '../remote-amazon/read-workflow'
 import { collectWeeklyLowRatings, stageLowRatingListings } from './low-ratings'
-import { type Feedback, feedbackWeek, listingPage, listingProduct, marketplace, mergeTopics, safeImage } from './model'
+import {
+  type Feedback,
+  feedbackWeek,
+  listingPage,
+  listingProduct,
+  marketplace,
+  mergeTopics,
+  safeImage,
+} from './model'
 import { weeklyProductNames } from './product-names'
 import { sendWeeklyNotifications } from './wecom'
 
@@ -18,49 +26,123 @@ const message = (error: unknown) => (error instanceof PublicError ? error.messag
 export const remoteWeeklyFeedbackPrefix = 'remote-u4-weekly-feedback-'
 
 const topicResult = z.object({
-  asin:z.string(), period:z.object({startDate:z.string(),endDate:z.string()}).nullable(),
-  topics:z.array(z.object({name:z.string(), mentions:z.number().nullable(), snippets:z.array(z.string()),occurrence:z.number().optional(),impact:z.number().optional()})),
+  asin: z.string(),
+  period: z.object({ startDate: z.string(), endDate: z.string() }).nullable(),
+  topics: z.array(
+    z.object({
+      name: z.string(),
+      mentions: z.number().nullable(),
+      snippets: z.array(z.string()),
+      occurrence: z.number().optional(),
+      impact: z.number().optional(),
+    }),
+  ),
 })
-type Topics = Omit<Feedback,'lowRatingCount'>
+type Topics = Omit<Feedback, 'lowRatingCount'>
 
-async function saveTopics(db:D1Database,id:string,mentions:Topics,impact:Topics,lowRatingCount?:number) {
-  const samePeriod = mentions.period?.startDate===impact.period?.startDate && mentions.period?.endDate===impact.period?.endDate
-  const data = {...mentions,topics:mergeTopics(mentions.topics,samePeriod?impact.topics:[]),...(lowRatingCount !== undefined && {lowRatingCount})}
-  await db.prepare(`INSERT INTO weekly_feedback_items(run,asin,data,status) VALUES(?,?,?,?)
+async function saveTopics(
+  db: D1Database,
+  id: string,
+  mentions: Topics,
+  impact: Topics,
+  lowRatingCount?: number,
+) {
+  const samePeriod =
+    mentions.period?.startDate === impact.period?.startDate &&
+    mentions.period?.endDate === impact.period?.endDate
+  const data = {
+    ...mentions,
+    topics: mergeTopics(mentions.topics, samePeriod ? impact.topics : []),
+    ...(lowRatingCount !== undefined && { lowRatingCount }),
+  }
+  await db
+    .prepare(`INSERT INTO weekly_feedback_items(run,asin,data,status) VALUES(?,?,?,?)
     ON CONFLICT(run,asin) DO UPDATE SET data=excluded.data,status=excluded.status,error=NULL WHERE weekly_feedback_items.status='failed'`)
-    .bind(id,mentions.asin,JSON.stringify(data),data.topics.length?'available':'no_data').run()
+    .bind(id, mentions.asin, JSON.stringify(data), data.topics.length ? 'available' : 'no_data')
+    .run()
 }
 
-async function stageRemoteTopic(env:OpsBindings,step:WorkflowStep,id:string,seller:string,asin:string,repair:boolean,lowRatingCount?:number) {
+async function stageRemoteTopic(
+  env: OpsBindings,
+  step: WorkflowStep,
+  id: string,
+  seller: string,
+  asin: string,
+  repair: boolean,
+  lowRatingCount?: number,
+) {
   const prefix = 'u4-weekly-' + asin
-  const existing = await step.do(prefix + '-existing',async () => env.DB.prepare('SELECT status FROM weekly_feedback_items WHERE run=? AND asin=?')
-    .bind(id,asin).first<{status:string}>())
-  if (existing && (!repair || existing.status!=='failed')) return
+  const existing = await step.do(prefix + '-existing', async () =>
+    env.DB.prepare('SELECT status FROM weekly_feedback_items WHERE run=? AND asin=?')
+      .bind(id, asin)
+      .first<{ status: string }>(),
+  )
+  if (existing && (!repair || existing.status !== 'failed')) return
   try {
-    const mentions = topicResult.parse(await remoteWorkflowRead(env.DB,step,prefix+'-mentions',seller,{kind:'feedback',asin,sort:'MENTIONS'}))
-    const impact = mentions.topics.length ? topicResult.parse(await remoteWorkflowRead(env.DB,step,prefix+'-impact',seller,{kind:'feedback',asin,sort:'STAR_RATING_IMPACT'})) : mentions
-    await step.do(prefix+'-save',() => saveTopics(env.DB,id,mentions,impact,lowRatingCount))
+    const mentions = topicResult.parse(
+      await remoteWorkflowRead(env.DB, step, prefix + '-mentions', seller, {
+        kind: 'feedback',
+        asin,
+        sort: 'MENTIONS',
+      }),
+    )
+    const impact = mentions.topics.length
+      ? topicResult.parse(
+          await remoteWorkflowRead(env.DB, step, prefix + '-impact', seller, {
+            kind: 'feedback',
+            asin,
+            sort: 'STAR_RATING_IMPACT',
+          }),
+        )
+      : mentions
+    await step.do(prefix + '-save', () => saveTopics(env.DB, id, mentions, impact, lowRatingCount))
   } catch (error) {
-    if (error instanceof Error && error.name==='WorkflowInternalError') throw error
-    if (error instanceof PublicError && ['SOURCE_AUTH','FEEDBACK_FORBIDDEN','NOT_CONFIGURED'].includes(error.code)) throw error
-    await step.do(prefix+'-failed',async () => {
-      await env.DB.prepare(`INSERT OR IGNORE INTO weekly_feedback_items(run,asin,status,error,data) VALUES(?,?,'failed',?,?)`)
-        .bind(id,asin,message(error),lowRatingCount===undefined?null:JSON.stringify({asin,period:null,topics:[],lowRatingCount})).run()
+    if (error instanceof Error && error.name === 'WorkflowInternalError') throw error
+    if (
+      error instanceof PublicError &&
+      ['SOURCE_AUTH', 'FEEDBACK_FORBIDDEN', 'NOT_CONFIGURED'].includes(error.code)
+    )
+      throw error
+    await step.do(prefix + '-failed', async () => {
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO weekly_feedback_items(run,asin,status,error,data) VALUES(?,?,'failed',?,?)`,
+      )
+        .bind(
+          id,
+          asin,
+          message(error),
+          lowRatingCount === undefined
+            ? null
+            : JSON.stringify({ asin, period: null, topics: [], lowRatingCount }),
+        )
+        .run()
     })
     return
   }
   try {
-    const image = await remoteWorkflowReceipt(env.DB,step,prefix+'-image-link',seller,{kind:'image',asin})
-    if (typeof image.result==='string' && image.result) {
-      const artifact = await remoteWorkflowReceipt(env.DB,step,prefix+'-image-file',seller,{kind:'image-file',sourceRead:image.id})
-      await step.do(prefix+'-save-image',async () => {
-        await env.DB.prepare('UPDATE weekly_feedback_items SET image=?,image_error=NULL WHERE run=? AND asin=?').bind('/api/weekly-feedback/u4/image/' + artifact.id,id,asin).run()
+    const image = await remoteWorkflowReceipt(env.DB, step, prefix + '-image-link', seller, {
+      kind: 'image',
+      asin,
+    })
+    if (typeof image.result === 'string' && image.result) {
+      const artifact = await remoteWorkflowReceipt(env.DB, step, prefix + '-image-file', seller, {
+        kind: 'image-file',
+        sourceRead: image.id,
+      })
+      await step.do(prefix + '-save-image', async () => {
+        await env.DB.prepare(
+          'UPDATE weekly_feedback_items SET image=?,image_error=NULL WHERE run=? AND asin=?',
+        )
+          .bind('/api/weekly-feedback/u4/image/' + artifact.id, id, asin)
+          .run()
       })
     }
   } catch (error) {
-    if (error instanceof Error && error.name==='WorkflowInternalError') throw error
-    await step.do(prefix+'-image-failed',async () => {
-      await env.DB.prepare('UPDATE weekly_feedback_items SET image_error=? WHERE run=? AND asin=?').bind('异地商品主图下载失败。',id,asin).run()
+    if (error instanceof Error && error.name === 'WorkflowInternalError') throw error
+    await step.do(prefix + '-image-failed', async () => {
+      await env.DB.prepare('UPDATE weekly_feedback_items SET image_error=? WHERE run=? AND asin=?')
+        .bind('异地商品主图下载失败。', id, asin)
+        .run()
     })
   }
 }
@@ -126,8 +208,7 @@ export async function launchWeeklyFeedback(
 ) {
   const now = scheduledTime ?? Date.now()
   const week = feedbackWeek(now)
-  const id =
-    prefix + (scheduledTime === undefined ? crypto.randomUUID() : seller + '-' + week)
+  const id = prefix + (scheduledTime === undefined ? crypto.randomUUID() : seller + '-' + week)
   await env.DB.prepare(
     "UPDATE weekly_feedback_runs SET status='failed',finished=?,error='汇总超时，可手动重新生成。' WHERE seller=? AND status='running' AND started<?",
   )
@@ -173,13 +254,17 @@ export async function scheduleWeeklyFeedback(env: OpsBindings, scheduledTime: nu
   if (store) await launchWeeklyFeedback(env, store.seller, scheduledTime)
 }
 
-export async function scheduleRemoteWeeklyFeedback(env:OpsBindings,scheduledTime:number) {
-  const beijing = new Date(scheduledTime + 8*3600000)
-  if (beijing.getUTCDay()!==3 || beijing.getUTCHours()!==9 || beijing.getUTCMinutes()!==0) return
-  const enabled = await env.DB.prepare('SELECT enabled FROM weekly_feedback_settings WHERE singleton=1').first<{enabled:number}>()
+export async function scheduleRemoteWeeklyFeedback(env: OpsBindings, scheduledTime: number) {
+  const beijing = new Date(scheduledTime + 8 * 3600000)
+  if (beijing.getUTCDay() !== 3 || beijing.getUTCHours() !== 9 || beijing.getUTCMinutes() !== 0) return
+  const enabled = await env.DB.prepare(
+    'SELECT enabled FROM weekly_feedback_settings WHERE singleton=1',
+  ).first<{ enabled: number }>()
   if (!enabled?.enabled) return
-  const device = await env.DB.prepare(`SELECT seller FROM (${remoteReadDevice}) d WHERE protocol_version>=4`).first<{seller:string}>()
-  if (device) return launchWeeklyFeedback(env,device.seller,scheduledTime,remoteWeeklyFeedbackPrefix)
+  const device = await env.DB.prepare(
+    `SELECT seller FROM (${remoteReadDevice}) d WHERE protocol_version>=4`,
+  ).first<{ seller: string }>()
+  if (device) return launchWeeklyFeedback(env, device.seller, scheduledTime, remoteWeeklyFeedbackPrefix)
 }
 
 export async function weeklyFeedbackWorkflow(
@@ -209,7 +294,8 @@ export async function weeklyFeedbackWorkflow(
           week?: string
         }>()
       if (!row) throw new Error(repair ? '周报尚未完成已识别 ASIN 的扫描。' : '周报未启动')
-      if (remote && (await remotePerformanceIdentity(env.DB))?.seller!==row.seller) throw new Error('U4 店铺连接已变更。')
+      if (remote && (await remotePerformanceIdentity(env.DB))?.seller !== row.seller)
+        throw new Error('U4 店铺连接已变更。')
       const prior = repair
         ? null
         : await env.DB.prepare(
@@ -220,10 +306,12 @@ export async function weeklyFeedbackWorkflow(
       return { ...row, priorRun: prior?.id ?? null }
     })
     const filtered = filterLowRatings && !repair
-    const lowRatings = filtered ? await collectWeeklyLowRatings(env, step, run.week!, remote ? run.seller : undefined) : null
+    const lowRatings = filtered
+      ? await collectWeeklyLowRatings(env, step, run.week!, remote ? run.seller : undefined)
+      : null
     const lowByAsin = new Map(lowRatings?.found)
     if (lowRatings)
-      await stageLowRatingListings(env, step, id, run.seller, run.priorRun, lowRatings.found,remote)
+      await stageLowRatingListings(env, step, id, run.seller, run.priorRun, lowRatings.found, remote)
     const ranges = repair || filtered ? [] : [[Date.UTC(1994, 0), Date.parse(run.started), 0]]
     let sequence = 0,
       reported = repair ? run.reported : 0,
@@ -236,19 +324,29 @@ export async function weeklyFeedbackWorkflow(
       const tokens = new Set<string>()
       do {
         const token = cursor
-        const captured = remote ? listingPage.parse(await remoteWorkflowRead(env.DB,step,'u4-weekly-listings-'+sequence,run.seller,{
-          kind:'weekly-listings',from:new Date(start).toISOString(),through:new Date(end).toISOString(),cursor:token,
-        })) : null
+        const captured = remote
+          ? listingPage.parse(
+              await remoteWorkflowRead(env.DB, step, 'u4-weekly-listings-' + sequence, run.seller, {
+                kind: 'weekly-listings',
+                from: new Date(start).toISOString(),
+                through: new Date(end).toISOString(),
+                cursor: token,
+              }),
+            )
+          : null
         const page: { count: number; size: number; next: string | null } = await step.do(
           'weekly-listings-' + sequence++,
           { retries: { limit: 3, delay: '5 seconds', backoff: 'exponential' } },
           async () => {
-            const result = captured ?? await new AmazonUS((await providerCredentials(env, 'amazon')).credentials, undefined, env.DB).feedbackListings(
-              run.seller,
-              start,
-              end,
-              token,
-            )
+            const result =
+              captured ??
+              (await new AmazonUS(
+                (
+                  await providerCredentials(env, 'amazon')
+                ).credentials,
+                undefined,
+                env.DB,
+              ).feedbackListings(run.seller, start, end, token))
             if (result.numberOfResults <= 1000 && result.items.length) {
               const rows = result.items.map(listingProduct)
               const unresolved = rows.filter((row) => row.role === 'unknown' && row.asin)
@@ -318,31 +416,56 @@ export async function weeklyFeedbackWorkflow(
     if (!filtered && (resolveListings || run.priorRun)) {
       let afterSku = ''
       for (let page = 0; ; page++) {
-        const unresolved = async () => (await env.DB.prepare(
-          run.priorRun
-            ? "SELECT l.sku,l.asin FROM weekly_feedback_listings l WHERE l.run=? AND l.role='unknown' AND l.sku>? AND NOT EXISTS(SELECT 1 FROM weekly_feedback_listings previous WHERE previous.run=? AND previous.sku=l.sku AND previous.asin IS l.asin) ORDER BY l.sku LIMIT 20"
-            : "SELECT sku,asin FROM weekly_feedback_listings WHERE run=? AND role='unknown' AND sku>? ORDER BY sku LIMIT 20",
-        ).bind(...(run.priorRun ? [id,afterSku,run.priorRun] : [id,afterSku])).all<{sku:string;asin:string|null}>()).results
-        const remoteRows = remote ? await step.do('u4-weekly-unresolved-' + page,unresolved) : null
+        const unresolved = async () =>
+          (
+            await env.DB.prepare(
+              run.priorRun
+                ? "SELECT l.sku,l.asin FROM weekly_feedback_listings l WHERE l.run=? AND l.role='unknown' AND l.sku>? AND NOT EXISTS(SELECT 1 FROM weekly_feedback_listings previous WHERE previous.run=? AND previous.sku=l.sku AND previous.asin IS l.asin) ORDER BY l.sku LIMIT 20"
+                : "SELECT sku,asin FROM weekly_feedback_listings WHERE run=? AND role='unknown' AND sku>? ORDER BY sku LIMIT 20",
+            )
+              .bind(...(run.priorRun ? [id, afterSku, run.priorRun] : [id, afterSku]))
+              .all<{ sku: string; asin: string | null }>()
+          ).results
+        const remoteRows = remote ? await step.do('u4-weekly-unresolved-' + page, unresolved) : null
         const captured: z.infer<typeof listingPage>['items'] = []
         if (remoteRows?.length) {
-          const skus = remoteRows.map((r)=>r.sku)
-          const batches = [skus.filter((sku)=>!sku.includes(',')),...skus.filter((sku)=>sku.includes(',')).map((sku)=>[sku])]
-          for (const [index,batch] of batches.entries()) if (batch.length) {
-            const response = listingPage.pick({items:true}).parse(await remoteWorkflowRead(env.DB,step,`u4-weekly-relationships-${page}-${index}`,run.seller,{kind:'weekly-skus',skus:batch}))
-            captured.push(...response.items)
-          }
+          const skus = remoteRows.map((r) => r.sku)
+          const batches = [
+            skus.filter((sku) => !sku.includes(',')),
+            ...skus.filter((sku) => sku.includes(',')).map((sku) => [sku]),
+          ]
+          for (const [index, batch] of batches.entries())
+            if (batch.length) {
+              const response = listingPage
+                .pick({ items: true })
+                .parse(
+                  await remoteWorkflowRead(
+                    env.DB,
+                    step,
+                    `u4-weekly-relationships-${page}-${index}`,
+                    run.seller,
+                    { kind: 'weekly-skus', skus: batch },
+                  ),
+                )
+              captured.push(...response.items)
+            }
         }
         const nextSku: string | null = await step.do(
           'weekly-resolve-listings-' + page,
           { retries: { limit: 3, delay: '10 seconds', backoff: 'exponential' } },
           async () => {
-            const results = remoteRows ?? await unresolved()
+            const results = remoteRows ?? (await unresolved())
             if (!results.length) return null
-            const response = remote ? {items:captured} : await new AmazonUS((await providerCredentials(env,'amazon')).credentials,undefined,env.DB).feedbackListingsBySku(
-              run.seller,
-              results.map((row) => row.sku),
-            )
+            const response = remote
+              ? { items: captured }
+              : await new AmazonUS(
+                  (await providerCredentials(env, 'amazon')).credentials,
+                  undefined,
+                  env.DB,
+                ).feedbackListingsBySku(
+                  run.seller,
+                  results.map((row) => row.sku),
+                )
             const bySku = new Map(response.items.map((item) => [item.sku, listingProduct(item)]))
             const updates = results.flatMap(({ sku, asin }) => {
               const confirmed = bySku.get(sku)
@@ -380,7 +503,8 @@ export async function weeklyFeedbackWorkflow(
       })
       if (!asins.length) break
       if (remote) {
-        for (const asin of asins) await stageRemoteTopic(env,step,id,run.seller,asin,repair,lowByAsin.get(asin))
+        for (const asin of asins)
+          await stageRemoteTopic(env, step, id, run.seller, asin, repair, lowByAsin.get(asin))
         after = asins.at(-1)!
         continue
       }
@@ -402,7 +526,7 @@ export async function weeklyFeedbackWorkflow(
               const impact = mentions.topics.length
                 ? await api.reviewTopics(asin, 'STAR_RATING_IMPACT')
                 : mentions
-              await saveTopics(env.DB,id,mentions,impact,lowByAsin.get(asin))
+              await saveTopics(env.DB, id, mentions, impact, lowByAsin.get(asin))
             } catch (error) {
               if ((!(error instanceof PublicError) || error.retryable) && ctx.attempt < 3) throw error
               await env.DB.prepare(

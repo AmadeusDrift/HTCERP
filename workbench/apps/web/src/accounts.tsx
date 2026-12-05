@@ -20,7 +20,8 @@ function AccountDialog({
   const [error, setError] = useState<unknown>(null)
   const [selectedRole, setSelectedRole] = useState<string>(first ? 'admin' : account?.role || 'viewer')
   const useDefaultPassword = !account && selectedRole === 'operator'
-  const passwordMinimum = first || (account && (account.role === 'admin' || selectedRole === 'admin')) ? 12 : 8
+  const passwordMinimum =
+    first || (account && (account.role === 'admin' || selectedRole === 'admin')) ? 12 : 8
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy) return

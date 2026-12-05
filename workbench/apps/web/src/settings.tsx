@@ -27,11 +27,11 @@ import {
   positionLabels,
   roles,
   type Strategy,
-  strategyCatalogFilters,
   type Settings as StrategyFields,
+  strategyCatalogFilters,
 } from './models'
-import { PersonalSettings } from './personal'
 import { PartnerApiSettings } from './partner-api'
+import { PersonalSettings } from './personal'
 import { ProductOwnerSettings } from './product-owner-settings'
 import { Select, selectOptions } from './select'
 import {
@@ -56,7 +56,10 @@ import {
 
 function StrategyForm({ s, onSave }: { s: Strategy; onSave: () => void }) {
   const { admin } = useAccess(),
-    [f, set] = useState<StrategyFields>({ ...s.settings, schedulePreset: s.settings.schedulePreset ?? (s.settings.scheduleEnabled ? 'custom' : 'potential') }),
+    [f, set] = useState<StrategyFields>({
+      ...s.settings,
+      schedulePreset: s.settings.schedulePreset ?? (s.settings.scheduleEnabled ? 'custom' : 'potential'),
+    }),
     [tiers, setTiers] = useState(s.settings.tiers.join(', ')),
     [error, setError] = useState(''),
     save = useWrite(onSave),
@@ -92,20 +95,28 @@ function StrategyForm({ s, onSave }: { s: Strategy; onSave: () => void }) {
             />
           </Field>
           <Field label="来源类目">
-            {f.platform === 'amazon' ? <input disabled={!admin} aria-label="Amazon 类目编号"
-              placeholder="不限，或输入 Amazon 类目编号" value={f.categoryId}
-              onChange={e => field('categoryId',e.target.value.replace(/\D/g,''))} /> : <Select
-              disabled={!admin}
-              value={f.categoryId}
-              onValueChange={(value) => field('categoryId', value)}
-              options={[
-                { value: '', label: '不限' },
-                ...cats.map((c) => ({
-                  value: c.value.replace(/^[^:]+:/, ''),
-                  label: c.label,
-                })),
-              ]}
-            />}
+            {f.platform === 'amazon' ? (
+              <input
+                disabled={!admin}
+                aria-label="Amazon 类目编号"
+                placeholder="不限，或输入 Amazon 类目编号"
+                value={f.categoryId}
+                onChange={(e) => field('categoryId', e.target.value.replace(/\D/g, ''))}
+              />
+            ) : (
+              <Select
+                disabled={!admin}
+                value={f.categoryId}
+                onValueChange={(value) => field('categoryId', value)}
+                options={[
+                  { value: '', label: '不限' },
+                  ...cats.map((c) => ({
+                    value: c.value.replace(/^[^:]+:/, ''),
+                    label: c.label,
+                  })),
+                ]}
+              />
+            )}
           </Field>
           <Field label="关键词">
             <input
@@ -173,9 +184,15 @@ function StrategyForm({ s, onSave }: { s: Strategy; onSave: () => void }) {
         <div className="panel-body stack">
           <div className="fields-2">
             <Field label="自动选品计划">
-              <Select disabled={!admin} value={f.schedulePreset ?? 'potential'}
+              <Select
+                disabled={!admin}
+                value={f.schedulePreset ?? 'potential'}
                 onValueChange={(v) => field('schedulePreset', v === 'custom' ? 'custom' : 'potential')}
-                options={[{value:'potential',label:'团队默认 · 潜力新品'},{value:'custom',label:'使用上方发现策略'}]} />
+                options={[
+                  { value: 'potential', label: '团队默认 · 潜力新品' },
+                  { value: 'custom', label: '使用上方发现策略' },
+                ]}
+              />
             </Field>
             <Field label="每日执行时间（北京时间）">
               <input
@@ -305,7 +322,9 @@ function ListingFieldCheck({ configured, saved }: { configured: boolean; saved: 
           </a>
           <button
             type="submit"
-            disabled={save.isPending || sellerId.trim() === saved || !/^[A-Z0-9]{5,64}$/.test(sellerId.trim())}
+            disabled={
+              save.isPending || sellerId.trim() === saved || !/^[A-Z0-9]{5,64}$/.test(sellerId.trim())
+            }
           >
             {save.isPending ? '正在保存…' : '保存 Seller ID'}
           </button>
@@ -313,7 +332,13 @@ function ListingFieldCheck({ configured, saved }: { configured: boolean; saved: 
       </Form>
       <ErrorBox error={save.error} />
       {saved && <small>已保存店铺：{saved}</small>}
-      <button type="button" disabled={!configured || !saved || sellerId.trim() !== saved || sample.isPending} onClick={() => sample.mutate({ path: '/connections/amazon/listing-fields', body: {} })}>查询刊登记录</button>
+      <button
+        type="button"
+        disabled={!configured || !saved || sellerId.trim() !== saved || sample.isPending}
+        onClick={() => sample.mutate({ path: '/connections/amazon/listing-fields', body: {} })}
+      >
+        查询刊登记录
+      </button>
       {result && (
         <Notice success>
           {result.sampled ? (
@@ -514,7 +539,11 @@ export function Settings() {
                     </Notice>
                   )}
                   <ErrorBox error={orders.error} />
-                  <ListingFieldCheck key={listingVersion + ':' + (c!.amazon.sellerId ?? '')} configured={c!.amazon.configured} saved={c!.amazon.sellerId ?? ''} />
+                  <ListingFieldCheck
+                    key={listingVersion + ':' + (c!.amazon.sellerId ?? '')}
+                    configured={c!.amazon.configured}
+                    saved={c!.amazon.sellerId ?? ''}
+                  />
                 </Connector>
                 <Panel title="船长 BI 开放平台">
                   <div className="panel-end">
@@ -586,13 +615,25 @@ export function Settings() {
                 />
               ) : (
                 <>
-                  <Panel title="团队发现策略" extra={<span className="subtle-pill">版本 v{s!.version}</span>}>
-                    <Facts rows={[
-                      ['来源平台', platforms[s!.settings.platform] || '不限'],
-                      ['关键词', s!.settings.keyword || '不限'],
-                      ['价格上限', s!.settings.maxPrice == null ? '不限' : 'USD ' + s!.settings.maxPrice],
-                      ['销量分层', s!.settings.tiers?.map((n) => '累计销量至少 ' + amount(n)).join(' / ') || '不限'],
-                    ]} />
+                  <Panel
+                    title="团队发现策略"
+                    extra={<span className="subtle-pill">版本 v{s!.version}</span>}
+                  >
+                    <Facts
+                      rows={[
+                        ['来源平台', platforms[s!.settings.platform] || '不限'],
+                        ['关键词', s!.settings.keyword || '不限'],
+                        [
+                          '价格上限',
+                          s!.settings.maxPrice == null ? '不限' : 'USD ' + s!.settings.maxPrice,
+                        ],
+                        [
+                          '销量分层',
+                          s!.settings.tiers?.map((n) => '累计销量至少 ' + amount(n)).join(' / ') ||
+                            '不限',
+                        ],
+                      ]}
+                    />
                     <div className="panel-end">
                       <PageLink className="linkbtn" href={'/?' + strategyCatalogFilters(s!.settings)}>
                         以此筛选商品，可另存为我的预设 <ChevronRight size={14} />

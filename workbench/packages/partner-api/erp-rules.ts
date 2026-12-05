@@ -2,7 +2,9 @@ import type { ErpDataset } from './erp-dataset'
 
 export const erpRules = [
   {
-    path: 'rules/sku-operators', permission: 'erp.ownership_rules.read', scope: 'seller',
+    path: 'rules/sku-operators',
+    permission: 'erp.ownership_rules.read',
+    scope: 'seller',
     sql: `SELECT o.sku, a.username AS operator, o.source, o.updated_at,
       (a.active=1 AND a.role IN ('operator','admin')) AS operator_active
       FROM weekly_feedback_owners o JOIN accounts a ON a.id=o.account_id
@@ -10,7 +12,9 @@ export const erpRules = [
       ORDER BY o.sku COLLATE BINARY`,
   },
   {
-    path: 'rules/operator-matches', permission: 'erp.ownership_rules.read', scope: 'seller',
+    path: 'rules/operator-matches',
+    permission: 'erp.ownership_rules.read',
+    scope: 'seller',
     sql: `SELECT r.match_type, r.pattern, r.priority, a.username AS operator,
       (a.active=1 AND a.role IN ('operator','admin')) AS operator_active
       FROM weekly_feedback_owner_rules r JOIN accounts a ON a.id=r.account_id
@@ -23,11 +27,13 @@ export const erpRules = [
       ORDER BY priority,match_type,pattern COLLATE BINARY`,
   },
   {
-    path: 'rules/sku-teams', permission: 'erp.ownership_rules.read',
+    path: 'rules/sku-teams',
+    permission: 'erp.ownership_rules.read',
     sql: `SELECT sku,team FROM daily_sales_sku_teams ORDER BY sku COLLATE BINARY`,
   },
   {
-    path: 'rules/operator-teams', permission: 'erp.ownership_rules.read',
+    path: 'rules/operator-teams',
+    permission: 'erp.ownership_rules.read',
     sql: `SELECT a.username AS operator, m.team,
       (a.active=1 AND a.role IN ('operator','admin')) AS operator_active
       FROM daily_sales_team_members m JOIN accounts a ON a.id=m.account_id

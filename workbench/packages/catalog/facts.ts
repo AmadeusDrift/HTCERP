@@ -113,7 +113,8 @@ export function normalizeProduct(row: Raw, origin: Origin) {
     title,
     title_cn: string(row.goodsNameCn),
     thumbnail: https(row.thumbnail),
-    source_url: origin.platform === 'amazon' ? 'https://www.amazon.com/dp/' + external_id : https(row.linkUrl),
+    source_url:
+      origin.platform === 'amazon' ? 'https://www.amazon.com/dp/' + external_id : https(row.linkUrl),
     category_id: root ? identifier(root.catId) : null,
     category_name: root ? label(root) : null,
     category_path: tree.map(label).filter(Boolean).join(' / ') || null,

@@ -16,7 +16,14 @@ import type { AmazonComparison } from '../../../packages/amazon/auto-compare'
 import { memberDiagnostic, memberStepResult } from '../../../packages/contracts/presentation'
 import { CompareAgain, ComparisonEvidence, needsAmazonLookup } from './amazon-comparison'
 import { Metric } from './catalog'
-import { type Job, type PageResult, type Strategy, runModeLabels, selectionLabels, statusLabels } from './models'
+import {
+  type Job,
+  type PageResult,
+  runModeLabels,
+  type Strategy,
+  selectionLabels,
+  statusLabels,
+} from './models'
 import { Select } from './select'
 import {
   amount,
@@ -63,18 +70,26 @@ function StepData({ value }: { value: unknown }) {
   const verdict = selection?.verdict
   return (
     <div className="step-result">
-      {Array.isArray(value.quotes) && value.quotes.length > 0 && <details>
-        <summary>查看 Amazon 官方核价 · {value.quotes.length} 款</summary>
-        {value.quotes.filter(isRecord).map(q => <p key={String(q.asin)}>
-          <PageLink href={productUrl('amazon:US:' + q.asin)}>{String(q.asin)}</PageLink>
-          {' · '}{typeof q.price === 'number' ? '$' + q.price.toFixed(2) : '待查价'}
-          {' · '}{String(q.tier)}
-        </p>)}
-      </details>}
+      {Array.isArray(value.quotes) && value.quotes.length > 0 && (
+        <details>
+          <summary>查看 Amazon 官方核价 · {value.quotes.length} 款</summary>
+          {value.quotes.filter(isRecord).map((q) => (
+            <p key={String(q.asin)}>
+              <PageLink href={productUrl('amazon:US:' + q.asin)}>{String(q.asin)}</PageLink>
+              {' · '}
+              {typeof q.price === 'number' ? '$' + q.price.toFixed(2) : '待查价'}
+              {' · '}
+              {String(q.tier)}
+            </p>
+          ))}
+        </details>
+      )}
       {isRecord(value.target) && (
         <div className="plan-summary">
           <small>指定研究商品 · 来源快照</small>
-          <PageLink className="product-title-preview" href={productUrl(String(value.target.id))}>{String(value.target.title)}</PageLink>
+          <PageLink className="product-title-preview" href={productUrl(String(value.target.id))}>
+            {String(value.target.title)}
+          </PageLink>
           <span>
             累计销量 {amount(value.target.total_sold as number | null)} · 更新时间{' '}
             {date(value.target.updated_at as string | null)}
@@ -107,7 +122,12 @@ function StepData({ value }: { value: unknown }) {
           <ul className="log-list">
             {examples.map((x) => (
               <li key={String(x.id ?? x.productId)}>
-                <PageLink className="product-title-preview" href={productUrl(String(x.id ?? x.productId))}>{String(x.title)}</PageLink>
+                <PageLink
+                  className="product-title-preview"
+                  href={productUrl(String(x.id ?? x.productId))}
+                >
+                  {String(x.title)}
+                </PageLink>
                 <small>
                   累计销量 {amount((x.total_sold ?? x.totalSold) as number | null)} ·{' '}
                   {x.page ? '来源页 ' + x.page : date(String(x.updated_at || ''))}
@@ -208,7 +228,9 @@ function ResearchQueue({ id }: { id: string }) {
                 {data.data.items.map((v) => (
                   <tr key={v.productId}>
                     <td>
-                      <PageLink className="product-title-preview" href={productUrl(v.productId)}>{v.title}</PageLink>
+                      <PageLink className="product-title-preview" href={productUrl(v.productId)}>
+                        {v.title}
+                      </PageLink>
                     </td>
                     <td>累计销量至少 {amount(v.tier)}</td>
                     <td>{amount(v.totalSold)}</td>
@@ -275,8 +297,7 @@ function JobDetail({ id }: { id: string }) {
             </div>
             <h2>{j.title}</h2>
             <small className="muted">
-              {j.actor} · {date(j.createdAt, true)} ·{' '}
-              {runModeLabels[j.inputs.mode ?? 'cache']}
+              {j.actor} · {date(j.createdAt, true)} · {runModeLabels[j.inputs.mode ?? 'cache']}
             </small>
           </div>
           <div className="inline">
@@ -367,9 +388,29 @@ function JobDetail({ id }: { id: string }) {
   )
 }
 export function Tasks() {
-  const {admin}=useAccess(),priority=useWrite()
-  const dispatch=useData<{items:{token:string;lane:string;active:number;priority:number;owner:string;runId:string|null;title:string|null;examined:number;peers:number;fast:number|null;slow:number|null}[]}>('/dispatch',true,5000)
-  const serviceNames:Record<string,string>={geekbi:'商品采集',ai:'AI 分析',catalog:'Amazon 搜索',pricing:'Amazon 核价'}
+  const { admin } = useAccess(),
+    priority = useWrite()
+  const dispatch = useData<{
+    items: {
+      token: string
+      lane: string
+      active: number
+      priority: number
+      owner: string
+      runId: string | null
+      title: string | null
+      examined: number
+      peers: number
+      fast: number | null
+      slow: number | null
+    }[]
+  }>('/dispatch', true, 5000)
+  const serviceNames: Record<string, string> = {
+    geekbi: '商品采集',
+    ai: 'AI 分析',
+    catalog: 'Amazon 搜索',
+    pricing: 'Amazon 核价',
+  }
   const { params } = useLocation(),
     go = useGo(),
     kind = params.get('kind') || '',
@@ -408,12 +449,42 @@ export function Tasks() {
           新建任务
         </PageLink>
       </Title>
-      {!!dispatch.data?.items?.length && <Panel title={admin?'团队调度队列':'我的调度队列'}><div className="panel-body stack">
-        {dispatch.data.items.map(t=><div className="spread wrap" key={t.token}><div><b>{t.title??serviceNames[t.lane]}</b>
-        <small className="block">{admin?t.owner+' · ':''}{t.active?'正在处理':'排队中'} · {serviceNames[t.lane]}{t.examined?' · 已检查 '+t.examined+' 款':''}
-        {!t.active && t.peers>0 && t.slow!==null && ' · 预计等待约 0–'+Math.max(1,Math.ceil(t.slow*t.peers/60))+' 分钟（按近期批次估算）'}</small></div>
-        {admin && !t.active && <button disabled={!!t.priority||priority.isPending} onClick={()=>priority.mutate({path:'/dispatch/'+t.token+'/priority',body:{}})}>{t.priority?'已优先':'优先处理这一批'}</button>}</div>)}
-        <ErrorBox error={priority.error}/></div></Panel>}
+      {!!dispatch.data?.items?.length && (
+        <Panel title={admin ? '团队调度队列' : '我的调度队列'}>
+          <div className="panel-body stack">
+            {dispatch.data.items.map((t) => (
+              <div className="spread wrap" key={t.token}>
+                <div>
+                  <b>{t.title ?? serviceNames[t.lane]}</b>
+                  <small className="block">
+                    {admin ? t.owner + ' · ' : ''}
+                    {t.active ? '正在处理' : '排队中'} · {serviceNames[t.lane]}
+                    {t.examined ? ' · 已检查 ' + t.examined + ' 款' : ''}
+                    {!t.active &&
+                      t.peers > 0 &&
+                      t.slow !== null &&
+                      ' · 预计等待约 0–' +
+                        Math.max(1, Math.ceil((t.slow * t.peers) / 60)) +
+                        ' 分钟（按近期批次估算）'}
+                  </small>
+                </div>
+                {admin && !t.active && (
+                  <button
+                    type="button"
+                    disabled={!!t.priority || priority.isPending}
+                    onClick={() =>
+                      priority.mutate({ path: '/dispatch/' + t.token + '/priority', body: {} })
+                    }
+                  >
+                    {t.priority ? '已优先' : '优先处理这一批'}
+                  </button>
+                )}
+              </div>
+            ))}
+            <ErrorBox error={priority.error} />
+          </div>
+        </Panel>
+      )}
       <div className="metrics">
         <Metric
           label="全部任务"
@@ -515,9 +586,7 @@ export function Tasks() {
                     </td>
                     <td>
                       {j.kind === 'research' ? 'AI 研究' : '数据发现'}
-                      <small className="block">
-                        {runModeLabels[j.inputs.mode ?? 'cache']}
-                      </small>
+                      <small className="block">{runModeLabels[j.inputs.mode ?? 'cache']}</small>
                     </td>
                     <td>{date(j.createdAt, true)}</td>
                     <td>{amount(j.usage?.dataPoints)}</td>

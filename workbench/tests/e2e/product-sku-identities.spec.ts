@@ -24,7 +24,9 @@ test('从产品资料管理新增、搜索和修改同品 SKU', async ({ page },
   await expect(page.getByLabel('完整 SKU（每行一条）')).toHaveValue('ABC-101\nDIFF-202')
   await page.getByLabel('完整 SKU（每行一条）').fill('DIFF-202')
   await page.getByRole('button', { name: '保存关系' }).click()
-  await expect(page.getByRole('table', { name: '同品 SKU 关系' }).getByRole('cell', { name: '1 条' })).toHaveCount(2)
+  await expect(
+    page.getByRole('table', { name: '同品 SKU 关系' }).getByRole('cell', { name: '1 条' }),
+  ).toHaveCount(2)
   await page.setViewportSize({ width: 390, height: 844 })
   await page.getByRole('button', { name: '编辑 圆形杯垫' }).click()
   await expect(page.getByLabel('完整 SKU（每行一条）')).toBeVisible()

@@ -1,38 +1,60 @@
-import { Hono, type Context } from 'hono'
+import { type Context, Hono } from 'hono'
 import { z } from 'zod'
 import type { AppEnv } from '../../apps/api/src/bindings'
-import { PublicError } from '../contracts/errors'
-import { launchAudit, remoteTitleAuditPrefix } from './jobs'
-import { buildTitleAuditInspector, version } from './context-review'
-import { customTerms, searchTerms } from './catalog'
 import { AmazonUS } from '../amazon/adapter'
 import { providerCredentials } from '../connections/credentials'
+import { PublicError } from '../contracts/errors'
 import { remotePerformanceIdentity } from '../remote-amazon/performance'
 import { remoteReadDevice } from '../remote-amazon/read-queue'
+import { customTerms, searchTerms } from './catalog'
+import { buildTitleAuditInspector, version } from './context-review'
+import { launchAudit, remoteTitleAuditPrefix } from './jobs'
 
 export const titleAudit = new Hono<AppEnv>()
-titleAudit.post('/export-images', async c => {
-  const { run, asins } = z.object({ run: z.string().max(128), asins: z.array(z.string().regex(/^[A-Z0-9]{10}$/)).min(1).max(20) }).parse(await c.req.json())
+titleAudit.post('/export-images', async (c) => {
+  const { run, asins } = z
+    .object({
+      run: z.string().max(128),
+      asins: z
+        .array(z.string().regex(/^[A-Z0-9]{10}$/))
+        .min(1)
+        .max(20),
+    })
+    .parse(await c.req.json())
   const found = await c.env.DB.prepare(
     'SELECT DISTINCT asin FROM title_audit_rows WHERE run=? AND asin IN (SELECT value FROM json_each(?)) AND run IN (SELECT id FROM title_audit_runs WHERE seller=(SELECT seller FROM title_audit_store WHERE singleton=1))',
-  ).bind(run, JSON.stringify(asins)).all<{asin:string}>()
+  )
+    .bind(run, JSON.stringify(asins))
+    .all<{ asin: string }>()
   if (!found.results.length) return c.json({})
   const { credentials } = await providerCredentials(c.env, 'amazon')
-  const images = await new AmazonUS(credentials, undefined, c.env.DB).mainImages(found.results.map(x => x.asin))
-  const result: Record<string,string> = {}
-  await Promise.all(images.map(async ({ asin, url }) => {
-    try {
-      const link = new URL(url)
-      if (link.protocol !== 'https:' || !['m.media-amazon.com','images-na.ssl-images-amazon.com','images.amazon.com'].includes(link.hostname)) return
-      if (!/^\/images\/I\/[\w%+-]+(?:\._[^/]+_)?\.jpg$/i.test(link.pathname)) return
-      link.pathname = link.pathname.replace(/(?:\._[^/]+_)?\.jpg$/i, '._SL120_.jpg')
-      const response = await fetch(link, { redirect:'error', signal:AbortSignal.timeout(8000) })
-      if (!response.ok || !response.headers.get('content-type')?.includes('image/jpeg')) return
-      const bytes = new Uint8Array(await response.arrayBuffer())
-      if (!bytes.length || bytes.length > 100000) return
-      result[asin] = btoa(Array.from(bytes, b => String.fromCharCode(b)).join(''))
-    } catch { /* Missing or inaccessible images leave the individual row available for export. */ }
-  }))
+  const images = await new AmazonUS(credentials, undefined, c.env.DB).mainImages(
+    found.results.map((x) => x.asin),
+  )
+  const result: Record<string, string> = {}
+  await Promise.all(
+    images.map(async ({ asin, url }) => {
+      try {
+        const link = new URL(url)
+        if (
+          link.protocol !== 'https:' ||
+          !['m.media-amazon.com', 'images-na.ssl-images-amazon.com', 'images.amazon.com'].includes(
+            link.hostname,
+          )
+        )
+          return
+        if (!/^\/images\/I\/[\w%+-]+(?:\._[^/]+_)?\.jpg$/i.test(link.pathname)) return
+        link.pathname = link.pathname.replace(/(?:\._[^/]+_)?\.jpg$/i, '._SL120_.jpg')
+        const response = await fetch(link, { redirect: 'error', signal: AbortSignal.timeout(8000) })
+        if (!response.ok || !response.headers.get('content-type')?.includes('image/jpeg')) return
+        const bytes = new Uint8Array(await response.arrayBuffer())
+        if (!bytes.length || bytes.length > 100000) return
+        result[asin] = btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(''))
+      } catch {
+        /* Missing or inaccessible images leave the individual row available for export. */
+      }
+    }),
+  )
   return c.json(result)
 })
 titleAudit.get('/terms', async (c) => {
@@ -105,17 +127,20 @@ titleAudit.post('/schedule', async (c) => {
   if (c.var.actor.role !== 'admin') throw new PublicError('FORBIDDEN', '仅管理员可配置巡检。', 403)
   const p = z.object({ enabled: z.boolean() }).safeParse(await c.req.json())
   if (!p.success) throw new PublicError('INVALID_INPUT', '请选择巡检开关。', 400)
-  const updated = await c.env.DB.prepare('UPDATE title_audit_store SET enabled=? WHERE singleton=1').bind(+p.data.enabled).run()
-  if (!updated.meta.changes) throw new PublicError('INVALID_INPUT', '请先在 Amazon SP-API 数据连接中保存 Seller ID。', 409)
+  const updated = await c.env.DB.prepare('UPDATE title_audit_store SET enabled=? WHERE singleton=1')
+    .bind(+p.data.enabled)
+    .run()
+  if (!updated.meta.changes)
+    throw new PublicError('INVALID_INPUT', '请先在 Amazon SP-API 数据连接中保存 Seller ID。', 409)
   return c.json({ ok: true })
 })
-export async function startTitleAudit(c:Context<AppEnv>) {
-  const shop = z.enum(['U2','U4']).default('U2').parse(c.req.query('shop'))
+export async function startTitleAudit(c: Context<AppEnv>) {
+  const shop = z.enum(['U2', 'U4']).default('U2').parse(c.req.query('shop'))
   if (shop === 'U4') {
-    const selected = await c.env.DB.prepare(remoteReadDevice).first<{seller:string}>()
-    if (!selected) throw new PublicError('NOT_CONFIGURED','请先启动 U4 异地采集端。',409)
-    await launchAudit(c.env,selected.seller,undefined,remoteTitleAuditPrefix)
-    return c.json({ok:true})
+    const selected = await c.env.DB.prepare(remoteReadDevice).first<{ seller: string }>()
+    if (!selected) throw new PublicError('NOT_CONFIGURED', '请先启动 U4 异地采集端。', 409)
+    await launchAudit(c.env, selected.seller, undefined, remoteTitleAuditPrefix)
+    return c.json({ ok: true })
   }
   const store = await c.env.DB.prepare('SELECT seller FROM title_audit_store WHERE singleton=1').first<{
     seller: string
@@ -124,17 +149,18 @@ export async function startTitleAudit(c:Context<AppEnv>) {
   await launchAudit(c.env, store.seller)
   return c.json({ ok: true })
 }
-titleAudit.post('/run',startTitleAudit)
+titleAudit.post('/run', startTitleAudit)
 
-export async function titleAuditResults(c:Context<AppEnv>) {
+export async function titleAuditResults(c: Context<AppEnv>) {
   const db = c.env.DB,
     q = c.req.query()
-  const shop = z.enum(['U2','U4']).default('U2').parse(q.shop)
+  const shop = z.enum(['U2', 'U4']).default('U2').parse(q.shop)
   const configured = await db
     .prepare('SELECT seller,enabled FROM title_audit_store WHERE singleton=1')
     .first<{ seller: string; enabled: number }>()
   const remote = shop === 'U4' ? await remotePerformanceIdentity(db) : null
-  const store = shop === 'U4' ? (remote && { seller:remote.seller,enabled:configured?.enabled ?? 0 }) : configured
+  const store =
+    shop === 'U4' ? remote && { seller: remote.seller, enabled: configured?.enabled ?? 0 } : configured
   const seller = store?.seller ?? ''
   const scope = q.scope === 'haul' ? 'haul' : 'full'
   const last = await db
@@ -149,11 +175,15 @@ export async function titleAuditResults(c:Context<AppEnv>) {
     )
     .bind(seller, scope, q.run ?? '', q.run ?? '')
     .first<{ id: string; finished: string; version: string }>()
-  const runs = scope === 'haul'
-    ? await db.prepare(`SELECT id,window_start_ms,window_end_ms,status FROM title_audit_runs
+  const runs =
+    scope === 'haul'
+      ? await db
+          .prepare(`SELECT id,window_start_ms,window_end_ms,status FROM title_audit_runs
       WHERE seller=? AND scope='haul' AND status IN ('done','partial')
-      ORDER BY window_end_ms DESC,id DESC LIMIT 336`).bind(seller).all()
-    : null
+      ORDER BY window_end_ms DESC,id DESC LIMIT 336`)
+          .bind(seller)
+          .all()
+      : null
   const run = complete?.id ?? '',
     where = ['run=?'],
     args: string[] = [run]
@@ -200,4 +230,4 @@ export async function titleAuditResults(c:Context<AppEnv>) {
     rows: rows.results.map((r) => ({ ...r, hits: JSON.parse(String(r.hits)) })),
   })
 }
-titleAudit.get('/results',titleAuditResults)
+titleAudit.get('/results', titleAuditResults)

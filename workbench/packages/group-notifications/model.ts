@@ -18,11 +18,19 @@ export interface NotificationGroup {
   webhook_ciphertext: string | null
 }
 export const labels = {
-  feedback: '差评周报', infringement: '侵权提醒', 'daily-sales': '销量日报',
-  'daily-sales-c': 'C 组专项销量', 'daily-sales-ab': 'AB 组专项销量',
+  feedback: '差评周报',
+  infringement: '侵权提醒',
+  'daily-sales': '销量日报',
+  'daily-sales-c': 'C 组专项销量',
+  'daily-sales-ab': 'AB 组专项销量',
   'daily-sales-extra': '全公司与 C 组销量',
 }
-export const salesServices = ['daily-sales', 'daily-sales-c', 'daily-sales-ab', 'daily-sales-extra'] as const
+export const salesServices = [
+  'daily-sales',
+  'daily-sales-c',
+  'daily-sales-ab',
+  'daily-sales-extra',
+] as const
 export const salesServiceSql = salesServices.map((service) => `'${service}'`).join(',')
 export type SalesNotificationService = (typeof salesServices)[number]
 
@@ -77,7 +85,11 @@ function parseWebhook(value: unknown) {
 
 const webhookScope = (groupId: string) => 'wecom-group/' + groupId
 
-export async function encryptGroupWebhook(env: GroupNotificationBindings, groupId: string, value: string) {
+export async function encryptGroupWebhook(
+  env: GroupNotificationBindings,
+  groupId: string,
+  value: string,
+) {
   const webhook = parseWebhook(value)
   if (!webhook)
     throw new PublicError('INVALID_INPUT', '请粘贴完整的企业微信群机器人 Webhook 链接。', 400)
@@ -96,13 +108,16 @@ export async function webhookUrl(
   try {
     if (group.webhook_ciphertext !== null) {
       if (!group.webhook_nonce) return null
-      return parseWebhook(await openCredential(env, webhookScope(group.id), {
-        nonce: group.webhook_nonce,
-        ciphertext: group.webhook_ciphertext,
-      }))
+      return parseWebhook(
+        await openCredential(env, webhookScope(group.id), {
+          nonce: group.webhook_nonce,
+          ciphertext: group.webhook_ciphertext,
+        }),
+      )
     }
     const webhooks: unknown = JSON.parse(env.WECOM_GROUP_WEBHOOKS ?? '{}')
-    if (!webhooks || typeof webhooks !== 'object' || !Object.hasOwn(webhooks, group.webhook_key)) return null
+    if (!webhooks || typeof webhooks !== 'object' || !Object.hasOwn(webhooks, group.webhook_key))
+      return null
     return parseWebhook((webhooks as Record<string, unknown>)[group.webhook_key])
   } catch {
     return null

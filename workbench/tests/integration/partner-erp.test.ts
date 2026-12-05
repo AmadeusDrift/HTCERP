@@ -10,17 +10,19 @@ import { investigationFixture } from './assistant-run-fixture'
 it('registers each ERP dataset once and runs all projections against the migration schema', () => {
   const { db } = investigationFixture()
   try {
-    const paths = erpDatasets.map(dataset => dataset.path)
+    const paths = erpDatasets.map((dataset) => dataset.path)
     expect(new Set(paths).size).toBe(paths.length)
     for (const dataset of erpDatasets) {
-      expect(erpPermissions[dataset.permission].default).toBe(dataset.permission === 'erp.ownership_rules.read')
+      expect(erpPermissions[dataset.permission].default).toBe(
+        dataset.permission === 'erp.ownership_rules.read',
+      )
       const bindings: Record<number, string> = {}
       if ('scope' in dataset) {
         bindings[1] = 'SELLERTEST'
         if (dataset.scope === 'seller-revision') bindings[2] = 'revision'
       }
       const query = db.prepare(dataset.sql + ' LIMIT 2 OFFSET 0')
-      expect(() => Object.keys(bindings).length ? query.all(bindings) : query.all()).not.toThrow()
+      expect(() => (Object.keys(bindings).length ? query.all(bindings) : query.all())).not.toThrow()
     }
   } finally {
     db.close()
@@ -29,7 +31,12 @@ it('registers each ERP dataset once and runs all projections against the migrati
 
 it('defaults rule reads on separately, returns the effective operator, and honors revocation', async () => {
   const { db, env } = investigationFixture()
-  const bindings = { ...env, SP_CLIENT_ID: 'app', SP_CLIENT_SECRET: 'secret', SP_REFRESH_TOKEN: 'refresh' }
+  const bindings = {
+    ...env,
+    SP_CLIENT_ID: 'app',
+    SP_CLIENT_SECRET: 'secret',
+    SP_REFRESH_TOKEN: 'refresh',
+  }
   try {
     db.exec(`INSERT INTO title_audit_store(singleton,seller) VALUES('1','SELLERTEST');
       UPDATE accounts SET role='operator' WHERE id='alice';
@@ -42,21 +49,32 @@ it('defaults rule reads on separately, returns the effective operator, and honor
       INSERT INTO daily_sales_sku_teams VALUES ('SKU-01','a');`)
     const store = new PartnerStore(env.DB)
     const client = await store.create('rules test', 7, (await sourceConnection(bindings)).identity)
-    const request = (path: string) => app.request('https://htcerp.app/api/partner/v1/erp/rules/' + path, {
-      headers: { authorization: 'Bearer ' + client.token },
-    }, bindings)
+    const request = (path: string) =>
+      app.request(
+        'https://htcerp.app/api/partner/v1/erp/rules/' + path,
+        {
+          headers: { authorization: 'Bearer ' + client.token },
+        },
+        bindings,
+      )
     expect(client.permissions).toContain('erp.ownership_rules.read')
     expect(client.permissions).toContain('erp.business_rules.read')
     expect(await (await request('operator-matches')).json()).toMatchObject({
-      items: [{ pattern: 'SKU-', priority: 0 }], next_offset: null,
+      items: [{ pattern: 'SKU-', priority: 0 }],
+      next_offset: null,
     })
     expect(await (await request('sku-operators')).json()).toMatchObject({
-      items: [{ sku: 'SKU-01', source: 'manual' }], next_offset: null,
+      items: [{ sku: 'SKU-01', source: 'manual' }],
+      next_offset: null,
     })
     expect(await (await request('resolve-operator?sku=SKU-01')).json()).toMatchObject({
-      sku: 'SKU-01', operator: 'alice', source: 'manual',
+      sku: 'SKU-01',
+      operator: 'alice',
+      source: 'manual',
     })
-    expect(await (await request('sku-teams')).json()).toMatchObject({ items: [{ sku: 'SKU-01', team: 'a' }] })
+    expect(await (await request('sku-teams')).json()).toMatchObject({
+      items: [{ sku: 'SKU-01', team: 'a' }],
+    })
     expect((await request('performance-workbook')).status).toBe(200)
     await store.setPermission(client.id, 'erp.ownership_rules.read', false)
     expect((await request('sku-operators')).status).toBe(403)
@@ -68,7 +86,12 @@ it('defaults rule reads on separately, returns the effective operator, and honor
 
 it('allows only granted ERP modules, scopes patrols to the current seller, and audits reads', async () => {
   const { db, env } = investigationFixture()
-  const bindings = { ...env, SP_CLIENT_ID: 'app', SP_CLIENT_SECRET: 'secret', SP_REFRESH_TOKEN: 'refresh' }
+  const bindings = {
+    ...env,
+    SP_CLIENT_ID: 'app',
+    SP_CLIENT_SECRET: 'secret',
+    SP_REFRESH_TOKEN: 'refresh',
+  }
   const amazon = vi.fn()
   vi.stubGlobal('fetch', amazon)
   try {
@@ -83,37 +106,51 @@ it('allows only granted ERP modules, scopes patrols to the current seller, and a
     addRun.run('newer', identity.seller, 2, identity.revision)
     addRun.run('foreign', 'OTHERSELLER', 3, identity.revision)
     addRun.run('old-revision', identity.seller, 4, 'old-revision')
-    const request = (path: string, method = 'GET') => app.request(
-      'https://htcerp.app/api/partner/v1/erp/' + path,
-      { method, headers: { authorization: 'Bearer ' + client.token } },
-      bindings,
-    )
+    const request = (path: string, method = 'GET') =>
+      app.request(
+        'https://htcerp.app/api/partner/v1/erp/' + path,
+        { method, headers: { authorization: 'Bearer ' + client.token } },
+        bindings,
+      )
     const session = 'e'.repeat(64)
     db.exec("UPDATE accounts SET role='admin' WHERE id='bob'")
-    db.prepare('INSERT INTO account_sessions (token_hash,account_id,auth_version,expires_at) VALUES(?,?,1,?)')
-      .run(createHash('sha256').update(session).digest('hex'), 'bob', Math.floor(Date.now() / 1000) + 600)
-    const permission = (enabled: boolean) => app.request(
-      'https://htcerp.app/api/partner-admin/clients/' + client.id + '/permissions',
-      {
-        method: 'POST',
-        headers: { cookie: '__Host-workbench_session=' + session, 'content-type': 'application/json', origin: 'https://htcerp.app' },
-        body: JSON.stringify({ permission: 'erp.inventory_patrol.read', enabled }),
-      },
-      bindings,
-    )
+    db.prepare(
+      'INSERT INTO account_sessions (token_hash,account_id,auth_version,expires_at) VALUES(?,?,1,?)',
+    ).run(createHash('sha256').update(session).digest('hex'), 'bob', Math.floor(Date.now() / 1000) + 600)
+    const permission = (enabled: boolean) =>
+      app.request(
+        'https://htcerp.app/api/partner-admin/clients/' + client.id + '/permissions',
+        {
+          method: 'POST',
+          headers: {
+            cookie: '__Host-workbench_session=' + session,
+            'content-type': 'application/json',
+            origin: 'https://htcerp.app',
+          },
+          body: JSON.stringify({ permission: 'erp.inventory_patrol.read', enabled }),
+        },
+        bindings,
+      )
     expect((await request('inventory-patrols')).status).toBe(403)
     expect((await permission(true)).status).toBe(200)
     expect((await request('sorting-batches')).status).toBe(403)
     const first = await request('inventory-patrols?limit=1')
     expect(first.status).toBe(200)
-    const page = await first.json() as { items: Record<string, unknown>[]; next_offset: number | null }
+    const page = (await first.json()) as { items: Record<string, unknown>[]; next_offset: number | null }
     expect(page).toMatchObject({ items: [{ id: 'newer' }], next_offset: 1 })
     expect(page.items[0]).not.toHaveProperty('error')
     expect(await (await request('inventory-patrols?limit=1&offset=1')).json()).toMatchObject({
-      items: [{ id: 'older' }], next_offset: null,
+      items: [{ id: 'older' }],
+      next_offset: null,
     })
     expect((await request('inventory-patrols', 'POST')).status).toBeGreaterThanOrEqual(400)
-    expect(db.prepare("SELECT count(*) n FROM partner_audit WHERE operation='erp.inventory_patrol.read' AND status=200").get()?.n).toBe(2)
+    expect(
+      db
+        .prepare(
+          "SELECT count(*) n FROM partner_audit WHERE operation='erp.inventory_patrol.read' AND status=200",
+        )
+        .get()?.n,
+    ).toBe(2)
     expect((await permission(false)).status).toBe(200)
     expect((await request('inventory-patrols')).status).toBe(403)
     expect(amazon).not.toHaveBeenCalled()

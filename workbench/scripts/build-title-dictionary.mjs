@@ -1,6 +1,8 @@
 // Build the read-only Worker catalogue from a vetted public-risk SQLite release.
-import { DatabaseSync } from 'node:sqlite'
+
 import { writeFileSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+
 if (!process.argv[2]) throw new Error('Provide the v0.3 SQLite path')
 const db = new DatabaseSync(process.argv[2], { readOnly: true })
 const terms = db

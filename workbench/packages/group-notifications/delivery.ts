@@ -1,14 +1,14 @@
 import { PublicError } from '../contracts/errors'
 import { inspectTitle } from '../title-audit/rules'
 import { safeImage } from '../weekly-feedback/model'
-import { type FeedbackRun, notificationDraft } from '../weekly-feedback/report'
 import type { ProductNames } from '../weekly-feedback/product-names'
+import { type FeedbackRun, notificationDraft } from '../weekly-feedback/report'
 import {
   type GroupNotificationBindings,
   groupMembers,
   type NotificationService,
-  salesServices,
   salesServiceSql,
+  salesServices,
   serviceGroup,
   webhookUrl,
 } from './model'
@@ -138,12 +138,13 @@ function infringementEnforcement(fingerprint: InfringementFingerprintEntry[], ob
       if (typeof code !== 'string' || !code.trim()) continue
       const label = enforcementLabels.get(code)
       const action = label?.action ?? code
-      if (exemption === 'NOT_EXEMPT') statuses.add(label?.applied ?? ('已执行 ' + action))
+      if (exemption === 'NOT_EXEMPT') statuses.add(label?.applied ?? '已执行 ' + action)
       else if (exemption === 'EXEMPT') statuses.add(action + '已豁免')
       else if (exemption === 'EXEMPT_UNTIL_EXPIRY_DATE') {
         const expiry = typeof expiryDate === 'string' ? Date.parse(expiryDate) : NaN
         if (!Number.isFinite(expiry)) statuses.add('暂缓' + action + '（豁免截止时间未返回）')
-        else if (expiry > observed) statuses.add('暂缓' + action + '（豁免至 ' + beijingDateTime.format(expiry) + '，北京时间）')
+        else if (expiry > observed)
+          statuses.add('暂缓' + action + '（豁免至 ' + beijingDateTime.format(expiry) + '，北京时间）')
         else statuses.add(action + '（豁免已到期，执行结果待确认）')
       } else statuses.add(action + '（执行状态未返回）')
     }
@@ -154,16 +155,18 @@ function infringementEnforcement(fingerprint: InfringementFingerprintEntry[], ob
 const ambiguousTrademarkWords = /\b(?:cyber[ -]*punk|dark[ -]*knight)\b/gi
 
 function infringementIssueLines(fingerprint: InfringementFingerprintEntry[], details: string | null) {
-  const issues: InfringementIssue[] = details !== null
-    ? JSON.parse(details)
-    : fingerprint.map(([, message]) => ({ message, attributeNames: [] }))
+  const issues: InfringementIssue[] =
+    details !== null
+      ? JSON.parse(details)
+      : fingerprint.map(([, message]) => ({ message, attributeNames: [] }))
   if (!issues.length) return ['亚马逊原文：暂无', '亚马逊位置字段：暂无']
   return issues.flatMap(({ message, attributeNames }) => {
     const attributes = attributeNames.map((name) => {
       const label = issueAttributeLabels.get(name)
       return label ? `${label}（${name}）` : name
     })
-    const location = attributes.join('、') || (details === null ? '历史记录未保存' : '未返回（以原文为准）')
+    const location =
+      attributes.join('、') || (details === null ? '历史记录未保存' : '未返回（以原文为准）')
     const translation = issueTranslations.get(message.trim().replace(/\.$/, '').toLowerCase())
     return [`亚马逊原文：${message}（${translation ?? '暂无中文对照'}）`, `亚马逊位置字段：${location}`]
   })
@@ -184,15 +187,22 @@ export function infringementMessage(
 ) {
   const time = beijingDateTime.format(new Date(row.observed_at))
   const title = row.title?.replace(/\s+/g, ' ').trim()
-  const hits = title ? inspect(title).hits.filter((hit) => hit.verdict !== '通过' && hit.names.length) : []
-  const fingerprint: InfringementFingerprintEntry[] = (JSON.parse(row.fingerprint ?? '[]') as string[])
-    .map((entry) => JSON.parse(entry))
-  const terms = [...new Set(hits.map((hit) => hit.term))].map((term) => `「${term}」`).join('、')
-  const riskyPhrases = title && fingerprint.some(([code]) => code === '18146')
-    ? [...title.matchAll(ambiguousTrademarkWords)]
-      .filter((match) => !hits.some((hit) => hit.start <= match.index && hit.end >= match.index + match[0].length))
-      .map((match) => match[0])
+  const hits = title
+    ? inspect(title).hits.filter((hit) => hit.verdict !== '通过' && hit.names.length)
     : []
+  const fingerprint: InfringementFingerprintEntry[] = (
+    JSON.parse(row.fingerprint ?? '[]') as string[]
+  ).map((entry) => JSON.parse(entry))
+  const terms = [...new Set(hits.map((hit) => hit.term))].map((term) => `「${term}」`).join('、')
+  const riskyPhrases =
+    title && fingerprint.some(([code]) => code === '18146')
+      ? [...title.matchAll(ambiguousTrademarkWords)]
+          .filter(
+            (match) =>
+              !hits.some((hit) => hit.start <= match.index && hit.end >= match.index + match[0].length),
+          )
+          .map((match) => match[0])
+      : []
   const clues = []
   if (terms) clues.push(`标题命中${terms}（ERP 词库）`)
   if (riskyPhrases.length) {
@@ -220,18 +230,20 @@ type InfringementMessage = ReturnType<typeof infringementMessage>
 function singleInfringementText(message: InfringementMessage) {
   const [sku, asin, title] = message.product
   const [issues, enforcement, clue, image] = message.facts
-  return messageText([
-    '美国站侵权提醒',
-    `时间：${message.time}（北京时间）`,
-    sku,
-    asin,
-    `涉及运营：${message.name}`,
-    title,
-    ...(message.image ? [] : [image]),
-    issues,
-    enforcement,
-    clue,
-  ].join('\n'))
+  return messageText(
+    [
+      '美国站侵权提醒',
+      `时间：${message.time}（北京时间）`,
+      sku,
+      asin,
+      `涉及运营：${message.name}`,
+      title,
+      ...(message.image ? [] : [image]),
+      issues,
+      enforcement,
+      clue,
+    ].join('\n'),
+  )
 }
 
 export function infringementText(...args: Parameters<typeof infringementMessage>) {
@@ -240,13 +252,16 @@ export function infringementText(...args: Parameters<typeof infringementMessage>
 
 function combinedInfringementText(messages: InfringementMessage[]) {
   const [first] = messages
-  const shared = first.facts.map((value, index) => messages.every((message) => message.facts[index] === value))
+  const shared = first.facts.map((value, index) =>
+    messages.every((message) => message.facts[index] === value),
+  )
   return [
     `美国站侵权提醒｜${first.name}（${messages.length} 件商品）`,
     `时间：${first.time}（北京时间）`,
     ...first.facts.filter((_, index) => shared[index]),
     ...messages.map(({ label, facts }, index) =>
-      ['', `${index + 1}. ${label}`, ...facts.filter((_, fact) => !shared[fact])].join('\n')),
+      ['', `${index + 1}. ${label}`, ...facts.filter((_, fact) => !shared[fact])].join('\n'),
+    ),
   ].join('\n')
 }
 
@@ -257,7 +272,9 @@ export function batchInfringementMessages<T extends { message: InfringementMessa
   let content = ''
   for (const row of rows) {
     const candidate = [...current, row]
-    const combined = current.length ? combinedInfringementText(candidate.map((item) => item.message)) : ''
+    const combined = current.length
+      ? combinedInfringementText(candidate.map((item) => item.message))
+      : ''
     if (combined && encoder.encode(combined).length <= wecomTextBytes) {
       current = candidate
       content = combined
@@ -375,8 +392,10 @@ async function sendPhase(env: GroupNotificationBindings, id: string) {
             msgtype: 'text',
             text: {
               content: row.content,
-              ...(mentioned && !(row.service === 'daily-sales' && row.id.startsWith('daily-sales-backfill-'))
-                ? { mentioned_list: [mentioned] } : {}),
+              ...(mentioned &&
+              !(row.service === 'daily-sales' && row.id.startsWith('daily-sales-backfill-'))
+                ? { mentioned_list: [mentioned] }
+                : {}),
             },
           }
   } catch {
@@ -462,7 +481,10 @@ export async function sendGroupDelivery(env: GroupNotificationBindings, id: stri
   }
 }
 
-export async function drainGroupNotifications(env: GroupNotificationBindings, service?: NotificationService) {
+export async function drainGroupNotifications(
+  env: GroupNotificationBindings,
+  service?: NotificationService,
+) {
   const db = env.DB
   await db
     .prepare(`UPDATE notification_deliveries SET status='unknown',error='发送过程被中断，请在群里核对。'

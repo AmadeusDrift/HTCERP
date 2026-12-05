@@ -67,22 +67,28 @@ it('refreshes the U4 Low-Cost Store export hourly once order coverage is ready',
   const f = fixture()
   try {
     const device = await f.pair('NEWSELLER')
-    await f.device('/work',{version:3},device.token)
+    await f.device('/work', { version: 3 }, device.token)
     const tick = Date.now()
-    const create = (time = tick) => scheduleRemoteInventoryExport(f.env.DB,time)
+    const create = (time = tick) => scheduleRemoteInventoryExport(f.env.DB, time)
     expect(await create()).toBeNull()
-    f.sqlite.prepare(`INSERT INTO remote_amazon_jobs(id,device_id,kind,status,created_at,window_start,window_end,order_basis,performance_sync)
-      VALUES('u4-history',?,'orders','ready',?,'2026-11-26T08:00Z','2026-12-03T08:00Z','created',1)`).run(device.id,tick)
+    f.sqlite
+      .prepare(`INSERT INTO remote_amazon_jobs(id,device_id,kind,status,created_at,window_start,window_end,order_basis,performance_sync)
+      VALUES('u4-history',?,'orders','ready',?,'2026-11-26T08:00Z','2026-12-03T08:00Z','created',1)`)
+      .run(device.id, tick)
     const first = await create()
     expect(first?.id).toBeTruthy()
     expect(await create()).toBeNull()
-    const response = await (await f.device('/work',{version:3},device.token)).json()
-    expect(response).toMatchObject({job:{id:first?.id,shop:'U4',reportType:'GET_FBA_MYI_ALL_INVENTORY_DATA'}})
-    expect(await create(tick+3600000)).toBeNull()
+    const response = await (await f.device('/work', { version: 3 }, device.token)).json()
+    expect(response).toMatchObject({
+      job: { id: first?.id, shop: 'U4', reportType: 'GET_FBA_MYI_ALL_INVENTORY_DATA' },
+    })
+    expect(await create(tick + 3600000)).toBeNull()
     f.sqlite.prepare("UPDATE remote_amazon_jobs SET status='ready' WHERE id=?").run(first!.id)
-    expect(await create(tick+3599999)).toBeNull()
-    expect((await create(tick+3600000))?.id).not.toBe(first!.id)
-  } finally { f.sqlite.close() }
+    expect(await create(tick + 3599999)).toBeNull()
+    expect((await create(tick + 3600000))?.id).not.toBe(first!.id)
+  } finally {
+    f.sqlite.close()
+  }
 })
 
 it('queues U4-only reads for protocol 3 and stores a single projected receipt', async () => {
@@ -97,25 +103,55 @@ it('queues U4-only reads for protocol 3 and stores a single projected receipt', 
     const create = await f.admin('/reads', input)
     expect(create.status, await create.clone().text()).toBe(202)
     const { id } = await create.json<{ id: string }>()
-    expect(await (await f.admin('/reads', input)).json()).toMatchObject({ id, shop: 'U4', status: 'pending' })
+    expect(await (await f.admin('/reads', input)).json()).toMatchObject({
+      id,
+      shop: 'U4',
+      status: 'pending',
+    })
     expect((await f.admin('/reads', { ...input, url: 'https://example.test/' })).status).toBe(400)
     expect((await f.device('/reads/work', {}, '3'.repeat(64))).status).toBe(401)
     expect(await (await f.device('/reads/work', {}, device.token)).json()).toMatchObject({
-      job: { id, kind: 'sales', shop: 'U4', url: expect.stringMatching(/^https:\/\/sellingpartnerapi-na\.amazon\.com\/sales\//) },
+      job: {
+        id,
+        kind: 'sales',
+        shop: 'U4',
+        url: expect.stringMatching(/^https:\/\/sellingpartnerapi-na\.amazon\.com\/sales\//),
+      },
     })
     const { start, end } = dailySalesWindow(day)
-    const body = { status: 200, body: { payload: [{ interval: `${start}--${end}`, unitCount: 2, orderItemCount: 1, totalSales: { amount: 15, currencyCode: 'USD' }, unchecked: 'private-fixture' }] } }
-    const submit = (payload: unknown, token = device.token) => f.device('/reads/' + id + '/result', payload, token)
+    const body = {
+      status: 200,
+      body: {
+        payload: [
+          {
+            interval: `${start}--${end}`,
+            unitCount: 2,
+            orderItemCount: 1,
+            totalSales: { amount: 15, currencyCode: 'USD' },
+            unchecked: 'private-fixture',
+          },
+        ],
+      },
+    }
+    const submit = (payload: unknown, token = device.token) =>
+      f.device('/reads/' + id + '/result', payload, token)
     expect((await submit(body, '3'.repeat(64))).status).toBe(401)
     expect(await (await submit(body)).json()).toEqual({ id, status: 'ready' })
     expect((await submit(body)).status).toBe(200)
     expect((await submit({ ...body, status: 403 })).status).toBe(409)
     const stored = await (await f.admin('/reads/' + id)).text()
-    expect(JSON.parse(stored)).toMatchObject({ id, shop: 'U4', status: 'ready', result: { date: day, units: 2, amount: '15' } })
+    expect(JSON.parse(stored)).toMatchObject({
+      id,
+      shop: 'U4',
+      status: 'ready',
+      result: { date: day, units: 2, amount: '15' },
+    })
     expect(stored).not.toContain('private-fixture')
     expect(await (await f.device('/reads/work', {}, device.token)).json()).toEqual({ job: null })
     expect(f.put).not.toHaveBeenCalled()
-  } finally { f.sqlite.close() }
+  } finally {
+    f.sqlite.close()
+  }
 })
 
 it('only lets a bound device receive and archive its report, with a stable receipt after retry', async () => {

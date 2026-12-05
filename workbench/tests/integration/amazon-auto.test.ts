@@ -2,12 +2,12 @@ import { readFileSync } from 'node:fs'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { compareAmazonProduct } from '../../packages/amazon/auto-compare'
-import { acquireSlot, observeLimit } from '../../packages/amazon/request-pacing'
-import { dispatch } from '../../packages/operations/service-queue'
 import { AmazonUS } from '../../packages/amazon/adapter'
+import { compareAmazonProduct } from '../../packages/amazon/auto-compare'
 import { comparisonTerms, qualify } from '../../packages/amazon/comparison-terms'
+import { acquireSlot, observeLimit } from '../../packages/amazon/request-pacing'
 import type { ConnectionBindings } from '../../packages/connections/credentials'
+import { dispatch } from '../../packages/operations/service-queue'
 
 const product = {
   id: 'temu:US:9',
@@ -68,41 +68,74 @@ afterEach(() => {
   vi.unstubAllGlobals()
   sql.close()
 })
-it('paces simultaneous callers per operation and shares stricter Amazon limits',async()=>{
-  const sent=await Promise.all([1,2,3].map(async()=>{await acquireSlot(env.DB,'catalog');return Date.now()}))
-  sent.sort((a,b)=>a-b)
-  expect(sent[1]-sent[0]).toBeGreaterThanOrEqual(480)
-  expect(sent[2]-sent[1]).toBeGreaterThanOrEqual(480)
-  await observeLimit(env.DB,'catalog',new Headers({'x-amzn-RateLimit-Limit':'2.0'}),false)
-  expect(sql.prepare("SELECT interval_ms FROM amazon_request_pacing WHERE operation='catalog'").get()?.interval_ms).toBe(500)
-  await observeLimit(env.DB,'catalog',new Headers({'x-amzn-RateLimit-Limit':'1.0'}),false)
-  expect(sql.prepare("SELECT interval_ms FROM amazon_request_pacing WHERE operation='catalog'").get()?.interval_ms).toBe(1000)
-  await acquireSlot(env.DB,'batch')
-  await observeLimit(env.DB,'batch',new Headers({'x-amzn-RateLimit-Limit':'0.05','retry-after':'60'}),true)
-  const pace=sql.prepare("SELECT interval_ms,next_at,slow_until FROM amazon_request_pacing WHERE operation='batch'").get()!
+it('paces simultaneous callers per operation and shares stricter Amazon limits', async () => {
+  const sent = await Promise.all(
+    [1, 2, 3].map(async () => {
+      await acquireSlot(env.DB, 'catalog')
+      return Date.now()
+    }),
+  )
+  sent.sort((a, b) => a - b)
+  expect(sent[1] - sent[0]).toBeGreaterThanOrEqual(480)
+  expect(sent[2] - sent[1]).toBeGreaterThanOrEqual(480)
+  await observeLimit(env.DB, 'catalog', new Headers({ 'x-amzn-RateLimit-Limit': '2.0' }), false)
+  expect(
+    sql.prepare("SELECT interval_ms FROM amazon_request_pacing WHERE operation='catalog'").get()
+      ?.interval_ms,
+  ).toBe(500)
+  await observeLimit(env.DB, 'catalog', new Headers({ 'x-amzn-RateLimit-Limit': '1.0' }), false)
+  expect(
+    sql.prepare("SELECT interval_ms FROM amazon_request_pacing WHERE operation='catalog'").get()
+      ?.interval_ms,
+  ).toBe(1000)
+  await acquireSlot(env.DB, 'batch')
+  await observeLimit(
+    env.DB,
+    'batch',
+    new Headers({ 'x-amzn-RateLimit-Limit': '0.05', 'retry-after': '60' }),
+    true,
+  )
+  const pace = sql
+    .prepare("SELECT interval_ms,next_at,slow_until FROM amazon_request_pacing WHERE operation='batch'")
+    .get()!
   expect(pace.interval_ms).toBe(25000)
-  expect(Number(pace.next_at)-Date.now()).toBeGreaterThan(59000)
-  expect(Number(pace.slow_until)-Date.now()).toBeGreaterThan(590000)
+  expect(Number(pace.next_at) - Date.now()).toBeGreaterThan(59000)
+  expect(Number(pace.slow_until) - Date.now()).toBeGreaterThan(590000)
 })
-it('rotates owners before additional queued tasks from the last owner',async()=>{
-  const order:string[]=[]
-  let release!:()=>void, ready!:()=>void
-  const started=new Promise<void>(r=>ready=r),hold=new Promise<void>(r=>release=r)
-  const first=dispatch(env.DB,'pricing',{owner:'A'},async()=>{order.push('A1');ready();await hold})
+it('rotates owners before additional queued tasks from the last owner', async () => {
+  const order: string[] = []
+  let release!: () => void, ready!: () => void
+  const started = new Promise<void>((r) => (ready = r)),
+    hold = new Promise<void>((r) => (release = r))
+  const first = dispatch(env.DB, 'pricing', { owner: 'A' }, async () => {
+    order.push('A1')
+    ready()
+    await hold
+  })
   await started
-  const enqueue=(owner:string,label:string)=>dispatch(env.DB,'pricing',{owner},async()=>{order.push(label)})
-  const work=[enqueue('A','A2'),enqueue('A','A3'),enqueue('B','B1')]
-  await dispatch(env.DB,'catalog',{owner:'B'},async()=>{order.push('catalog')})
+  const enqueue = (owner: string, label: string) =>
+    dispatch(env.DB, 'pricing', { owner }, async () => {
+      order.push(label)
+    })
+  const work = [enqueue('A', 'A2'), enqueue('A', 'A3'), enqueue('B', 'B1')]
+  await dispatch(env.DB, 'catalog', { owner: 'B' }, async () => {
+    order.push('catalog')
+  })
   release()
-  await Promise.all([first,...work])
-  expect(order).toEqual(['A1','catalog','B1','A2','A3'])
-},10000)
-it('uses one upstream offer for overlapping operator requests',async()=>{
-  const send=vi.fn(async(url:RequestInfo|URL)=>String(url).includes('auth/o2')?
-    Response.json({access_token:'fixture'}):Response.json({payload:{Offers:[{ListingPrice:{Amount:4.5,CurrencyCode:'USD'}}]}}))
-  const results=await Promise.all(['A','B'].map(owner=>new AmazonUS(env,send,env.DB,{owner}).offer('B000000001')))
-  expect(results.map(x=>x.price)).toEqual([4.5,4.5])
-  expect(send.mock.calls.filter(([url])=>String(url).endsWith('Consumer')).length).toBe(1)
+  await Promise.all([first, ...work])
+  expect(order).toEqual(['A1', 'catalog', 'B1', 'A2', 'A3'])
+}, 10000)
+it('uses one upstream offer for overlapping operator requests', async () => {
+  const send = vi.fn(async (url: RequestInfo | URL) =>
+    String(url).includes('auth/o2')
+      ? Response.json({ access_token: 'fixture' })
+      : Response.json({ payload: { Offers: [{ ListingPrice: { Amount: 4.5, CurrencyCode: 'USD' } }] } }),
+  )
+  const results = await Promise.all(
+    ['A', 'B'].map((owner) => new AmazonUS(env, send, env.DB, { owner }).offer('B000000001')),
+  )
+  expect(results.map((x) => x.price)).toEqual([4.5, 4.5])
+  expect(send.mock.calls.filter(([url]) => String(url).endsWith('Consumer')).length).toBe(1)
   expect(sql.prepare('SELECT count(*) n FROM service_tickets').get()?.n).toBe(0)
 })
 function item(n: number, title: string, pack: number) {

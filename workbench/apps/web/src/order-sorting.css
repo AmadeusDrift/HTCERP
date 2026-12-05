@@ -1,4 +1,5 @@
-.order-sorting-page, .product-data-page {
+.order-sorting-page,
+.product-data-page {
   display: grid;
   gap: 12px;
 }
@@ -19,7 +20,8 @@
   color: var(--muted);
   font-size: 12px;
 }
-.sorting-tabs, .sorting-header-actions {
+.sorting-tabs,
+.sorting-header-actions {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -28,7 +30,8 @@
 .sorting-header-actions {
   margin-inline-start: auto;
 }
-.sorting-header button, .sorting-header .btn {
+.sorting-header button,
+.sorting-header .btn {
   min-height: 34px;
   padding: 6px 10px;
 }

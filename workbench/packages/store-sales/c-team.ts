@@ -78,12 +78,15 @@ const beijing = new Intl.DateTimeFormat('zh-CN', {
   hourCycle: 'h23',
 })
 export const beijingSalesTime = (value: string) => {
-  const parts = Object.fromEntries(beijing.formatToParts(new Date(value)).map(({ type, value: part }) => [type, part]))
+  const parts = Object.fromEntries(
+    beijing.formatToParts(new Date(value)).map(({ type, value: part }) => [type, part]),
+  )
   return `${parts.month}月${parts.day}日 ${parts.hour}:${parts.minute}`
 }
 const number = new Intl.NumberFormat('en-US')
 const encoder = new TextEncoder()
-const unknownName = (sku: string) => `待确认品名（${[...sku.replace(/\s+/g, ' ')].slice(0, 160).join('')}）`
+const unknownName = (sku: string) =>
+  `待确认品名（${[...sku.replace(/\s+/g, ' ')].slice(0, 160).join('')}）`
 type ProductOwner = { prefix: string; owner: string }
 const matchesProduct = (sku: string, prefix: string) => sku === prefix || sku.startsWith(prefix + '-')
 
@@ -101,8 +104,10 @@ export function jimeiProductName(sku: string) {
 }
 
 export async function cSalesOwners(db: D1Database) {
-  const { results } = await db.prepare(`SELECT prefix.value AS prefix, p.owner_name AS owner
-    FROM c_team_sales_product_owners p, json_each(p.prefixes_json) prefix`).all<ProductOwner>()
+  const { results } = await db
+    .prepare(`SELECT prefix.value AS prefix, p.owner_name AS owner
+    FROM c_team_sales_product_owners p, json_each(p.prefixes_json) prefix`)
+    .all<ProductOwner>()
   return results
 }
 
@@ -113,14 +118,20 @@ export function cSalesOwner(sku: string, rules: readonly ProductOwner[]) {
 
 export function cSalesProductName(sku: string) {
   const key = sku.toUpperCase()
-  return specialtyProductNames.find(([prefix]) => key.startsWith(prefix + '-'))?.[1] ?? cTeamProductName(sku)
+  return (
+    specialtyProductNames.find(([prefix]) => key.startsWith(prefix + '-'))?.[1] ?? cTeamProductName(sku)
+  )
 }
 
 export async function renderCTeamSales(db: D1Database, report: DailySalesReport, trial = false) {
   return cTeamSalesMessages(report, trial, await cSalesOwners(db))
 }
 
-export function cTeamSalesMessages(report: DailySalesReport, trial = false, productOwners: readonly ProductOwner[] = []) {
+export function cTeamSalesMessages(
+  report: DailySalesReport,
+  trial = false,
+  productOwners: readonly ProductOwner[] = [],
+) {
   if (!report.cSkuUnits || !report.c) return null
   const products = new Map<string, { name: string; units: number }>()
   function addProduct(key: string, name: string, units: number) {
@@ -133,19 +144,23 @@ export function cTeamSalesMessages(report: DailySalesReport, trial = false, prod
   let unassignedUnits = 0
   for (const [sku, units] of report.cSkuUnits) {
     const identity = report.salesProductIdentitiesBySku?.[sku]
-    const name = identity?.name ?? report.productNamesBySku?.[sku] ?? cSalesProductName(sku) ?? unknownName(sku)
+    const name =
+      identity?.name ?? report.productNamesBySku?.[sku] ?? cSalesProductName(sku) ?? unknownName(sku)
     addProduct(identity?.code ?? name, name, units)
     const owner = report.productOperatorsBySku?.[sku] ?? cSalesOwner(sku, rules)
     if (owner) ownerUnits.set(owner, (ownerUnits.get(owner) ?? 0) + units)
     else unassignedUnits += units
   }
-  if ([...products.values()].reduce((sum, product) => sum + product.units, 0) !== report.c.units) return null
+  if ([...products.values()].reduce((sum, product) => sum + product.units, 0) !== report.c.units)
+    return null
   const jimeiUnits = report.jimei?.units ?? 0
   let namedJimeiUnits = 0
   let unassignedJimeiUnits = 0
   for (const [sku, units] of report.jimeiSkuUnits ?? []) {
     const identity = report.salesProductIdentitiesBySku?.[sku]
-    const name = '集美·' + (identity?.name ?? report.productNamesBySku?.[sku] ?? jimeiProductName(sku) ?? unknownName(sku))
+    const name =
+      '集美·' +
+      (identity?.name ?? report.productNamesBySku?.[sku] ?? jimeiProductName(sku) ?? unknownName(sku))
     addProduct(identity ? '集美:' + identity.code : name, name, units)
     namedJimeiUnits += units
     const owner = report.productOperatorsBySku?.[sku]
@@ -153,7 +168,8 @@ export function cTeamSalesMessages(report: DailySalesReport, trial = false, prod
     else unassignedJimeiUnits += units
   }
   if (namedJimeiUnits > jimeiUnits) return null
-  if (namedJimeiUnits < jimeiUnits) addProduct('集美·待补商品明细', '集美·待补商品明细', jimeiUnits - namedJimeiUnits)
+  if (namedJimeiUnits < jimeiUnits)
+    addProduct('集美·待补商品明细', '集美·待补商品明细', jimeiUnits - namedJimeiUnits)
   const total = report.c.units + jimeiUnits
   const { start, end } = report.window ?? dailySalesWindow(report.date)
   const comparison = salesComparison(total, '昨天同期', report.previousCSpecialtyUnits)
@@ -174,7 +190,8 @@ export function cTeamSalesMessages(report: DailySalesReport, trial = false, prod
     ...(missingJimeiUnits ? [salesRow(['集美待分配运营', missingJimeiUnits])] : []),
     ...(unassignedUnits ? [salesRow(['待分配负责人', unassignedUnits])] : []),
   ].join('\n')
-  const rows = [...products.values()].sort((a, b) => b.units - a.units || a.name.localeCompare(b.name, 'zh-CN'))
+  const rows = [...products.values()]
+    .sort((a, b) => b.units - a.units || a.name.localeCompare(b.name, 'zh-CN'))
     .map(({ name, units }) => salesRow([name, units]))
   const chunks: string[][] = [[]]
   let chunk = chunks[0] as string[]
@@ -187,8 +204,12 @@ export function cTeamSalesMessages(report: DailySalesReport, trial = false, prod
     }
     chunk.push(row)
   }
-  return chunks.map((lines, index) => [
-    chunks.length > 1 ? `${header}\n第 ${index + 1}/${chunks.length} 条` : header,
-    ...(index === 0 && ownerSummary ? [ownerSummary] : []), ...lines, footer,
-  ].join('\n\n'))
+  return chunks.map((lines, index) =>
+    [
+      chunks.length > 1 ? `${header}\n第 ${index + 1}/${chunks.length} 条` : header,
+      ...(index === 0 && ownerSummary ? [ownerSummary] : []),
+      ...lines,
+      footer,
+    ].join('\n\n'),
+  )
 }

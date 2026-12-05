@@ -1,19 +1,25 @@
 import { Hono } from 'hono'
 import type { AppEnv } from '../../apps/api/src/bindings'
-import { OrderSorting } from './service'
+import { PublicError } from '../contracts/errors'
+import { connectionDigest, inventoryDeviceScope } from '../inventory-sync/connection'
+import { productSalesAttributions } from '../product-data/effective-sales'
+import { monthlyCostRoutes } from '../product-data/monthly-cost-routes'
+import { pendingSalesProducts } from '../product-data/sales-gaps'
+import { listProductSkuIdentities, saveProductSkuIdentity } from '../product-data/sales-identities'
+import {
+  addSalesSkuTeamPrefix,
+  productOwnerAccounts,
+  productTeamOwners,
+  salesSkuTeamPrefixes,
+  saveProductOwnerAccount,
+} from '../product-data/team-prefixes'
+import { FulfillmentPackages } from './fulfillment-package'
+import { fulfillmentRules, saveFulfillmentRule } from './fulfillment-rules'
+import { ManualFactory } from './manual-factory'
 import { packOrdersRoutes, streamPackLabelResult } from './pack-routes'
 import { PickingSheets, pickingResponse } from './picking-service'
-import { inventoryDeviceScope, connectionDigest } from '../inventory-sync/connection'
 import { pickingFilename } from './picking-workbook'
-import { PublicError } from '../contracts/errors'
-import { ManualFactory } from './manual-factory'
-import { fulfillmentRules, saveFulfillmentRule } from './fulfillment-rules'
-import { FulfillmentPackages } from './fulfillment-package'
-import { addSalesSkuTeamPrefix, productOwnerAccounts, productTeamOwners, salesSkuTeamPrefixes, saveProductOwnerAccount } from '../product-data/team-prefixes'
-import { pendingSalesProducts } from '../product-data/sales-gaps'
-import { productSalesAttributions } from '../product-data/effective-sales'
-import { listProductSkuIdentities, saveProductSkuIdentity } from '../product-data/sales-identities'
-import { monthlyCostRoutes } from '../product-data/monthly-cost-routes'
+import { OrderSorting } from './service'
 
 export const orderSortingRoutes = new Hono<AppEnv>()
 orderSortingRoutes.route('/pack', packOrdersRoutes)
@@ -24,39 +30,54 @@ orderSortingRoutes.get('/product-data/sku-identities', async (c) => {
 })
 orderSortingRoutes.post('/product-data/sku-identities', async (c) => {
   const { sellerAccountId } = await inventoryDeviceScope(c.env.DB)
-  return c.json(await saveProductSkuIdentity(c.env.DB, sellerAccountId, await c.req.json().catch(() => null)))
+  return c.json(
+    await saveProductSkuIdentity(c.env.DB, sellerAccountId, await c.req.json().catch(() => null)),
+  )
 })
-orderSortingRoutes.get('/product-data/pending-sales', async (c) => {
-  if (c.var.actor.role === 'viewer') throw new PublicError('FORBIDDEN', '仅运营和管理员可查看待补产品资料。', 403)
-  const scope = await inventoryDeviceScope(c.env.DB).catch((error) => {
+const optionalScope = (db: D1Database) =>
+  inventoryDeviceScope(db).catch((error) => {
     if (error instanceof PublicError && error.code === 'NOT_CONFIGURED') return null
     throw error
   })
+
+orderSortingRoutes.get('/product-data/pending-sales', async (c) => {
+  if (c.var.actor.role === 'viewer')
+    throw new PublicError('FORBIDDEN', '仅运营和管理员可查看待补产品资料。', 403)
+  const scope = await optionalScope(c.env.DB)
   return c.json(scope ? await pendingSalesProducts(c.env.DB, scope.sellerAccountId) : [])
 })
 orderSortingRoutes.get('/product-data/team-prefixes', async (c) => {
-  const { sellerAccountId } = await inventoryDeviceScope(c.env.DB)
-  return c.json(await salesSkuTeamPrefixes(c.env.DB, sellerAccountId))
+  const scope = await optionalScope(c.env.DB)
+  return c.json(scope ? await salesSkuTeamPrefixes(c.env.DB, scope.sellerAccountId) : [])
 })
-orderSortingRoutes.get('/product-data/team-owners', async (c) => c.json(await productTeamOwners(c.env.DB)))
-orderSortingRoutes.get('/product-data/owner-accounts', async (c) => c.json(await productOwnerAccounts(c.env.DB)))
-orderSortingRoutes.post('/product-data/owner-accounts', async (c) => c.json(await saveProductOwnerAccount(c.env.DB, await c.req.json().catch(() => null))))
+orderSortingRoutes.get('/product-data/team-owners', async (c) =>
+  c.json(await productTeamOwners(c.env.DB)),
+)
+orderSortingRoutes.get('/product-data/owner-accounts', async (c) =>
+  c.json(await productOwnerAccounts(c.env.DB)),
+)
+orderSortingRoutes.post('/product-data/owner-accounts', async (c) =>
+  c.json(await saveProductOwnerAccount(c.env.DB, await c.req.json().catch(() => null))),
+)
 orderSortingRoutes.get('/product-data/sales-attributions', async (c) => {
-  const { sellerAccountId } = await inventoryDeviceScope(c.env.DB)
-  return c.json(await productSalesAttributions(c.env.DB, sellerAccountId))
+  const scope = await optionalScope(c.env.DB)
+  return c.json(await productSalesAttributions(c.env.DB, scope?.sellerAccountId ?? null))
 })
 orderSortingRoutes.post('/product-data/team-prefixes', async (c) => {
-  if (c.var.actor.role === 'viewer') throw new PublicError('FORBIDDEN', '仅运营和管理员可维护销量归属。', 403)
+  if (c.var.actor.role === 'viewer')
+    throw new PublicError('FORBIDDEN', '仅运营和管理员可维护销量归属。', 403)
   const { sellerAccountId } = await inventoryDeviceScope(c.env.DB)
   return c.json(await addSalesSkuTeamPrefix(c.env.DB, sellerAccountId, await c.req.json()))
 })
 orderSortingRoutes.get('/fulfillment-rules', async (c) => c.json(await fulfillmentRules(c.env.DB)))
 orderSortingRoutes.get('/fulfillment-rules/pending/:date', async (c) => {
-  if (c.var.actor.role === 'viewer') throw new PublicError('FORBIDDEN', '仅运营和管理员可查看待补分拣规则。', 403)
+  if (c.var.actor.role === 'viewer')
+    throw new PublicError('FORBIDDEN', '仅运营和管理员可查看待补分拣规则。', 403)
   return c.json(await new FulfillmentPackages(c.env).pendingRules(c.req.param('date')))
 })
 orderSortingRoutes.post('/fulfillment-rules', async (c) => {
-  if (c.var.actor.role === 'viewer') throw new PublicError('FORBIDDEN', '仅运营和管理员可保存分拣规则。', 403)
+  if (c.var.actor.role === 'viewer')
+    throw new PublicError('FORBIDDEN', '仅运营和管理员可保存分拣规则。', 403)
   return c.json(await saveFulfillmentRule(c.env.DB, await c.req.json()))
 })
 orderSortingRoutes.get('/state', async (c) => c.json(await new OrderSorting(c.env).state()))
@@ -80,10 +101,15 @@ orderSortingRoutes.post('/preview', async (c) =>
 // Preview never writes order history or the deduplication ledger.
 orderSortingRoutes.post('/picking-preview', async (c) => {
   const plan = await new OrderSorting(c.env).preview(await c.req.json())
-  if (plan.totalRows > 20 || plan.groups.length !== 1) throw new PublicError('INVALID_INPUT', '备货单预览每次最多 20 条、一个分组。', 400)
-  const scope = await inventoryDeviceScope(c.env.DB), group = plan.groups[0]
-  const id = 'preview-' + await connectionDigest(JSON.stringify(plan))
-  return pickingResponse(await new PickingSheets(c.env).generate(scope, id, group, plan.date), pickingFilename(group))
+  if (plan.totalRows > 20 || plan.groups.length !== 1)
+    throw new PublicError('INVALID_INPUT', '备货单预览每次最多 20 条、一个分组。', 400)
+  const scope = await inventoryDeviceScope(c.env.DB),
+    group = plan.groups[0]
+  const id = 'preview-' + (await connectionDigest(JSON.stringify(plan)))
+  return pickingResponse(
+    await new PickingSheets(c.env).generate(scope, id, group, plan.date),
+    pickingFilename(group),
+  )
 })
 orderSortingRoutes.post('/run', async (c) =>
   c.json(await new OrderSorting(c.env).run(await c.req.json(), c.var.actor.email)),
@@ -95,13 +121,19 @@ orderSortingRoutes.get('/runs/:id/files', async (c) =>
   c.json(await new ManualFactory(c.env).status(c.req.param('id'))),
 )
 orderSortingRoutes.post('/runs/:id/files/:group', async (c) =>
-  streamPackLabelResult(await new ManualFactory(c.env).prepareGroup(c.req.param('id'), c.req.param('group'))),
+  streamPackLabelResult(
+    await new ManualFactory(c.env).prepareGroup(c.req.param('id'), c.req.param('group')),
+  ),
 )
 orderSortingRoutes.post('/runs/:id/group-picking/:group', async (c) =>
-  streamPackLabelResult(await new ManualFactory(c.env).prepareGroup(c.req.param('id'), c.req.param('group'), 'picking')),
+  streamPackLabelResult(
+    await new ManualFactory(c.env).prepareGroup(c.req.param('id'), c.req.param('group'), 'picking'),
+  ),
 )
 orderSortingRoutes.post('/runs/:id/group-labels/:group', async (c) =>
-  streamPackLabelResult(await new ManualFactory(c.env).prepareGroup(c.req.param('id'), c.req.param('group'), 'labels')),
+  streamPackLabelResult(
+    await new ManualFactory(c.env).prepareGroup(c.req.param('id'), c.req.param('group'), 'labels'),
+  ),
 )
 orderSortingRoutes.get('/runs/:id/group-picking/:group', async (c) =>
   new ManualFactory(c.env).groupFile(c.req.param('id'), c.req.param('group'), 'picking'),

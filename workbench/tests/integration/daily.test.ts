@@ -89,14 +89,9 @@ function hit(run: string, n: number, child: string | null = null, tier: number |
       evidence_ref: ref,
     }),
   )
-  db.prepare('INSERT INTO job_seen(run_id,product_id,tier,first_page,total_sold,evidence_ref,child_id) VALUES(?,?,?,1,?,?,?)').run(
-    run,
-    product(n),
-    tier,
-    10000 + n,
-    ref,
-    child,
-  )
+  db.prepare(
+    'INSERT INTO job_seen(run_id,product_id,tier,first_page,total_sold,evidence_ref,child_id) VALUES(?,?,?,1,?,?,?)',
+  ).run(run, product(n), tier, 10000 + n, ref, child)
 }
 function step(run: string, key: string, data: object, status = 'succeeded') {
   db.prepare('INSERT INTO job_steps VALUES(?,?,?,?,?,?,?,?)').run(

@@ -669,11 +669,104 @@
     flex-direction: column;
   }
 }
-.rp-overview {margin-block:1rem;padding:clamp(1rem,3vw,2rem)}
-.rp-overview h3 {margin:1.4rem 0 .6rem}
-.rp-overview .rp-bar-row {grid-template-columns:minmax(7rem,auto) 1fr 3ch}
-.rp-screen-row {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1rem;padding:.65rem 0;border-bottom:1px solid #dce4e8}
-.rp-screen-row a {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.rp-model-reading {border-inline-start:3px solid #43756d;padding:.6rem 1rem;margin-block:1rem}
-.rp-model-reading a {display:block;margin-top:.5rem}
-.erp-summary{margin:1rem 0;padding:1.1rem 1.3rem}.erp-summary-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:1rem}.erp-summary-grid b{font-size:1.45em}.erp-list{background:white;border:1px solid #dbe4e6;border-radius:12px;padding:.8rem;min-width:0}.erp-list>input{max-width:100%;margin-bottom:.6rem}.erp-list>details{border-top:1px solid #e0e6e7}.erp-list summary{cursor:pointer}.erp-list>details>summary{display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 4px}.erp-list summary img,.erp-thumb{width:44px;height:44px;object-fit:contain;background:#f1f4f5;border-radius:6px}.erp-thumb{display:grid;place-items:center;font-size:.7rem}.erp-list summary div>*{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.erp-list summary small,.erp-list summary span,.erp-list summary em{font-size:.82rem;color:#49616b}.erp-pages{display:flex;align-items:center;justify-content:center;gap:1rem}.erp-list>details[open]>summary{background:#f1f7f6}
+.rp-overview {
+  margin-block: 1rem;
+  padding: clamp(1rem, 3vw, 2rem);
+}
+.rp-overview h3 {
+  margin: 1.4rem 0 0.6rem;
+}
+.rp-overview .rp-bar-row {
+  grid-template-columns: minmax(7rem, auto) 1fr 3ch;
+}
+.rp-screen-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1rem;
+  padding: 0.65rem 0;
+  border-bottom: 1px solid #dce4e8;
+}
+.rp-screen-row a {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rp-model-reading {
+  border-inline-start: 3px solid #43756d;
+  padding: 0.6rem 1rem;
+  margin-block: 1rem;
+}
+.rp-model-reading a {
+  display: block;
+  margin-top: 0.5rem;
+}
+.erp-summary {
+  margin: 1rem 0;
+  padding: 1.1rem 1.3rem;
+}
+.erp-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 1rem;
+}
+.erp-summary-grid b {
+  font-size: 1.45em;
+}
+.erp-list {
+  background: white;
+  border: 1px solid #dbe4e6;
+  border-radius: 12px;
+  padding: 0.8rem;
+  min-width: 0;
+}
+.erp-list > input {
+  max-width: 100%;
+  margin-bottom: 0.6rem;
+}
+.erp-list > details {
+  border-top: 1px solid #e0e6e7;
+}
+.erp-list summary {
+  cursor: pointer;
+}
+.erp-list > details > summary {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 4px;
+}
+.erp-list summary img,
+.erp-thumb {
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+  background: #f1f4f5;
+  border-radius: 6px;
+}
+.erp-thumb {
+  display: grid;
+  place-items: center;
+  font-size: 0.7rem;
+}
+.erp-list summary div > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.erp-list summary small,
+.erp-list summary span,
+.erp-list summary em {
+  font-size: 0.82rem;
+  color: #49616b;
+}
+.erp-pages {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+}
+.erp-list > details[open] > summary {
+  background: #f1f7f6;
+}

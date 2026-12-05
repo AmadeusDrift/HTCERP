@@ -6,8 +6,8 @@ import { PublicError } from '../contracts/errors'
 import type { OpsBindings } from '../operations/model'
 import { remoteArtifactKey } from '../remote-amazon/read-artifacts'
 import { remoteWorkflowRead, remoteWorkflowReceipt } from '../remote-amazon/read-workflow'
-import { listingPage, listingProduct } from './model'
 import { lowRatingsQuery } from './low-ratings-query'
+import { listingPage, listingProduct } from './model'
 import { automaticFeedbackOwner, feedbackOwnerRules, isHaulListing } from './owner-rules'
 
 const reviewMetric = z.object({ value: z.number().int().nonnegative().nullish() }).nullish()
@@ -70,7 +70,12 @@ export async function readLowRatings(body: ReadableStream<Uint8Array>) {
   return { days, hits }
 }
 
-export async function collectWeeklyLowRatings(env: OpsBindings, step: WorkflowStep, week: string, remoteSeller?:string) {
+export async function collectWeeklyLowRatings(
+  env: OpsBindings,
+  step: WorkflowStep,
+  week: string,
+  remoteSeller?: string,
+) {
   const date = (days: number) => new Date(Date.parse(week) - days * 86400000).toISOString().slice(0, 10)
   const run = { start: date(7), end: date(1) }
   const query = lowRatingsQuery(run.start, run.end)
@@ -81,18 +86,33 @@ export async function collectWeeklyLowRatings(env: OpsBindings, step: WorkflowSt
   let token: string | undefined
   for (let page = 0; ; page++) {
     const cursor = token
-    const id = remoteSeller ? z.string().min(1).parse(await remoteWorkflowRead(env.DB,step,'u4-reviews-submit-' + page,remoteSeller,{
-      kind:'review-submit',start:run.start,end:run.end,cursor,
-    })) : await step.do('submit-low-ratings-' + page, async () =>
-      (await amazon()).submitDataKioskQuery(query, cursor),
-    )
+    const id = remoteSeller
+      ? z
+          .string()
+          .min(1)
+          .parse(
+            await remoteWorkflowRead(env.DB, step, 'u4-reviews-submit-' + page, remoteSeller, {
+              kind: 'review-submit',
+              start: run.start,
+              end: run.end,
+              cursor,
+            }),
+          )
+      : await step.do('submit-low-ratings-' + page, async () =>
+          (await amazon()).submitDataKioskQuery(query, cursor),
+        )
     let report: Awaited<ReturnType<AmazonUS['dataKioskQueryStatus']>> | undefined
     for (let poll = 0; poll < 40; poll++) {
-      report = remoteSeller ? dataKioskQueryState.parse(await remoteWorkflowRead(env.DB,step,`u4-reviews-status-${page}-${poll}`,remoteSeller,{
-        kind:'review-status',id,
-      })) : await step.do(`low-ratings-status-${page}-${poll}`, async () =>
-        (await amazon()).dataKioskQueryStatus(id),
-      )
+      report = remoteSeller
+        ? dataKioskQueryState.parse(
+            await remoteWorkflowRead(env.DB, step, `u4-reviews-status-${page}-${poll}`, remoteSeller, {
+              kind: 'review-status',
+              id,
+            }),
+          )
+        : await step.do(`low-ratings-status-${page}-${poll}`, async () =>
+            (await amazon()).dataKioskQueryStatus(id),
+          )
       if (report.processingStatus === 'DONE') break
       if (report.processingStatus === 'FATAL' || report.processingStatus === 'CANCELLED')
         throw new Error('Amazon 未能生成评价统计，状态为 ' + report.processingStatus)
@@ -103,15 +123,26 @@ export async function collectWeeklyLowRatings(env: OpsBindings, step: WorkflowSt
     if (documentId) {
       let result: Awaited<ReturnType<typeof readLowRatings>>
       if (remoteSeller) {
-        const link = await remoteWorkflowReceipt(env.DB,step,'u4-reviews-document-' + page,remoteSeller,{kind:'review-document',id:documentId})
-        const file = await remoteWorkflowReceipt(env.DB,step,'u4-reviews-file-' + page,remoteSeller,{kind:'review-file',sourceRead:link.id})
-        result = await step.do('read-low-ratings-' + page,async () => {
-          const saved = file.digest && await env.ARCHIVE.get(remoteArtifactKey(file.id,file.digest))
+        const link = await remoteWorkflowReceipt(
+          env.DB,
+          step,
+          'u4-reviews-document-' + page,
+          remoteSeller,
+          { kind: 'review-document', id: documentId },
+        )
+        const file = await remoteWorkflowReceipt(env.DB, step, 'u4-reviews-file-' + page, remoteSeller, {
+          kind: 'review-file',
+          sourceRead: link.id,
+        })
+        result = await step.do('read-low-ratings-' + page, async () => {
+          const saved = file.digest && (await env.ARCHIVE.get(remoteArtifactKey(file.id, file.digest)))
           if (!saved) throw new Error('异地评价报告暂未入库。')
           return readLowRatings(saved.body)
         })
       } else {
-        result = await step.do('read-low-ratings-' + page, async () => readLowRatings(await (await amazon()).dataKioskDocument(documentId)))
+        result = await step.do('read-low-ratings-' + page, async () =>
+          readLowRatings(await (await amazon()).dataKioskDocument(documentId)),
+        )
       }
       for (const day of result.days) days.set(day.date, day)
       for (const hit of result.hits) hits.set(hit.date + ':' + hit.asin, hit)
@@ -156,14 +187,25 @@ export async function stageLowRatingListings(
     const candidates = found.slice(offset, offset + 20)
     const asins = candidates.map(([asin]) => asin)
     const collect = async () => {
-      const api = remote ? null : new AmazonUS((await providerCredentials(env, 'amazon')).credentials, undefined, env.DB)
+      const api = remote
+        ? null
+        : new AmazonUS((await providerCredentials(env, 'amazon')).credentials, undefined, env.DB)
       const rows = new Map<string, ReturnType<typeof listingProduct> & { haul: boolean }>()
       const tokens = new Set<string>()
       let token: string | undefined
       let page = 0
       do {
-        const result = api ? await api.feedbackListingsByAsin(seller, asins, token)
-          : listingPage.parse(await remoteWorkflowRead(env.DB,step,`u4-low-ratings-listings-${offset}-${page++}`,seller,{kind:'weekly-asins',asins,cursor:token}))
+        const result = api
+          ? await api.feedbackListingsByAsin(seller, asins, token)
+          : listingPage.parse(
+              await remoteWorkflowRead(
+                env.DB,
+                step,
+                `u4-low-ratings-listings-${offset}-${page++}`,
+                seller,
+                { kind: 'weekly-asins', asins, cursor: token },
+              ),
+            )
         for (const item of result.items) {
           const row = listingProduct(item)
           if (row.asin && asins.includes(row.asin))
@@ -177,7 +219,7 @@ export async function stageLowRatingListings(
     }
     const captured = remote ? await collect() : null
     await step.do('low-rating-listings-' + offset, async () => {
-      const rows = captured ?? await collect()
+      const rows = captured ?? (await collect())
       const previous = priorRun
         ? (
             await env.DB.prepare(

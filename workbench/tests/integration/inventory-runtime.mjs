@@ -45,9 +45,9 @@ async function outbound(request) {
     return new Response(
       url.pathname === '/inventory'
         ? 'sku\tafn-fulfillable-quantity\tstore\tfnsku\n' +
-          'FIXTURE-JIT\t3\tLow-Cost Store\tX000000001\n' +
-          'FIXTURE-J1T\t0\tLow-Cost Store\tX000000002\n' +
-          'FIXTURE-JIT\t1\tMAIN\tX000000003\n'
+            'FIXTURE-JIT\t3\tLow-Cost Store\tX000000001\n' +
+            'FIXTURE-J1T\t0\tLow-Cost Store\tX000000002\n' +
+            'FIXTURE-JIT\t1\tMAIN\tX000000003\n'
         : 'seller-sku\tstatus\topen-date\nFIXTURE-JIT\tActive\t2026-01-01T00:00:00Z\nFIXTURE-J1T\tActive\t' +
             new Date(Date.now() - 60000).toISOString() +
             '\n',
@@ -125,8 +125,23 @@ async function outbound(request) {
     const skus = url.searchParams.get('identifiers').split(',')
     assert.equal(url.searchParams.get('identifiersType'), 'SKU')
     assert.ok(skus.length <= 20)
-    const items = await Promise.all(skus.map(async (sku) =>
-      (await outbound(new Request('https://' + url.hostname + url.pathname + '/' + encodeURIComponent(sku) + '?' + url.searchParams))).json()))
+    const items = await Promise.all(
+      skus.map(async (sku) =>
+        (
+          await outbound(
+            new Request(
+              'https://' +
+                url.hostname +
+                url.pathname +
+                '/' +
+                encodeURIComponent(sku) +
+                '?' +
+                url.searchParams,
+            ),
+          )
+        ).json(),
+      ),
+    )
     return Response.json({ items })
   }
   if (url.pathname === '/listings/2021-08-01/items/SELLER1/FIXTURE-JIT') {
@@ -159,7 +174,8 @@ function bundle(scriptPath) {
   return {
     modules: [
       { type: 'ESModule', path: main },
-      ...readdirSync(root).filter((name) => name.endsWith('.mjs') && resolve(root, name) !== main)
+      ...readdirSync(root)
+        .filter((name) => name.endsWith('.mjs') && resolve(root, name) !== main)
         .map((name) => ({ type: 'ESModule', path: resolve(root, name) })),
     ],
   }

@@ -10,7 +10,8 @@ export async function orderOutputScope(db: D1Database, batch: OrderOutputBatch) 
   if (batch.origin === 'MANUAL_EXCEL') {
     if (batch.id.startsWith(`manual-${digest}-`)) return scope
   } else {
-    const record = await db.prepare('SELECT scope_key FROM pack_order_batches WHERE id=?')
+    const record = await db
+      .prepare('SELECT scope_key FROM pack_order_batches WHERE id=?')
       .bind(batch.id)
       .first<{ scope_key: string }>()
     if (record?.scope_key === digest) return scope

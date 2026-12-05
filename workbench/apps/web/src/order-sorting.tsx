@@ -9,9 +9,9 @@ import type {
 } from '../../../packages/order-sorting/service'
 import { ErrorBox, Loading, Notice, PageLink, Panel, request, useAccess, useData } from './ui'
 import './order-sorting.css'
-import { PackOrdersPanel } from './pack-orders'
 import { FulfillmentPackPanel } from './fulfillment-pack'
 import { asset, download, downloadProductAttributes } from './order-sorting-files'
+import { PackOrdersPanel } from './pack-orders'
 
 const stamp = (time: number) => new Date(time).toLocaleString('zh-CN')
 const runPath = (id: string) => '/order-sorting/runs/' + encodeURIComponent(id)
@@ -65,14 +65,20 @@ export function OrderSortingPage() {
   }
   function updateGroupFiles(run: RunResult, name: string, update: ManualFactoryStatus) {
     setFiles((current) => {
-      const merge = (existing: ManualFactoryStatus['labelGroups'], changes: ManualFactoryStatus['labelGroups']) =>
-        changes ? [...(existing ?? []).filter((g) => g.group !== name), ...changes] : existing
+      const merge = (
+        existing: ManualFactoryStatus['labelGroups'],
+        changes: ManualFactoryStatus['labelGroups'],
+      ) => (changes ? [...(existing ?? []).filter((g) => g.group !== name), ...changes] : existing)
       const next: ManualFactoryStatus = {
         state: 'LABELS_PENDING',
         labelGroups: merge(current?.labelGroups, update.labelGroups),
         pickingGroups: merge(current?.pickingGroups, update.pickingGroups),
       }
-      if (run.plan.groups.every((g) => groupFileReady(next, g.name, 'labels') && groupFileReady(next, g.name, 'picking')))
+      if (
+        run.plan.groups.every(
+          (g) => groupFileReady(next, g.name, 'labels') && groupFileReady(next, g.name, 'picking'),
+        )
+      )
         next.state = 'READY'
       return next
     })
@@ -81,14 +87,17 @@ export function OrderSortingPage() {
     const path = runPath(run.id) + '/files'
     const before = await request<ManualFactoryStatus>(path)
     setFiles(before)
-    const pending = run.plan.groups.filter(({ name }) =>
-      !groupFileReady(before, name, 'labels') || !groupFileReady(before, name, 'picking'),
+    const pending = run.plan.groups.filter(
+      ({ name }) => !groupFileReady(before, name, 'labels') || !groupFileReady(before, name, 'picking'),
     )
     const errors: string[] = []
     for (const [index, group] of pending.entries()) {
       setBusy(`正在生成备货单和标签（${index + 1}/${pending.length}）· ${group.name}`)
       try {
-        const update = await request<ManualFactoryStatus>(path + '/' + encodeURIComponent(group.name), {})
+        const update = await request<ManualFactoryStatus>(
+          path + '/' + encodeURIComponent(group.name),
+          {},
+        )
         updateGroupFiles(run, group.name, update)
         if (update.labelError) errors.push(`${group.name} · ${update.labelError}`)
         if (update.pickingError) errors.push(`${group.name} · ${update.pickingError}`)
@@ -107,8 +116,15 @@ export function OrderSortingPage() {
       const date = run.plan.date
       const zip = await exportPackBundle(
         {
-          ...status, id: run.id, date, plan: run.plan, labelSource: 'AMAZON_API',
-          labels: [], conflicts: [], exportScope: 'MANUAL_EXCEL', attributeRevision: run.revision,
+          ...status,
+          id: run.id,
+          date,
+          plan: run.plan,
+          labelSource: 'AMAZON_API',
+          labels: [],
+          conflicts: [],
+          exportScope: 'MANUAL_EXCEL',
+          attributeRevision: run.revision,
         },
         await asset(run.templateKey),
         null,
@@ -122,18 +138,25 @@ export function OrderSortingPage() {
     const group = run.plan.groups[index]
     const ready = groupFileReady(files, group.name, kind)
     setActiveFile({ group: group.name, kind })
-    await perform(`${ready ? '正在下载' : '正在生成'} ${group.name} 的${groupFileName[kind]}`, async () => {
-      if (!ready) {
-        const update = await request<ManualFactoryStatus>(groupFilePath(run.id, group.name, kind), {})
-        updateGroupFiles(run, group.name, update)
-        if (!groupFileReady(update, group.name, kind))
-          throw Error((kind === 'picking' ? update.pickingError : update.labelError) ?? `${groupFileName[kind]}暂未生成，请重试。`)
-      }
-      const name = kind === 'picking'
-        ? group.filename.replace(/\.xlsx$/i, '-带图备货单.xlsx')
-        : `${group.name}-${run.plan.date.replaceAll('-', '')}-SKU标签.pdf`
-      download(await readGroup(run.id, group.name, kind), name)
-    })
+    await perform(
+      `${ready ? '正在下载' : '正在生成'} ${group.name} 的${groupFileName[kind]}`,
+      async () => {
+        if (!ready) {
+          const update = await request<ManualFactoryStatus>(groupFilePath(run.id, group.name, kind), {})
+          updateGroupFiles(run, group.name, update)
+          if (!groupFileReady(update, group.name, kind))
+            throw Error(
+              (kind === 'picking' ? update.pickingError : update.labelError) ??
+                `${groupFileName[kind]}暂未生成，请重试。`,
+            )
+        }
+        const name =
+          kind === 'picking'
+            ? group.filename.replace(/\.xlsx$/i, '-带图备货单.xlsx')
+            : `${group.name}-${run.plan.date.replaceAll('-', '')}-SKU标签.pdf`
+        download(await readGroup(run.id, group.name, kind), name)
+      },
+    )
     setActiveFile(null)
   }
   async function exportRows() {
@@ -170,31 +193,57 @@ export function OrderSortingPage() {
       setHistoryEnd(!next.next)
     })
   }
-  const setupHelp = <>
-    尚未导入产品属性清单和分拣模板。
-    {admin ? <PageLink href="/product-data?view=import">前往产品资料管理完成首次导入</PageLink>
-      : '请联系管理员完成首次导入。'}
-  </>
+  const setupHelp = (
+    <>
+      尚未导入产品属性清单和分拣模板。
+      {admin ? (
+        <PageLink href="/product-data?view=import">前往产品资料管理完成首次导入</PageLink>
+      ) : (
+        '请联系管理员完成首次导入。'
+      )}
+    </>
+  )
   return (
     <div className="order-sorting-page">
       <header className="sorting-header">
         <h1>订单分拣</h1>
         <nav className="sorting-tabs" aria-label="订单分拣视图">
-          <button type="button" className={tab === 'pack' ? 'active' : ''} aria-pressed={tab === 'pack'} onClick={() => setTab('pack')}>
+          <button
+            type="button"
+            className={tab === 'pack' ? 'active' : ''}
+            aria-pressed={tab === 'pack'}
+            onClick={() => setTab('pack')}
+          >
             Pack 订单
           </button>
-          <button type="button" className={tab === 'sort' ? 'active' : ''} aria-pressed={tab === 'sort'} onClick={() => setTab('sort')}>
+          <button
+            type="button"
+            className={tab === 'sort' ? 'active' : ''}
+            aria-pressed={tab === 'sort'}
+            onClick={() => setTab('sort')}
+          >
             <PackageCheck size={16} aria-hidden="true" />
             旧版分拣记录
           </button>
         </nav>
         <div className="sorting-header-actions">
-          <a className="btn secondary" href="/downloads/SellerFlex-Batch-Inventory-v0.8.2.zip" download title="下载分拣插件 v0.8.2">
+          <a
+            className="btn secondary"
+            href="/downloads/SellerFlex-Batch-Inventory-v0.8.2.zip"
+            download
+            title="下载分拣插件 v0.8.2"
+          >
             <Download size={16} aria-hidden="true" />
             下载分拣插件
           </a>
-          <button type="button" className="secondary" aria-label="刷新分拣配置" title="刷新分拣配置"
-            disabled={!!busy} onClick={() => void state.refetch()}>
+          <button
+            type="button"
+            className="secondary"
+            aria-label="刷新分拣配置"
+            title="刷新分拣配置"
+            disabled={!!busy}
+            onClick={() => void state.refetch()}
+          >
             <RefreshCw size={16} aria-hidden="true" />
           </button>
         </div>
@@ -210,9 +259,14 @@ export function OrderSortingPage() {
         <Loading />
       ) : (
         <>
-          {!config && (tab === 'pack'
-            ? <p className="sorting-setup-note" role="status">{setupHelp}</p>
-            : <Notice>{setupHelp}</Notice>)}
+          {!config &&
+            (tab === 'pack' ? (
+              <p className="sorting-setup-note" role="status">
+                {setupHelp}
+              </p>
+            ) : (
+              <Notice>{setupHelp}</Notice>
+            ))}
           {tab === 'pack' ? (
             <>
               <FulfillmentPackPanel />
@@ -272,18 +326,19 @@ export function OrderSortingPage() {
                               <td>
                                 {result ? (
                                   <div className="actions">
-                                     <button
-                                       type="button"
-                                       className="secondary"
-                                       disabled={!!busy}
-                                       aria-label={'下载 ' + g.filename}
-                                       onClick={() => void exportResult(i)}
-                                     >
-                                       分拣表
-                                     </button>
+                                    <button
+                                      type="button"
+                                      className="secondary"
+                                      disabled={!!busy}
+                                      aria-label={'下载 ' + g.filename}
+                                      onClick={() => void exportResult(i)}
+                                    >
+                                      分拣表
+                                    </button>
                                     {(['picking', 'labels'] as const).map((kind) => {
                                       const ready = groupFileReady(files, g.name, kind)
-                                      const active = activeFile?.group === g.name && activeFile.kind === kind
+                                      const active =
+                                        activeFile?.group === g.name && activeFile.kind === kind
                                       return (
                                         <button
                                           key={kind}
@@ -292,7 +347,9 @@ export function OrderSortingPage() {
                                           disabled={!!busy || (!ready && !edit)}
                                           onClick={() => void downloadGroup(result, i, kind)}
                                         >
-                                          {active ? `正在处理${groupFileName[kind]}…` : `${ready ? '下载' : '生成并下载'}${groupFileName[kind]}`}
+                                          {active
+                                            ? `正在处理${groupFileName[kind]}…`
+                                            : `${ready ? '下载' : '生成并下载'}${groupFileName[kind]}`}
                                         </button>
                                       )
                                     })}
@@ -321,18 +378,27 @@ export function OrderSortingPage() {
                       </details>
                     )}
                     <div className="actions">
-                      {result && (
-                        files?.state === 'READY' ? (
-                          <button type="button" disabled={!!busy} onClick={() => void downloadFactory(result, files)}>
+                      {result &&
+                        (files?.state === 'READY' ? (
+                          <button
+                            type="button"
+                            disabled={!!busy}
+                            onClick={() => void downloadFactory(result, files)}
+                          >
                             <Download size={16} />
                             下载整批工厂包
                           </button>
                         ) : (
-                          <button type="button" disabled={!edit || !!busy} onClick={() => void perform('正在生成备货单和标签', () => prepareFiles(result))}>
+                          <button
+                            type="button"
+                            disabled={!edit || !!busy}
+                            onClick={() =>
+                              void perform('正在生成备货单和标签', () => prepareFiles(result))
+                            }
+                          >
                             生成／重试整批备货单和标签
                           </button>
-                        )
-                      )}
+                        ))}
                       {result && (
                         <button type="button" disabled={!!busy} onClick={() => void exportResult()}>
                           <Download size={16} />
@@ -390,7 +456,9 @@ export function OrderSortingPage() {
                                     void perform('正在读取历史结果', async () => {
                                       setResult(await request<RunResult>(runPath(r.id)))
                                       setFiles(null)
-                                      setFiles(await request<ManualFactoryStatus>(runPath(r.id) + '/files'))
+                                      setFiles(
+                                        await request<ManualFactoryStatus>(runPath(r.id) + '/files'),
+                                      )
                                     })
                                   }
                                 >

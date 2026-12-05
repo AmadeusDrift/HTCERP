@@ -1,10 +1,6 @@
 [
   {
-    "fixed": [
-      "HUBTX-BLACK-JIT-0001-S",
-      "HUBTX-BLACK-JIT-0002-S",
-      "HUBTX-BLACK-JIT-1962-S"
-    ],
+    "fixed": ["HUBTX-BLACK-JIT-0001-S", "HUBTX-BLACK-JIT-0002-S", "HUBTX-BLACK-JIT-1962-S"],
     "rotation": [
       "HUBTX-BLACK-JIT-1134-S",
       "HUBTX-BLACK-JIT-2008-S",
@@ -21,11 +17,7 @@
     ]
   },
   {
-    "fixed": [
-      "HUBTX-BLACK-JIT-0001-M",
-      "HUBTX-BLACK-JIT-0002-M",
-      "HUBTX-BLACK-JIT-0525-M"
-    ],
+    "fixed": ["HUBTX-BLACK-JIT-0001-M", "HUBTX-BLACK-JIT-0002-M", "HUBTX-BLACK-JIT-0525-M"],
     "rotation": [
       "HUBTX-BLACK-JIT-1395-M",
       "HUBTX-BLACK-JIT-1621-M",
@@ -42,11 +34,7 @@
     ]
   },
   {
-    "fixed": [
-      "HUBTX-BLACK-JIT-0001-L",
-      "HUBTX-BLACK-JIT-0002-L",
-      "HUBTX-BLACK-JIT-0633-L"
-    ],
+    "fixed": ["HUBTX-BLACK-JIT-0001-L", "HUBTX-BLACK-JIT-0002-L", "HUBTX-BLACK-JIT-0633-L"],
     "rotation": [
       "HUBTX-BLACK-JIT-1321-L",
       "HUBTX-BLACK-JIT-1412-L",
@@ -63,11 +51,7 @@
     ]
   },
   {
-    "fixed": [
-      "HUBTX-BLACK-JIT-0001-XL",
-      "HUBTX-BLACK-JIT-0002-XL",
-      "HUBTX-BLACK-JIT-1887-XL"
-    ],
+    "fixed": ["HUBTX-BLACK-JIT-0001-XL", "HUBTX-BLACK-JIT-0002-XL", "HUBTX-BLACK-JIT-1887-XL"],
     "rotation": [
       "HUBTX-BLACK-JIT-0926-XL",
       "HUBTX-BLACK-JIT-1285-XL",
@@ -84,11 +68,7 @@
     ]
   },
   {
-    "fixed": [
-      "HUBTX-BLACK-JIT-0001-XXL",
-      "HUBTX-BLACK-JIT-0002-XXL",
-      "HUBTX-BLACK-JIT-0752-XXL"
-    ],
+    "fixed": ["HUBTX-BLACK-JIT-0001-XXL", "HUBTX-BLACK-JIT-0002-XXL", "HUBTX-BLACK-JIT-0752-XXL"],
     "rotation": [
       "HUBTX-BLACK-JIT-1041-XXL",
       "HUBTX-BLACK-JIT-1802-XXL",
@@ -105,11 +85,7 @@
     ]
   },
   {
-    "fixed": [
-      "HUBTX-BLACK-JIT-0001-XXXL",
-      "HUBTX-BLACK-JIT-0002-XXXL",
-      "HUBTX-BLACK-JIT-0611-XXXL"
-    ],
+    "fixed": ["HUBTX-BLACK-JIT-0001-XXXL", "HUBTX-BLACK-JIT-0002-XXXL", "HUBTX-BLACK-JIT-0611-XXXL"],
     "rotation": [
       "HUBTX-BLACK-JIT-0644-XXXL",
       "HUBTX-BLACK-JIT-1625-XXXL",
@@ -126,11 +102,7 @@
     ]
   },
   {
-    "fixed": [
-      "HUC.TX-BLACK-JIT-04355-S",
-      "HUC.TX-BLACK-JIT-02984-S",
-      "HUC.TX-BLACK-JIT-02735-S"
-    ],
+    "fixed": ["HUC.TX-BLACK-JIT-04355-S", "HUC.TX-BLACK-JIT-02984-S", "HUC.TX-BLACK-JIT-02735-S"],
     "rotation": [
       "HUC.TX-BLACK-JIT-02744-S",
       "HUC.TX-BLACK-JIT-03495-S",
@@ -147,11 +119,7 @@
     ]
   },
   {
-    "fixed": [
-      "HUC.TX-BLACK-JIT-02984-M",
-      "HUC.TX-BLACK-JIT-03717-M",
-      "HUC.TX-BLACK-JIT-02947-M"
-    ],
+    "fixed": ["HUC.TX-BLACK-JIT-02984-M", "HUC.TX-BLACK-JIT-03717-M", "HUC.TX-BLACK-JIT-02947-M"],
     "rotation": [
       "HUC.TX-BLACK-JIT-03657-M",
       "HUC.TX-BLACK-JIT-02293-M",
@@ -168,11 +136,7 @@
     ]
   },
   {
-    "fixed": [
-      "HUC.TX-BLACK-JIT-02975-L",
-      "HUC.TX-BLACK-JIT-02382-L",
-      "HUC.TX-BLACK-JIT-02466-L"
-    ],
+    "fixed": ["HUC.TX-BLACK-JIT-02975-L", "HUC.TX-BLACK-JIT-02382-L", "HUC.TX-BLACK-JIT-02466-L"],
     "rotation": [
       "HUC.TX-BLACK-JIT-04156-L",
       "HUC.TX-BLACK-JIT-03205-L",
@@ -189,11 +153,7 @@
     ]
   },
   {
-    "fixed": [
-      "HUC.TX-BLACK-JIT-03374-XL",
-      "HUC.TX-BLACK-JIT-03331-XL",
-      "HUC.TX-BLACK-JIT-03895-XL"
-    ],
+    "fixed": ["HUC.TX-BLACK-JIT-03374-XL", "HUC.TX-BLACK-JIT-03331-XL", "HUC.TX-BLACK-JIT-03895-XL"],
     "rotation": [
       "HUC.TX-BLACK-JIT-02210-XL",
       "HUC.TX-BLACK-JIT-03977-XL",
@@ -210,11 +170,7 @@
     ]
   },
   {
-    "fixed": [
-      "HUC.TX-BLACK-JIT-03343-XXL",
-      "HUC.TX-BLACK-JIT-02149-XXL",
-      "HUC.TX-BLACK-JIT-02150-XXL"
-    ],
+    "fixed": ["HUC.TX-BLACK-JIT-03343-XXL", "HUC.TX-BLACK-JIT-02149-XXL", "HUC.TX-BLACK-JIT-02150-XXL"],
     "rotation": [
       "HUC.TX-BLACK-JIT-03224-XXL",
       "HUC.TX-BLACK-JIT-02969-XXL",

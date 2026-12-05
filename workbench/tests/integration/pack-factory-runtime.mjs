@@ -1,18 +1,20 @@
 // Runs the real 13-order snapshot entirely in ephemeral D1/R2, with all outbound network denied.
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
-import { resolve, extname } from 'node:path'
 import { createHash } from 'node:crypto'
-import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
-import { unstable_splitSqlQuery as splitSQL } from 'wrangler'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { extname, resolve } from 'node:path'
+import { chromium } from '@playwright/test'
 import ExcelJS from 'exceljs'
 import JSZip from 'jszip'
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { PDFDocument } from 'pdf-lib'
-import { chromium } from '@playwright/test'
+import { unstable_splitSqlQuery as splitSQL } from 'wrangler'
 
 const synthetic = process.env.FACTORY_SYNTHETIC_MISSING === '1'
 const dir = '.local/pack-factory-real',
-  out = process.env.FACTORY_TEST_OUTPUT || (synthetic ? '.local/pack-factory-fixture-only' : '../outputs/pack-factory-isolated'),
+  out =
+    process.env.FACTORY_TEST_OUTPUT ||
+    (synthetic ? '.local/pack-factory-fixture-only' : '../outputs/pack-factory-isolated'),
   stage = process.env.FACTORY_TEST_STAGE || '.local/pack-factory-build'
 mkdirSync(out, { recursive: true })
 const tables = JSON.parse(readFileSync(dir + '/tables.json', 'utf8')),

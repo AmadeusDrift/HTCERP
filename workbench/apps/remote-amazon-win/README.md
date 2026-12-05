@@ -21,15 +21,15 @@
 
 现有会话和写入来源校验保护管理端 `/api/connections/remote-amazon`。下列操作由 HTCERP 管理员完成。
 
-| 方法 | 路径 | 请求 |
-|---|---|---|
-| POST | `/pair` | 发送 `{"shop":"U4"}`。HTCERP 从现有店铺目录确定 U4 的 Seller ID 和美国站 |
-| GET | `/devices` | 设备 ID、绑定范围、最近在线时间和 ERP 观测 IP |
-| POST | `/jobs` | `deviceId` 与 `kind`（`inventory`、`listings` 或 `orders`，默认 `inventory`）。订单可传 `day` 获取该美西经营日的下单记录，也可传 `from`、`through` 和 `basis` 手动指定 UTC 窗口，结束时间至少早于当前三分钟 |
-| GET | `/jobs/{id}` | 任务状态、文件字节数、摘要及店铺归属 |
-| GET | `/jobs/{id}/report` | 私有原始 TSV 或 TSV.GZ 文件 |
-| POST | `/reads` | 提交 U4 扩展读取任务。`kind` 支持 `sales`、`listing`、`listings`、`catalog`、`offer`、`feedback` 和 `image` |
-| GET | `/reads/{id}` | 查询状态及使用共用业务规则解析后的结果 |
-| POST | `/revoke` | `deviceId` |
+| 方法 | 路径                | 请求                                                                                                                                                                                                        |
+| ---- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| POST | `/pair`             | 发送 `{"shop":"U4"}`。HTCERP 从现有店铺目录确定 U4 的 Seller ID 和美国站                                                                                                                                    |
+| GET  | `/devices`          | 设备 ID、绑定范围、最近在线时间和 ERP 观测 IP                                                                                                                                                               |
+| POST | `/jobs`             | `deviceId` 与 `kind`（`inventory`、`listings` 或 `orders`，默认 `inventory`）。订单可传 `day` 获取该美西经营日的下单记录，也可传 `from`、`through` 和 `basis` 手动指定 UTC 窗口，结束时间至少早于当前三分钟 |
+| GET  | `/jobs/{id}`        | 任务状态、文件字节数、摘要及店铺归属                                                                                                                                                                        |
+| GET  | `/jobs/{id}/report` | 私有原始 TSV 或 TSV.GZ 文件                                                                                                                                                                                 |
+| POST | `/reads`            | 提交 U4 扩展读取任务。`kind` 支持 `sales`、`listing`、`listings`、`catalog`、`offer`、`feedback` 和 `image`                                                                                                 |
+| GET  | `/reads/{id}`       | 查询状态及使用共用业务规则解析后的结果                                                                                                                                                                      |
+| POST | `/revoke`           | `deviceId`                                                                                                                                                                                                  |
 
 报表回传上限暂定 16 MiB，单页订单暂定 4 MiB。U4 库存下载沿用 U2 的 Amazon Low-Cost Store 口径。U4 订单下载要求所选经营日已完整采集。U4 每日销量归档使用美西经营日，管理员可通过 `/api/operations-exports/u4/sales/daily?day=YYYY-MM-DD` 查询。

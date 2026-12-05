@@ -2,7 +2,7 @@ import { AmazonUS } from '../amazon/adapter'
 import { amazonRetrySeconds } from '../amazon/request-pacing'
 import { type ConnectionBindings, providerCredentials } from '../connections/credentials'
 import { PublicError } from '../contracts/errors'
-import { type CachedFile, fileKey, PrivateFileCache, type FileEnvironment } from './cache'
+import { type CachedFile, type FileEnvironment, fileKey, PrivateFileCache } from './cache'
 
 export type ImageScope = { sellerAccountId: string; marketplaceId: string }
 export type ProductImage = {
@@ -22,8 +22,15 @@ export const productImageMaxBytes = 8 * 1024 * 1024
 
 export function productImageUrl(raw: string) {
   const url = new URL(raw)
-  if (url.protocol !== 'https:' || url.username || url.password || url.port ||
-    !/(^|\.)(media-amazon\.com|ssl-images-amazon\.com|images-amazon\.com|images\.amazon\.com)$/i.test(url.hostname))
+  if (
+    url.protocol !== 'https:' ||
+    url.username ||
+    url.password ||
+    url.port ||
+    !/(^|\.)(media-amazon\.com|ssl-images-amazon\.com|images-amazon\.com|images\.amazon\.com)$/i.test(
+      url.hostname,
+    )
+  )
     throw invalid()
   return url
 }
@@ -71,40 +78,62 @@ export class ProductImages {
     private readonly pacingWaitMs?: number,
   ) {}
   private async imageSource() {
-    return this.source ??= await (this.sourcePromise ??= providerCredentials(this.env, 'amazon')
-      .then(({ credentials }) => new AmazonUS(credentials, this.send, this.env.DB, undefined, this.pacingWaitMs)))
+    if (this.source) return this.source
+    if (!this.sourcePromise) {
+      this.sourcePromise = providerCredentials(this.env, 'amazon').then(
+        ({ credentials }) =>
+          new AmazonUS(credentials, this.send, this.env.DB, undefined, this.pacingWaitMs),
+      )
+    }
+    this.source = await this.sourcePromise
+    return this.source
   }
 
   async lookupOriginals(scope: ImageScope, skus: readonly string[]) {
     if (scope.marketplaceId !== 'ATVPDKIKX0DER') throw invalid()
     const source = await this.imageSource()
-    return await source.productMainImages?.(scope.sellerAccountId, skus) ?? new Map<string, OriginalImageLink>()
+    return (
+      (await source.productMainImages?.(scope.sellerAccountId, skus)) ??
+      new Map<string, OriginalImageLink>()
+    )
   }
 
   async get(scope: ImageScope, sku: string, resolved?: OriginalImageLink): Promise<ProductImage> {
     if (scope.marketplaceId !== 'ATVPDKIKX0DER' || !sku || sku.length > 512) throw invalid()
     const key = await fileKey('original', [scope.sellerAccountId, scope.marketplaceId, sku])
     const file = await new PrivateFileCache(this.env).getOrCreate(key, async () => {
-      const result = resolved ?? await (await this.imageSource()).productMainImage(scope.sellerAccountId, sku)
+      const result =
+        resolved ?? (await (await this.imageSource()).productMainImage(scope.sellerAccountId, sku))
       return this.fetchImage(result, sku)
     })
     return this.product(file)
   }
 
-  async getByAsin(scope: ImageScope, asin: string, source: Pick<AmazonUS, 'mainImageByAsin'>): Promise<ProductImage> {
+  async getByAsin(
+    scope: ImageScope,
+    asin: string,
+    source: Pick<AmazonUS, 'mainImageByAsin'>,
+  ): Promise<ProductImage> {
     if (scope.marketplaceId !== 'ATVPDKIKX0DER' || !/^[A-Z0-9]{10}$/.test(asin)) throw invalid()
     const cache = new PrivateFileCache(this.env)
     const key = await fileKey('original-asin', [scope.sellerAccountId, scope.marketplaceId, asin])
     const exact = await cache.read(key)
     if (exact) return this.product(exact)
 
-    const candidates = await this.env.DB.prepare(`SELECT cache_key, json_extract(metadata_json,'$.sku') AS sku
+    const candidates =
+      await this.env.DB.prepare(`SELECT cache_key, json_extract(metadata_json,'$.sku') AS sku
       FROM product_image_cache
       WHERE cache_key>='product-images/v1/original/' AND cache_key<'product-images/v1/original0'
       AND object_key IS NOT NULL AND json_extract(CASE WHEN json_valid(metadata_json) THEN metadata_json END,'$.asin')=?
-      ORDER BY updated_at DESC,cache_key`).bind(asin).all<{ cache_key: string; sku: string | null }>()
+      ORDER BY updated_at DESC,cache_key`)
+        .bind(asin)
+        .all<{ cache_key: string; sku: string | null }>()
     for (const row of candidates.results) {
-      if (!row.sku || row.cache_key !== await fileKey('original', [scope.sellerAccountId, scope.marketplaceId, row.sku]))
+      if (
+        !row.sku ||
+        row.cache_key !==
+          (await fileKey('original', [scope.sellerAccountId, scope.marketplaceId, row.sku]))
+      )
         continue
       const hit = await cache.read(row.cache_key)
       if (hit?.metadata.asin === asin) return this.product(hit)
@@ -120,12 +149,27 @@ export class ProductImages {
   private async fetchImage(result: { asin: string; url: string }, sku?: string) {
     const url = productImageUrl(result.url)
     const temporary = (retryAfter?: number) =>
-      new PublicError('PRODUCT_IMAGE_CDN_TEMPORARY', 'Amazon 主图暂时下载失败。', 503, 'amazon', true, retryAfter)
-    const response = await this.send(url, { redirect: 'manual', signal: AbortSignal.timeout(20_000) })
-      .catch(() => { throw temporary() })
+      new PublicError(
+        'PRODUCT_IMAGE_CDN_TEMPORARY',
+        'Amazon 主图暂时下载失败。',
+        503,
+        'amazon',
+        true,
+        retryAfter,
+      )
+    const response = await this.send(url, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(20_000),
+    }).catch(() => {
+      throw temporary()
+    })
     if (response.status === 429 || response.status >= 500)
       throw temporary(amazonRetrySeconds(response.headers, 1))
-    if (!response.ok || !response.body || Number(response.headers.get('content-length')) > productImageMaxBytes)
+    if (
+      !response.ok ||
+      !response.body ||
+      Number(response.headers.get('content-length')) > productImageMaxBytes
+    )
       throw invalid()
     const reader = response.body.getReader(),
       chunks: Uint8Array[] = []
@@ -154,7 +198,12 @@ export class ProductImages {
     const dimensions = imageDimensions(bytes)
     return {
       bytes,
-      metadata: { ...dimensions, ...result, ...(sku ? { sku } : {}), type: `image/${dimensions.extension}` },
+      metadata: {
+        ...dimensions,
+        ...result,
+        ...(sku ? { sku } : {}),
+        type: `image/${dimensions.extension}`,
+      },
     }
   }
 

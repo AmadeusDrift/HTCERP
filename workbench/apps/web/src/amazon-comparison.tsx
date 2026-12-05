@@ -71,10 +71,21 @@ export function ComparisonEvidence({
     <section className="amz-compare" aria-label="来源与 Amazon 对照">
       <div className="amz-heading">
         <strong>Amazon Haul 低价商城</strong>
-        <a className="btn" target="_blank" rel="noreferrer"
-          href={c.query ? 'https://www.amazon.com/s?' + new URLSearchParams({
-            k: c.query, i: 'bazaar', srs: '121974693011',
-          }) : 'https://www.amazon.com/haul/store'}>
+        <a
+          className="btn"
+          target="_blank"
+          rel="noreferrer"
+          href={
+            c.query
+              ? 'https://www.amazon.com/s?' +
+                new URLSearchParams({
+                  k: c.query,
+                  i: 'bazaar',
+                  srs: '121974693011',
+                })
+              : 'https://www.amazon.com/haul/store'
+          }
+        >
           {c.query ? '去低价商城搜这件商品' : '打开低价商城'} <ArrowUpRight size={14} />
         </a>
       </div>
@@ -163,7 +174,9 @@ export function ComparisonEvidence({
             </tbody>
           </table>
           <div className="amz-basis">
-            <span><b>低价商城初筛</b> · {haulPriceTier(candidate.price)}</span>
+            <span>
+              <b>低价商城初筛</b> · {haulPriceTier(candidate.price)}
+            </span>
             <small>按 Amazon 整组美元报价判断，不含运费。实际商城归属以前台核验为准。</small>
             <b>{reviewLabel}</b>
             {priceGap != null && (

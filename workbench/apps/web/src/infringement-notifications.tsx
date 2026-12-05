@@ -1,7 +1,19 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Select } from './select'
-import { Badge, Dialog, ErrorBox, Field, Form, Loading, Notice, Panel, request, useData, useWrite } from './ui'
+import {
+  Badge,
+  Dialog,
+  ErrorBox,
+  Field,
+  Form,
+  Loading,
+  Notice,
+  Panel,
+  request,
+  useData,
+  useWrite,
+} from './ui'
 import './infringement-notifications.css'
 
 const path = '/group-notifications'
@@ -10,7 +22,11 @@ const salesPanels = {
   'daily-sales': { robot: '销量日报机器人', preview: '日报预览', input: 'dailySales' },
   'daily-sales-c': { robot: 'C 组专项销量机器人', preview: 'C 组专项预览', input: 'cTeamSales' },
   'daily-sales-ab': { robot: 'AB 组专项销量机器人', preview: 'AB 组专项预览', input: 'abTeamSales' },
-  'daily-sales-extra': { robot: '全公司与 C 组销量机器人', preview: '全公司与 C 组销量预览', input: 'extraSales' },
+  'daily-sales-extra': {
+    robot: '全公司与 C 组销量机器人',
+    preview: '全公司与 C 组销量预览',
+    input: 'extraSales',
+  },
 } as const
 type SalesService = keyof typeof salesPanels
 
@@ -34,7 +50,11 @@ function finished(delivery?: Delivery) {
   return !!delivery && delivery.status !== 'queued' && delivery.status !== 'sending'
 }
 
-function AddGroup({ onClose, onAdded, salesService }: {
+function AddGroup({
+  onClose,
+  onAdded,
+  salesService,
+}: {
   onClose: () => void
   onAdded: (id: string) => void
   salesService?: SalesService
@@ -45,22 +65,41 @@ function AddGroup({ onClose, onAdded, salesService }: {
   const valid = name.trim() && webhookUrl.trim()
 
   return (
-    <Dialog title="新增企业微信群" onClose={() => { if (!save.isPending) onClose() }}>
-      <Form className="panel-body stack" onSubmit={() => {
-        if (valid && !save.isPending) {
-          save.mutate({
-            path: `${path}/groups`,
-            body: {
-              name: name.trim(), webhookUrl: webhookUrl.trim(), enabled: true,
-              ...(salesService ? { [salesPanels[salesService].input]: true } : {}),
-            },
-          })
-        }
-      }}>
+    <Dialog
+      title="新增企业微信群"
+      onClose={() => {
+        if (!save.isPending) onClose()
+      }}
+    >
+      <Form
+        className="panel-body stack"
+        onSubmit={() => {
+          if (valid && !save.isPending) {
+            save.mutate({
+              path: `${path}/groups`,
+              body: {
+                name: name.trim(),
+                webhookUrl: webhookUrl.trim(),
+                enabled: true,
+                ...(salesService ? { [salesPanels[salesService].input]: true } : {}),
+              },
+            })
+          }
+        }}
+      >
         <Field label="群名称">
-          <input autoFocus value={name} onChange={(event) => setName(event.target.value)} maxLength={80} required />
+          <input
+            autoFocus
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            maxLength={80}
+            required
+          />
         </Field>
-        <Field label="机器人 Webhook 链接" hint="粘贴企业微信群机器人提供的完整链接。保存后仅显示末四位。">
+        <Field
+          label="机器人 Webhook 链接"
+          hint="粘贴企业微信群机器人提供的完整链接。保存后仅显示末四位。"
+        >
           <input
             type="password"
             value={webhookUrl}
@@ -73,7 +112,9 @@ function AddGroup({ onClose, onAdded, salesService }: {
         </Field>
         {save.isError && <ErrorBox error={save.error} />}
         <div className="infringement-notification-buttons">
-          <button type="button" onClick={onClose} disabled={save.isPending}>取消</button>
+          <button type="button" onClick={onClose} disabled={save.isPending}>
+            取消
+          </button>
           <button type="submit" className="primary" disabled={!valid || save.isPending}>
             {save.isPending ? '正在保存…' : '保存群'}
           </button>
@@ -84,12 +125,14 @@ function AddGroup({ onClose, onAdded, salesService }: {
 }
 
 export function DailySalesNotifications() {
-  return <div className="stack">
-    <SalesNotifications salesService="daily-sales" />
-    <SalesNotifications salesService="daily-sales-c" />
-    <SalesNotifications salesService="daily-sales-extra" />
-    <SalesNotifications salesService="daily-sales-ab" />
-  </div>
+  return (
+    <div className="stack">
+      <SalesNotifications salesService="daily-sales" />
+      <SalesNotifications salesService="daily-sales-c" />
+      <SalesNotifications salesService="daily-sales-extra" />
+      <SalesNotifications salesService="daily-sales-ab" />
+    </div>
+  )
 }
 
 function SalesNotifications({ salesService }: { salesService: SalesService }) {
@@ -113,33 +156,55 @@ function SalesNotifications({ salesService }: { salesService: SalesService }) {
     <div className="stack infringement-notification-settings">
       <Panel title={panel.robot}>
         <div className="panel-body stack">
-          <p>{salesService === 'daily-sales-ab'
-            ? '北京时间 08:00、16:10 启动 AB 组 JIT 排行榜推送，统计从前一天下午 16:00 起。16:10 这轮统计截至当天 16:00。群消息会 @所有人。'
-            : salesService === 'daily-sales-extra'
-              ? '北京时间 05:00、08:00、14:00、20:00、23:00 启动推送。订单同步后推送全公司销量和 C 组专项，群消息会 @所有人。'
-              : '北京时间 07:00、11:30、16:10、23:00 启动累计销量推送，统计从 16:00 起。16:10 这轮统计截至当天 16:00。群消息会 @所有人。'}</p>
+          <p>
+            {salesService === 'daily-sales-ab'
+              ? '北京时间 08:00、16:10 启动 AB 组 JIT 排行榜推送，统计从前一天下午 16:00 起。16:10 这轮统计截至当天 16:00。群消息会 @所有人。'
+              : salesService === 'daily-sales-extra'
+                ? '北京时间 05:00、08:00、14:00、20:00、23:00 启动推送。订单同步后推送全公司销量和 C 组专项，群消息会 @所有人。'
+                : '北京时间 07:00、11:30、16:10、23:00 启动累计销量推送，统计从 16:00 起。16:10 这轮统计截至当天 16:00。群消息会 @所有人。'}
+          </p>
           {target ? (
             <div className="infringement-notification-current">
               <strong>{target.name}</strong>
               {target.webhookHint && <span className="muted">Webhook 尾号 {target.webhookHint}</span>}
-              <Badge tone={target.scheduled ? 'blue' : 'neutral'}>{target.scheduled ? '自动推送已启用' : '待启用'}</Badge>
+              <Badge tone={target.scheduled ? 'blue' : 'neutral'}>
+                {target.scheduled ? '自动推送已启用' : '待启用'}
+              </Badge>
             </div>
-          ) : <Notice>请在目标企微群创建新的群机器人，再登记它的 Webhook。</Notice>}
+          ) : (
+            <Notice>请在目标企微群创建新的群机器人，再登记它的 Webhook。</Notice>
+          )}
           <div className="infringement-notification-buttons">
             <button type="button" onClick={() => setAdding(true)} disabled={!!target?.scheduled}>
               {target ? '更换机器人' : '添加 Webhook'}
             </button>
             {target && (
               <>
-                <button type="button" disabled={!status.data.preview || trial.isPending || trialPending || run?.status === 'running'}
-                  onClick={() => trial.mutate({ path: `${path}/groups/${target.id}/trial`, body: { service: salesService } })}>
+                <button
+                  type="button"
+                  disabled={
+                    !status.data.preview || trial.isPending || trialPending || run?.status === 'running'
+                  }
+                  onClick={() =>
+                    trial.mutate({
+                      path: `${path}/groups/${target.id}/trial`,
+                      body: { service: salesService },
+                    })
+                  }
+                >
                   {trialPending ? '正在试发…' : '试发到群'}
                 </button>
-                <button type="button" className={target.scheduled ? undefined : 'primary'}
+                <button
+                  type="button"
+                  className={target.scheduled ? undefined : 'primary'}
                   disabled={schedule.isPending || (!target.scheduled && lastTrial?.status !== 'sent')}
-                  onClick={() => schedule.mutate({
-                    path: `${path}/services/${salesService}`, body: { groupId: target.scheduled ? null : target.id },
-                  })}>
+                  onClick={() =>
+                    schedule.mutate({
+                      path: `${path}/services/${salesService}`,
+                      body: { groupId: target.scheduled ? null : target.id },
+                    })
+                  }
+                >
                   {target.scheduled ? '暂停自动推送' : '启用每日推送'}
                 </button>
               </>
@@ -149,20 +214,38 @@ function SalesNotifications({ salesService }: { salesService: SalesService }) {
           {lastTrial?.status === 'sent' && <Notice success>企微已接收试发，请核对群消息。</Notice>}
         </div>
       </Panel>
-      <Panel title={panel.preview} extra={
-        <button type="button" disabled={preview.isPending || run?.status === 'running'}
-          onClick={() => preview.mutate({ path: `${path}/daily-sales/preview`, body: {} })}>
-          {run?.status === 'running' ? '正在读取订单…' : '生成预览'}
-        </button>
-      }>
+      <Panel
+        title={panel.preview}
+        extra={
+          <button
+            type="button"
+            disabled={preview.isPending || run?.status === 'running'}
+            onClick={() => preview.mutate({ path: `${path}/daily-sales/preview`, body: {} })}
+          >
+            {run?.status === 'running' ? '正在读取订单…' : '生成预览'}
+          </button>
+        }
+      >
         <div className="panel-body stack">
           <ErrorBox error={preview.error || run?.error} />
-          {status.data.preview
-            ? <pre style={{ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: 'inherit' }}>{status.data.preview}</pre>
-            : <Notice>生成预览后可查看 Amazon 实际销量并试发。</Notice>}
+          {status.data.preview ? (
+            <pre
+              style={{ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: 'inherit' }}
+            >
+              {status.data.preview}
+            </pre>
+          ) : (
+            <Notice>生成预览后可查看 Amazon 实际销量并试发。</Notice>
+          )}
         </div>
       </Panel>
-      {adding && <AddGroup salesService={salesService} onClose={() => setAdding(false)} onAdded={() => setAdding(false)} />}
+      {adding && (
+        <AddGroup
+          salesService={salesService}
+          onClose={() => setAdding(false)}
+          onAdded={() => setAdding(false)}
+        />
+      )}
     </div>
   )
 }
@@ -182,7 +265,13 @@ function GroupMembers({ groupId }: { groupId: string }) {
       {save.isError && <ErrorBox error={save.error} />}
       <div className="table-scroll">
         <table>
-          <thead><tr><th>运营</th><th>企业微信 UserID</th><th>启用</th></tr></thead>
+          <thead>
+            <tr>
+              <th>运营</th>
+              <th>企业微信 UserID</th>
+              <th>启用</th>
+            </tr>
+          </thead>
           <tbody>
             {members.data.members.map((entry) => (
               <tr key={entry.accountId}>
@@ -194,10 +283,12 @@ function GroupMembers({ groupId }: { groupId: string }) {
                     type="checkbox"
                     checked={entry.enabled}
                     disabled={save.isPending || members.isFetching || (!entry.userid && !entry.enabled)}
-                    onChange={(event) => save.mutate({
-                      path: memberPath,
-                      body: { accountId: entry.accountId, enabled: event.target.checked },
-                    })}
+                    onChange={(event) =>
+                      save.mutate({
+                        path: memberPath,
+                        body: { accountId: entry.accountId, enabled: event.target.checked },
+                      })
+                    }
                   />
                 </td>
               </tr>
@@ -209,7 +300,11 @@ function GroupMembers({ groupId }: { groupId: string }) {
   )
 }
 
-function ChangeGroup({ current, target, onSwitched }: {
+function ChangeGroup({
+  current,
+  target,
+  onSwitched,
+}: {
   current?: Group
   target: Group
   onSwitched: () => void
@@ -251,7 +346,10 @@ function ChangeGroup({ current, target, onSwitched }: {
           <Select
             value={accountId}
             disabled={members.isPending || !eligible.length || waiting}
-            onValueChange={(value) => { setAccountId(value); trial.reset() }}
+            onValueChange={(value) => {
+              setAccountId(value)
+              trial.reset()
+            }}
             options={[
               { value: '', label: '选择已启用的成员', disabled: true },
               ...eligible.map((entry) => ({ value: entry.accountId, label: entry.name })),
@@ -264,41 +362,77 @@ function ChangeGroup({ current, target, onSwitched }: {
             maxLength={120}
             disabled={waiting}
             placeholder="输入要试发的 SKU"
-            onChange={(event) => { setSku(event.target.value); trial.reset() }}
+            onChange={(event) => {
+              setSku(event.target.value)
+              trial.reset()
+            }}
           />
         </Field>
       </div>
       {members.isError && <ErrorBox error={members.error} retry={() => void members.refetch()} />}
-      {members.isSuccess && !eligible.length && <Notice>这个群还没有已启用并绑定企业微信的成员。</Notice>}
+      {members.isSuccess && !eligible.length && (
+        <Notice>这个群还没有已启用并绑定企业微信的成员。</Notice>
+      )}
       <div className="infringement-notification-buttons">
         <button type="button" disabled={!member || waiting} onClick={sendTrial}>
           {trial.isPending ? '正在提交试发…' : '试发到目标群'}
         </button>
-        <button type="button" className="primary" disabled={!ready || !member} onClick={() => setConfirm(true)}>
+        <button
+          type="button"
+          className="primary"
+          disabled={!ready || !member}
+          onClick={() => setConfirm(true)}
+        >
           切换自动推送
         </button>
       </div>
       {trial.isError && <ErrorBox error={trial.error} />}
       {trial.data && waiting && !delivery.isError && (
-        <Notice>{result?.phase === 'image' ? '文字已送达，正在等待主图。' : '已提交试发，正在等待发送结果。'}</Notice>
+        <Notice>
+          {result?.phase === 'image' ? '文字已送达，正在等待主图。' : '已提交试发，正在等待发送结果。'}
+        </Notice>
       )}
       {delivery.isError && <ErrorBox error={delivery.error} retry={() => void delivery.refetch()} />}
-      {result && finished(result) && (ready
-        ? <Notice success>试发已送达「{target.name}」。核对群内文字、主图和 @ 后，可以切换自动推送。</Notice>
-        : <ErrorBox error={result.error || '试发未确认送达。请核对群内消息后重试。'} />)}
+      {result &&
+        finished(result) &&
+        (ready ? (
+          <Notice success>
+            试发已送达「{target.name}」。核对群内文字、主图和 @ 后，可以切换自动推送。
+          </Notice>
+        ) : (
+          <ErrorBox error={result.error || '试发未确认送达。请核对群内消息后重试。'} />
+        ))}
       {confirm && (
-        <Dialog title="确认切换自动推送" onClose={() => { if (!change.isPending) setConfirm(false) }}>
+        <Dialog
+          title="确认切换自动推送"
+          onClose={() => {
+            if (!change.isPending) setConfirm(false)
+          }}
+        >
           <div className="panel-body stack">
-            <p>之后的侵权提醒将发往 <strong>{target.name}</strong>。</p>
+            <p>
+              之后的侵权提醒将发往 <strong>{target.name}</strong>。
+            </p>
             {current && <p className="muted">切换前的接收群为「{current.name}」。</p>}
             <ErrorBox error={change.error} />
             <div className="infringement-notification-buttons">
-              <button type="button" disabled={change.isPending} onClick={() => { change.reset(); setConfirm(false) }}>取消</button>
+              <button
+                type="button"
+                disabled={change.isPending}
+                onClick={() => {
+                  change.reset()
+                  setConfirm(false)
+                }}
+              >
+                取消
+              </button>
               <button
                 type="button"
                 className="primary"
                 disabled={!ready || !member || change.isPending}
-                onClick={() => change.mutate({ path: `${path}/services/${service}`, body: { groupId: target.id } })}
+                onClick={() =>
+                  change.mutate({ path: `${path}/services/${service}`, body: { groupId: target.id } })
+                }
               >
                 {change.isPending ? '正在切换…' : '确认切换'}
               </button>
@@ -317,7 +451,8 @@ export function InfringementNotifications() {
   const [adding, setAdding] = useState(false)
   const [expandedGroup, setExpandedGroup] = useState('')
   if (groupsQuery.isPending) return <Loading />
-  if (groupsQuery.isError) return <ErrorBox error={groupsQuery.error} retry={() => void groupsQuery.refetch()} />
+  if (groupsQuery.isError)
+    return <ErrorBox error={groupsQuery.error} retry={() => void groupsQuery.refetch()} />
 
   const groups = groupsQuery.data.groups
   const current = groups.find((group) => group.services.includes(service))
@@ -341,23 +476,40 @@ export function InfringementNotifications() {
             <Field label="目标群" hint="选择目标群，试发成功并核对群内消息后再切换。">
               <Select
                 value={target?.id ?? ''}
-                onValueChange={(value) => { setTargetId(value); setSwitchedTo('') }}
+                onValueChange={(value) => {
+                  setTargetId(value)
+                  setSwitchedTo('')
+                }}
                 options={[
                   { value: '', label: '选择目标群', disabled: true },
                   ...candidates.map((group) => ({ value: group.id, label: group.name })),
                 ]}
               />
             </Field>
-          ) : <Notice>没有可切换的群。请先登记并启用另一个企业微信群。</Notice>}
+          ) : (
+            <Notice>没有可切换的群。请先登记并启用另一个企业微信群。</Notice>
+          )}
           {target && (
-            <ChangeGroup key={target.id} current={current} target={target} onSwitched={() => {
-              setSwitchedTo(target.name)
-              setTargetId('')
-            }} />
+            <ChangeGroup
+              key={target.id}
+              current={current}
+              target={target}
+              onSwitched={() => {
+                setSwitchedTo(target.name)
+                setTargetId('')
+              }}
+            />
           )}
         </div>
       </Panel>
-      <Panel title="企业微信群" extra={<button type="button" onClick={() => setAdding(true)}>新增群</button>}>
+      <Panel
+        title="企业微信群"
+        extra={
+          <button type="button" onClick={() => setAdding(true)}>
+            新增群
+          </button>
+        }
+      >
         <div className="panel-body stack">
           {groups.length === 0 && <Notice>还没有登记企业微信群。</Notice>}
           {groups.map((group) => (
@@ -371,7 +523,11 @@ export function InfringementNotifications() {
                   {group.name}
                 </button>
                 <span className="muted">
-                  {group.webhookHint ? `Webhook 尾号 ${group.webhookHint}` : group.webhookKey ? '使用既有配置' : '已保存 Webhook'}
+                  {group.webhookHint
+                    ? `Webhook 尾号 ${group.webhookHint}`
+                    : group.webhookKey
+                      ? '使用既有配置'
+                      : '已保存 Webhook'}
                 </span>
                 {group.status === 'paused' && <Badge tone="neutral">已暂停</Badge>}
               </div>
@@ -381,12 +537,15 @@ export function InfringementNotifications() {
         </div>
       </Panel>
       {adding && (
-        <AddGroup onClose={() => setAdding(false)} onAdded={(id) => {
-          setAdding(false)
-          setSwitchedTo('')
-          setTargetId(id)
-          setExpandedGroup(id)
-        }} />
+        <AddGroup
+          onClose={() => setAdding(false)}
+          onAdded={(id) => {
+            setAdding(false)
+            setSwitchedTo('')
+            setTargetId(id)
+            setExpandedGroup(id)
+          }}
+        />
       )}
     </div>
   )

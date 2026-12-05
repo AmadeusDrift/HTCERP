@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { ErrorBox, useData, useAccess, useWrite } from './ui'
+import { ErrorBox, useAccess, useData, useWrite } from './ui'
+
 type Entry = {
   name: string
   family: string
@@ -69,6 +70,7 @@ export function TitleDictionary() {
         </label>
         {family && (
           <button
+            type="button"
             className="btn"
             onClick={() => {
               setFamily('')
@@ -120,7 +122,7 @@ export function TitleDictionary() {
                 onChange={(e) => setReason(e.target.value)}
               />
             </label>
-            <button className="btn primary" disabled={write.isPending}>
+            <button type="submit" className="btn primary" disabled={write.isPending}>
               保存风险词
             </button>
           </form>
@@ -129,11 +131,20 @@ export function TitleDictionary() {
       {saved && <p role="status">已加入「{saved}」，自查立即生效，下轮巡检重新匹配。</p>}
       {write.error && <ErrorBox error={write.error} />} {list.error && <ErrorBox error={list.error} />}
       <p>{list.isLoading ? '查询中…' : (list.data?.total ?? 0) + ' 条名称记录'}</p>
-      {list.data?.rows.map((r, i) => (
-        <article key={r.source + r.name + r.family + i}>
+      {(() => {
+        const seen = new Map<string, number>()
+        return (list.data?.rows ?? []).map((r) => {
+          const base = `${r.source}\0${r.name}\0${r.family ?? ''}\0${r.policy}`
+          const n = (seen.get(base) ?? 0) + 1
+          seen.set(base, n)
+          return { r, rowKey: `${base}\0${n}` }
+        })
+      })().map(({ r, rowKey }) => (
+        <article key={rowKey}>
           <b>{r.name}</b> · {r.source} · {r.policy}
           {r.family && (
             <button
+              type="button"
               className="btn"
               onClick={() => {
                 setFamily(r.family)
@@ -156,11 +167,12 @@ export function TitleDictionary() {
         </article>
       ))}
       <div className="audit-tabs">
-        <button className="btn" disabled={!page} onClick={() => setPage(page - 1)}>
+        <button type="button" className="btn" disabled={!page} onClick={() => setPage(page - 1)}>
           上一页
         </button>
         第 {page + 1} 页
         <button
+          type="button"
           className="btn"
           disabled={(page + 1) * 40 >= (list.data?.total ?? 0)}
           onClick={() => setPage(page + 1)}

@@ -417,21 +417,40 @@ export class CaptainClient {
   }
 
   async inventoryPage(channel: string, page: number, from: number, to: number) {
-    if (!headerId.safeParse(channel).success || !Number.isSafeInteger(from) || !Number.isSafeInteger(to)
-      || from < 0 || to < from || to - from > maxWindowSeconds)
+    if (
+      !headerId.safeParse(channel).success ||
+      !Number.isSafeInteger(from) ||
+      !Number.isSafeInteger(to) ||
+      from < 0 ||
+      to < from ||
+      to - from > maxWindowSeconds
+    )
       throw new PublicError('INVALID_INPUT', '库存更新时间范围无效。', 400)
     const query = pageQuery(page)
     query.set('start_modified_time', String(from))
     query.set('end_modified_time', String(to))
-    const count = z.union([z.number().int(),z.string().regex(/^-?\d+$/)]).nullish()
-    const rows = z.array(z.object({
-      id, SKU:z.string().min(1), asin:z.string().nullish(), title:z.string().nullish(),
-      fulfillable_quantity:count, reserved_quantity:count, unsellable_quantity:count,
-      inbound_working_quantity:count, inbound_shipped_quantity:count, inbound_receiving_quantity:count,
-      is_delete:count,
-    })).max(100).safeParse(await this.#get('/v1/open_fba/inventory_list?' + query, channel))
-    if (!rows.success) throw new PublicError('CAPTAINBI_DATA_INVALID', '船长库存页字段与接口规范不符。', 502)
-    unique(rows.data.map(row=>row.id))
+    const count = z.union([z.number().int(), z.string().regex(/^-?\d+$/)]).nullish()
+    const rows = z
+      .array(
+        z.object({
+          id,
+          SKU: z.string().min(1),
+          asin: z.string().nullish(),
+          title: z.string().nullish(),
+          fulfillable_quantity: count,
+          reserved_quantity: count,
+          unsellable_quantity: count,
+          inbound_working_quantity: count,
+          inbound_shipped_quantity: count,
+          inbound_receiving_quantity: count,
+          is_delete: count,
+        }),
+      )
+      .max(100)
+      .safeParse(await this.#get('/v1/open_fba/inventory_list?' + query, channel))
+    if (!rows.success)
+      throw new PublicError('CAPTAINBI_DATA_INVALID', '船长库存页字段与接口规范不符。', 502)
+    unique(rows.data.map((row) => row.id))
     return rows.data
   }
 

@@ -20,14 +20,24 @@ export function shirtPriceFeed(seller: string, skus: readonly string[], cents: n
   return {
     header: { sellerId: seller, version: '2.0', issueLocale: 'en_US' },
     messages: skus.map((sku, index) => ({
-      messageId: index + 1, sku, operationType: 'PATCH', productType: 'PRODUCT',
-      patches: [{
-        op: 'replace', path: '/attributes/purchasable_offer',
-        value: [{
-          marketplace_id: sourceMarket, currency: 'USD', audience: 'BZR',
-          our_price: [{ schedule: [{ value_with_tax: cents / 100 }] }],
-        }],
-      }],
+      messageId: index + 1,
+      sku,
+      operationType: 'PATCH',
+      productType: 'PRODUCT',
+      patches: [
+        {
+          op: 'replace',
+          path: '/attributes/purchasable_offer',
+          value: [
+            {
+              marketplace_id: sourceMarket,
+              currency: 'USD',
+              audience: 'BZR',
+              our_price: [{ schedule: [{ value_with_tax: cents / 100 }] }],
+            },
+          ],
+        },
+      ],
     })),
   }
 }
@@ -35,9 +45,14 @@ export function shirtPriceFeed(seller: string, skus: readonly string[], cents: n
 const processingReport = z.object({
   header: z.object({ feedId: z.string(), sellerId: z.string() }),
   summary: z.object({ messagesProcessed: z.number().int(), messagesAccepted: z.number().int() }),
-  issues: z.array(z.object({
-    messageId: z.number().int().optional(), code: z.string(), severity: z.string(), message: z.string(),
-  })),
+  issues: z.array(
+    z.object({
+      messageId: z.number().int().optional(),
+      code: z.string(),
+      severity: z.string(),
+      message: z.string(),
+    }),
+  ),
 })
 
 export function priceFeedResults(raw: unknown, feedId: string, seller: string, count: number) {
@@ -46,11 +61,16 @@ export function priceFeedResults(raw: unknown, feedId: string, seller: string, c
   const failures = new Map<number, string>()
   for (const issue of issues) {
     if (issue.severity !== 'ERROR' && issue.severity !== 'FATAL') continue
-    if (!issue.messageId || issue.messageId < 1 || issue.messageId > count) throw new Error('FEED_REPORT_UNMAPPED_ERROR')
+    if (!issue.messageId || issue.messageId < 1 || issue.messageId > count)
+      throw new Error('FEED_REPORT_UNMAPPED_ERROR')
     failures.set(issue.messageId, (issue.code + ' · ' + issue.message).slice(0, 350))
   }
-  if (header.feedId !== feedId || header.sellerId !== seller ||
-    summary.messagesProcessed !== count || summary.messagesAccepted !== count - failures.size)
+  if (
+    header.feedId !== feedId ||
+    header.sellerId !== seller ||
+    summary.messagesProcessed !== count ||
+    summary.messagesAccepted !== count - failures.size
+  )
     throw new Error('FEED_REPORT_COUNT_MISMATCH')
   return failures
 }

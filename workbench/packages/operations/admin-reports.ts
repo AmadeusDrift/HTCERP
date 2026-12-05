@@ -35,8 +35,14 @@ export interface ReportProduct {
 }
 export interface AdminReport {
   expansion?: {
-    day:string; seeds:number; hits:number; unique:number; priced:number; low:number; middle:number
-    shortlist:{asin:string;title:string;price:number;shipping:number|null}[]
+    day: string
+    seeds: number
+    hits: number
+    unique: number
+    priced: number
+    low: number
+    middle: number
+    shortlist: { asin: string; title: string; price: number; shipping: number | null }[]
   }
   exclusions?: { reason: string; n: number }[]
   kind: 'selection' | 'tracking'
@@ -108,10 +114,15 @@ adminReportRoutes.get('/admin-reports', async (c) => {
       if (row.target !== item.id && !products.includes(item.id)) continue
       if (row.choice) {
         const terra = row.terra && row.target === item.id ? JSON.parse(row.terra) : null
-        item.aiReading = { route: row.choice, reason: terra?.selection?.reason, next: terra?.nextActions?.[0] }
+        item.aiReading = {
+          route: row.choice,
+          reason: terra?.selection?.reason,
+          next: terra?.nextActions?.[0],
+        }
       }
       item.amazonEligible = ['succeeded', 'partial'].includes(row.status)
-      if (row.product_id === item.id && row.result_json) item.amazonComparison = JSON.parse(row.result_json)
+      if (row.product_id === item.id && row.result_json)
+        item.amazonComparison = JSON.parse(row.result_json)
     }
   }
   return c.json({
@@ -162,40 +173,61 @@ adminReportRoutes.post('/admin-reports', async (c) => {
         ? '销售记录更新较早，先复查近期销量。'
         : '符合价格和累计销量条件，尚待单品研究。'),
   }))
-  const exclusions = await db.prepare(`SELECT exclusion_reason reason,COUNT(*) n FROM job_seen WHERE run_id=?
-    AND tier IS NULL AND exclusion_reason IS NOT NULL GROUP BY exclusion_reason ORDER BY n DESC`).bind(runId).all<{reason:string;n:number}>()
-  const byProduct = new Map(selected.map(p => [p.id,p]))
-  const thumbnails = await db.prepare(`SELECT q.product_id id,json_extract(s.snapshot_json,'$.thumbnail') thumbnail
-    FROM job_seen q JOIN product_snapshots s ON s.product_id=q.product_id AND s.evidence_ref=q.evidence_ref WHERE q.run_id=? AND q.tier IS NOT NULL`).bind(runId).all<{id:string;thumbnail:string}>()
-  for (const row of thumbnails.results) { const p=byProduct.get(row.id); if(p && row.thumbnail) p.thumbnail=row.thumbnail }
-  const until = Date.parse(dayStart(day))+86400000
-  const dailyRows = await db.prepare(`WITH ranked AS (SELECT o.product_id id,date(o.observed_at,'+8 hours') d,o.day_sold v,
+  const exclusions = await db
+    .prepare(`SELECT exclusion_reason reason,COUNT(*) n FROM job_seen WHERE run_id=?
+    AND tier IS NULL AND exclusion_reason IS NOT NULL GROUP BY exclusion_reason ORDER BY n DESC`)
+    .bind(runId)
+    .all<{ reason: string; n: number }>()
+  const byProduct = new Map(selected.map((p) => [p.id, p]))
+  const thumbnails = await db
+    .prepare(`SELECT q.product_id id,json_extract(s.snapshot_json,'$.thumbnail') thumbnail
+    FROM job_seen q JOIN product_snapshots s ON s.product_id=q.product_id AND s.evidence_ref=q.evidence_ref WHERE q.run_id=? AND q.tier IS NOT NULL`)
+    .bind(runId)
+    .all<{ id: string; thumbnail: string }>()
+  for (const row of thumbnails.results) {
+    const p = byProduct.get(row.id)
+    if (p && row.thumbnail) p.thumbnail = row.thumbnail
+  }
+  const until = Date.parse(dayStart(day)) + 86400000
+  const dailyRows = await db
+    .prepare(`WITH ranked AS (SELECT o.product_id id,date(o.observed_at,'+8 hours') d,o.day_sold v,
     row_number() OVER(PARTITION BY o.product_id,date(o.observed_at,'+8 hours') ORDER BY o.observed_at DESC) rn
     FROM observations o JOIN job_seen q ON q.product_id=o.product_id AND q.run_id=? AND q.tier IS NOT NULL
     WHERE o.day_sold>=0 AND o.observed_at>=? AND o.observed_at<?)
-    SELECT id,d,v FROM ranked WHERE rn=1`).bind(runId,new Date(until-28*86400000).toISOString(),new Date(until).toISOString()).all<{id:string;d:string;v:number}>()
-  const weeks = new Map<string,{sum:number;days:number}[]>()
-  for(const row of dailyRows.results){
-    const buckets=weeks.get(row.id) ?? Array.from({length:4},()=>({sum:0,days:0}))
-    const index=Math.floor((Date.parse(dayStart(row.d))-(until-28*86400000))/(7*86400000))
-    buckets[index].sum+=row.v; buckets[index].days++; weeks.set(row.id,buckets)
+    SELECT id,d,v FROM ranked WHERE rn=1`)
+    .bind(runId, new Date(until - 28 * 86400000).toISOString(), new Date(until).toISOString())
+    .all<{ id: string; d: string; v: number }>()
+  const weeks = new Map<string, { sum: number; days: number }[]>()
+  for (const row of dailyRows.results) {
+    const buckets = weeks.get(row.id) ?? Array.from({ length: 4 }, () => ({ sum: 0, days: 0 }))
+    const index = Math.floor((Date.parse(dayStart(row.d)) - (until - 28 * 86400000)) / (7 * 86400000))
+    buckets[index].sum += row.v
+    buckets[index].days++
+    weeks.set(row.id, buckets)
   }
-  for(const [id,buckets] of weeks){
-    const complete=buckets.every(b=>b.days===7)?buckets:buckets.slice(2)
-    if(complete.every(b=>b.days===7)) byProduct.get(id)!.weeks=complete.map(b=>b.sum)
+  for (const [id, buckets] of weeks) {
+    const complete = buckets.every((b) => b.days === 7) ? buckets : buckets.slice(2)
+    if (complete.every((b) => b.days === 7)) byProduct.get(id)!.weeks = complete.map((b) => b.sum)
   }
   if (settings.platform === 'amazon') {
-    const quotes = await db.prepare(`SELECT q.value AS quote FROM job_steps s, json_each(s.result_json,'$.quotes') q
+    const quotes = await db
+      .prepare(`SELECT q.value AS quote FROM job_steps s, json_each(s.result_json,'$.quotes') q
       WHERE s.run_id=? AND s.step_key GLOB 'search-[0-9]*' AND s.status='succeeded' ORDER BY s.updated_at`)
-      .bind(runId).all<{ quote: string }>()
-    const byAsin = new Map(quotes.results.map(row => {
-      const q = JSON.parse(row.quote) as { asin: string; price: number | null; tier: string }
-      return [q.asin, q] as const
-    }))
+      .bind(runId)
+      .all<{ quote: string }>()
+    const byAsin = new Map(
+      quotes.results.map((row) => {
+        const q = JSON.parse(row.quote) as { asin: string; price: number | null; tier: string }
+        return [q.asin, q] as const
+      }),
+    )
     for (const item of selected) {
       const quote = byAsin.get(item.id.split(':')[2])
       if (quote) item.amazonPriceScreen = { candidates: [quote] }
-      item.reason += quote?.price != null ? ' 官方核价 $' + quote.price.toFixed(2) + '，' + quote.tier + '。' : ' 官方报价待核。'
+      item.reason +=
+        quote?.price != null
+          ? ' 官方核价 $' + quote.price.toFixed(2) + '，' + quote.tier + '。'
+          : ' 官方报价待核。'
     }
   }
   // When search results are stale, use comparable products with a recent observed history.
@@ -240,15 +272,25 @@ adminReportRoutes.post('/admin-reports', async (c) => {
   const prefix = 'admin-report/' + runId + '/'
   for (const item of toTrack) {
     if (settings.platform === 'amazon') {
-      const rows = await db.prepare(`SELECT observed_at,day_sold FROM observations
+      const rows = await db
+        .prepare(`SELECT observed_at,day_sold FROM observations
         WHERE product_id=? AND observed_at>=? AND observed_at<? AND day_sold IS NOT NULL ORDER BY observed_at DESC`)
-        .bind(item.id, dayStart(previousDay), new Date(Date.parse(dayStart(day))+86400000).toISOString())
+        .bind(
+          item.id,
+          dayStart(previousDay),
+          new Date(Date.parse(dayStart(day)) + 86400000).toISOString(),
+        )
         .all<{ observed_at: string; day_sold: number }>()
-      const today = rows.results.find(o => reportDay(o.observed_at) === day)
-      const yesterday = rows.results.find(o => reportDay(o.observed_at) === previousDay)
-      tracked.push({ ...item, today: today?.day_sold ?? null, todayAt: today?.observed_at ?? null,
-        yesterday: yesterday?.day_sold ?? null, yesterdayAt: yesterday?.observed_at ?? null,
-        reason: today && yesterday ? '按极鲸云两日观测比较。' : '两日销量观测尚未齐全。' })
+      const today = rows.results.find((o) => reportDay(o.observed_at) === day)
+      const yesterday = rows.results.find((o) => reportDay(o.observed_at) === previousDay)
+      tracked.push({
+        ...item,
+        today: today?.day_sold ?? null,
+        todayAt: today?.observed_at ?? null,
+        yesterday: yesterday?.day_sold ?? null,
+        yesterdayAt: yesterday?.observed_at ?? null,
+        reason: today && yesterday ? '按极鲸云两日观测比较。' : '两日销量观测尚未齐全。',
+      })
       continue
     }
     const goodsId = item.id.split(':')[2],
@@ -336,7 +378,7 @@ adminReportRoutes.post('/admin-reports', async (c) => {
       .join(' · '),
   }
   const reports: AdminReport[] = [
-    { ...base, ...costs!, kind: 'selection', items: selected, exclusions:exclusions.results },
+    { ...base, ...costs!, kind: 'selection', items: selected, exclusions: exclusions.results },
     { ...base, ...followCosts!, kind: 'tracking', items: tracked },
   ]
   await db.batch(

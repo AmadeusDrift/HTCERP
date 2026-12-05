@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { readFileSync, readdirSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { unstable_splitSqlQuery as splitSQL } from 'wrangler'
 
 let outbound = 0
@@ -114,9 +114,25 @@ try {
   assert.equal(saved.seller, 'FIXTURESELLER')
   assert.equal(saved.shop, 'U4')
   assert.equal(await (await request('/jobs/' + id + '/report')).text(), sample)
-  await run(`Invoke-CollectorErp @{erp=$env:HTC_RUNTIME_ORIGIN;token=$env:HTC_RUNTIME_TOKEN} '/work' @{version=3} | Out-Null`, { HTC_RUNTIME_TOKEN: device.token })
+  await run(
+    `Invoke-CollectorErp @{erp=$env:HTC_RUNTIME_ORIGIN;token=$env:HTC_RUNTIME_TOKEN} '/work' @{version=3} | Out-Null`,
+    { HTC_RUNTIME_TOKEN: device.token },
+  )
   const query = await (await request('/reads', { kind: 'listing', sku: 'SKU-JIT' }, 202)).json()
-  const sampleRead = JSON.stringify({status:200,body:{sku:'SKU-JIT',issues:[{code:'FIXTURE-一',severity:'WARNING',attributeNames:['item_name'],message:'projected away'}]}})
+  const sampleRead = JSON.stringify({
+    status: 200,
+    body: {
+      sku: 'SKU-JIT',
+      issues: [
+        {
+          code: 'FIXTURE-一',
+          severity: 'WARNING',
+          attributeNames: ['item_name'],
+          message: 'projected away',
+        },
+      ],
+    },
+  })
   await run(
     `
     $config = @{erp=$env:HTC_RUNTIME_ORIGIN;token=$env:HTC_RUNTIME_TOKEN;marketplace='ATVPDKIKX0DER';shop='U4';seller='FIXTURESELLER'}
@@ -127,27 +143,54 @@ try {
     { HTC_RUNTIME_TOKEN: device.token, HTC_RUNTIME_JOB: query.id, HTC_RUNTIME_READ: sampleRead },
   )
   const result = await (await request('/reads/' + query.id)).json()
-  assert.deepEqual(result.result, { sku: 'SKU-JIT', issues:[{ code:'FIXTURE-一',severity:'WARNING',attributeNames:['item_name'] }] })
+  assert.deepEqual(result.result, {
+    sku: 'SKU-JIT',
+    issues: [{ code: 'FIXTURE-一', severity: 'WARNING', attributeNames: ['item_name'] }],
+  })
   assert.equal(result.shop, 'U4')
   if (process.env.HTC_U4_RUNTIME_PROTOCOL === '4') {
     const weekly = await fetch(origin + '/api/weekly-feedback?shop=U4')
-    assert.equal(weekly.status,200,await weekly.clone().text())
-    assert.equal((await weekly.json()).store.seller,'FIXTURESELLER')
-    await run(`Invoke-CollectorErp @{erp=$env:HTC_RUNTIME_ORIGIN;token=$env:HTC_RUNTIME_TOKEN} '/work' @{version=4} | Out-Null`, { HTC_RUNTIME_TOKEN:device.token })
-    const lookup = await (await request('/reads',{kind:'image',asin:'B000000001'},202)).json()
+    assert.equal(weekly.status, 200, await weekly.clone().text())
+    assert.equal((await weekly.json()).store.seller, 'FIXTURESELLER')
+    await run(
+      `Invoke-CollectorErp @{erp=$env:HTC_RUNTIME_ORIGIN;token=$env:HTC_RUNTIME_TOKEN} '/work' @{version=4} | Out-Null`,
+      { HTC_RUNTIME_TOKEN: device.token },
+    )
+    const lookup = await (await request('/reads', { kind: 'image', asin: 'B000000001' }, 202)).json()
     const imageUrl = 'https://m.media-amazon.com/images/I/fixture.png'
-    const imageData = JSON.stringify({status:200,body:{asin:'B000000001',images:[{marketplaceId:'ATVPDKIKX0DER',images:[{variant:'MAIN',link:imageUrl,height:800}]}]}})
-    await run(`$config=@{erp=$env:HTC_RUNTIME_ORIGIN;token=$env:HTC_RUNTIME_TOKEN}; $job=(Invoke-CollectorErp $config '/reads/work' @{}).job; if ($job.id -ne $env:HTC_RUNTIME_JOB) { throw 'Missing image lookup' }; Send-CollectorRemoteRead $config $job $env:HTC_RUNTIME_READ`, {
-      HTC_RUNTIME_TOKEN:device.token,HTC_RUNTIME_JOB:lookup.id,HTC_RUNTIME_READ:imageData,
+    const imageData = JSON.stringify({
+      status: 200,
+      body: {
+        asin: 'B000000001',
+        images: [
+          { marketplaceId: 'ATVPDKIKX0DER', images: [{ variant: 'MAIN', link: imageUrl, height: 800 }] },
+        ],
+      },
     })
-    const file = await (await request('/reads',{kind:'image-file',sourceRead:lookup.id},202)).json()
-    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jK5sAAAAASUVORK5CYII='
-    await run(`$config=@{erp=$env:HTC_RUNTIME_ORIGIN;token=$env:HTC_RUNTIME_TOKEN;marketplace='ATVPDKIKX0DER';shop='U4';seller='FIXTURESELLER'}; $job=(Invoke-CollectorErp $config '/reads/work' @{}).job; if ($job.id -ne $env:HTC_RUNTIME_JOB -or -not (Get-CollectorArtifactUri $config $job)) { throw 'Missing bound artifact task' }; if ((Send-CollectorRemoteArtifact $config $job ([Convert]::FromBase64String($env:HTC_RUNTIME_PNG))) -ne 'ready') { throw 'File rejected' }`,{
-      HTC_RUNTIME_TOKEN:device.token,HTC_RUNTIME_JOB:file.id,HTC_RUNTIME_PNG:png,
-    })
+    await run(
+      `$config=@{erp=$env:HTC_RUNTIME_ORIGIN;token=$env:HTC_RUNTIME_TOKEN}; $job=(Invoke-CollectorErp $config '/reads/work' @{}).job; if ($job.id -ne $env:HTC_RUNTIME_JOB) { throw 'Missing image lookup' }; Send-CollectorRemoteRead $config $job $env:HTC_RUNTIME_READ`,
+      {
+        HTC_RUNTIME_TOKEN: device.token,
+        HTC_RUNTIME_JOB: lookup.id,
+        HTC_RUNTIME_READ: imageData,
+      },
+    )
+    const file = await (
+      await request('/reads', { kind: 'image-file', sourceRead: lookup.id }, 202)
+    ).json()
+    const png =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jK5sAAAAASUVORK5CYII='
+    await run(
+      `$config=@{erp=$env:HTC_RUNTIME_ORIGIN;token=$env:HTC_RUNTIME_TOKEN;marketplace='ATVPDKIKX0DER';shop='U4';seller='FIXTURESELLER'}; $job=(Invoke-CollectorErp $config '/reads/work' @{}).job; if ($job.id -ne $env:HTC_RUNTIME_JOB -or -not (Get-CollectorArtifactUri $config $job)) { throw 'Missing bound artifact task' }; if ((Send-CollectorRemoteArtifact $config $job ([Convert]::FromBase64String($env:HTC_RUNTIME_PNG))) -ne 'ready') { throw 'File rejected' }`,
+      {
+        HTC_RUNTIME_TOKEN: device.token,
+        HTC_RUNTIME_JOB: file.id,
+        HTC_RUNTIME_PNG: png,
+      },
+    )
     const object = await request('/reads/' + file.id + '/file')
-    assert.equal(object.headers.get('content-type'),'image/png')
-    assert.equal(Buffer.from(await object.arrayBuffer()).toString('base64'),png)
+    assert.equal(object.headers.get('content-type'), 'image/png')
+    assert.equal(Buffer.from(await object.arrayBuffer()).toString('base64'), png)
   }
   const orders = await (
     await request('/jobs', { deviceId: device.id, kind: 'orders', day: '2026-10-10' })
@@ -203,39 +246,52 @@ try {
   assert.doesNotMatch(csv, /MAIN-ONLY/)
   const startSync = async () => {
     const response = await fetch(origin + '/api/operations-exports/u4/performance/sync', {
-      method:'POST', headers:{'content-type':'application/json'}, body:'{}',
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
     })
-    assert.equal(response.status,202,await response.clone().text())
+    assert.equal(response.status, 202, await response.clone().text())
     return response.json()
   }
   const initial = await startSync()
   assert.deepEqual(await startSync(), initial)
   const u4Sync = async (path, body) => {
     const response = await fetch(origin + '/api/remote-amazon-device' + path, {
-      method:'POST',headers:{'content-type':'application/json', authorization:'Bearer ' + device.token},body:JSON.stringify(body),
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + device.token },
+      body: JSON.stringify(body),
     })
-    assert.equal(response.status,200,await response.clone().text())
+    assert.equal(response.status, 200, await response.clone().text())
     return response.json()
   }
-  const initialWork = (await u4Sync('/work',{version:3})).job
+  const initialWork = (await u4Sync('/work', { version: 3 })).job
   assert.equal(initialWork.id, initial.id)
-  assert.equal(initialWork.basis,'created')
+  assert.equal(initialWork.basis, 'created')
   assert.equal((await (await read('/performance')).json()).sync.status, 'queued')
   const today = await (await read('/status')).json()
   const t = today.day + 'T20:00:00.000Z'
-  const testOrder = { ...JSON.parse(fixturePage).data.orders[0], orderId:'recent-order', createdTime:t, lastUpdatedTime:t }
-  const initialReceipt = await u4Sync('/jobs/' + initial.id + '/orders', {page:1,cursor:null,data:{orders:[testOrder]}})
-  assert.equal(initialReceipt.status,'ready')
+  const testOrder = {
+    ...JSON.parse(fixturePage).data.orders[0],
+    orderId: 'recent-order',
+    createdTime: t,
+    lastUpdatedTime: t,
+  }
+  const initialReceipt = await u4Sync('/jobs/' + initial.id + '/orders', {
+    page: 1,
+    cursor: null,
+    data: { orders: [testOrder] },
+  })
+  assert.equal(initialReceipt.status, 'ready')
   const performance = await (await read('/performance')).json()
-  assert.equal(performance.sync.status,'complete')
-  assert.equal(performance.days[0].coverage,'synced')
-  assert.equal(performance.days[0].team.units,2)
+  assert.equal(performance.sync.status, 'complete')
+  assert.equal(performance.days[0].coverage, 'synced')
+  assert.equal(performance.days[0].team.units, 2)
   assert.match(await (await read('/orders.csv')).text(), /recent-order/)
   const skus = await (await read('/performance/skus?q=TEST-JIT')).json()
-  assert.equal(skus.items[0].sku,'TEST-JIT')
+  assert.equal(skus.items[0].sku, 'TEST-JIT')
   const updated = await startSync()
   assert.notEqual(updated.id, initial.id)
-  assert.equal((await u4Sync('/work',{version:3})).job.basis,'updated')
+  assert.equal((await u4Sync('/work', { version: 3 })).job.basis, 'updated')
   assert.equal(outbound, 0)
   console.log(
     'Windows PowerShell → HTCERP Worker → D1/R2 roundtrip passed. Worker outbound requests: 0.',

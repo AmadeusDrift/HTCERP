@@ -1,9 +1,17 @@
 import { z } from 'zod'
-import { auditPage } from '../title-audit/listings'
 import { type DispatchIdentity, dispatch } from '../operations/service-queue'
-import { acquirePartnerOrders, acquireSlot, amazonRetrySeconds, checkAmazonOrdersCooldown, observeLimit, observePartnerOrders, pacedOperation } from './request-pacing'
+import { auditPage } from '../title-audit/listings'
 import { listingPage } from '../weekly-feedback/model'
 import { inventoryChangeQuery, parseInventoryChanges } from './inventory-changes'
+import {
+  acquirePartnerOrders,
+  acquireSlot,
+  amazonRetrySeconds,
+  checkAmazonOrdersCooldown,
+  observeLimit,
+  observePartnerOrders,
+  pacedOperation,
+} from './request-pacing'
 
 type PublicQuote = { price: number | null; currency: string | null; shipping: number | null }
 
@@ -49,17 +57,26 @@ const catalogPage = z.object({
 })
 const catalogImageItem = z.object({
   asin: z.string(),
-  images: z.array(z.object({
-    marketplaceId: z.string(),
-    images: z.array(z.object({ variant: z.string(), link: z.string(), height: z.number().optional() })),
-  })).optional(),
+  images: z
+    .array(
+      z.object({
+        marketplaceId: z.string(),
+        images: z.array(
+          z.object({ variant: z.string(), link: z.string(), height: z.number().optional() }),
+        ),
+      }),
+    )
+    .optional(),
 })
 function catalogMainImage(item: z.infer<typeof catalogImageItem>, fullSize = false) {
-  return item.images?.find((group) => group.marketplaceId === market)?.images
-    .filter((entry) => entry.variant === 'MAIN')
-    .sort((a, b) => fullSize
-      ? (b.height ?? 0) - (a.height ?? 0)
-      : (a.height ?? Infinity) - (b.height ?? Infinity))[0]?.link ?? null
+  return (
+    item.images
+      ?.find((group) => group.marketplaceId === market)
+      ?.images.filter((entry) => entry.variant === 'MAIN')
+      .sort((a, b) =>
+        fullSize ? (b.height ?? 0) - (a.height ?? 0) : (a.height ?? Infinity) - (b.height ?? Infinity),
+      )[0]?.link ?? null
+  )
 }
 const listingRelationship = z.object({
   type: z.string().nullish(),
@@ -116,7 +133,14 @@ const invalid = () =>
   new PublicError('DATA_INCOMPLETE', 'Amazon 返回的数据缺少必要字段。', 502, 'amazon')
 function sourceError(status: number, retryAfterSeconds?: number) {
   if (status === 429)
-    return new PublicError('SOURCE_RATE_LIMIT', 'Amazon 触发限流，请稍后再试。', 429, 'amazon', true, retryAfterSeconds)
+    return new PublicError(
+      'SOURCE_RATE_LIMIT',
+      'Amazon 触发限流，请稍后再试。',
+      429,
+      'amazon',
+      true,
+      retryAfterSeconds,
+    )
   if (status === 401 || status === 403 || status === 400)
     return new PublicError('SOURCE_AUTH', '请核对 SP-API 授权、角色及请求范围。', 403, 'amazon')
   return new PublicError('SOURCE_UNAVAILABLE', 'Amazon 请求未完成。', 502, 'amazon', status >= 500)
@@ -141,7 +165,8 @@ export class AmazonUS {
     const partner = this.caller.owner.startsWith('partner:')
     const ordersRead = new URL(url).pathname === '/orders/2026-01-01/orders'
     const operation = pacedOperation(url)
-    if (!partner && operation && this.pacingDB) await acquireSlot(this.pacingDB, operation, this.pacingWaitMs)
+    if (!partner && operation && this.pacingDB)
+      await acquireSlot(this.pacingDB, operation, this.pacingWaitMs)
     if (operation && this.pacingDB && this.caller.attempt !== undefined) {
       const active = await this.pacingDB
         .prepare("SELECT 1 FROM job_runs WHERE id=? AND attempt=? AND status='running'")
@@ -170,9 +195,19 @@ export class AmazonUS {
       await observeLimit(this.pacingDB, operation, response.headers, response.status === 429)
     if (ordersRead && this.pacingDB) await observePartnerOrders(this.pacingDB, response)
     if ((partner || ordersRead) && response.status === 429)
-      throw new PublicError('SOURCE_THROTTLED','Amazon 配额暂时忙，请稍后重试。',429,'amazon',true,amazonRetrySeconds(response.headers,60))
+      throw new PublicError(
+        'SOURCE_THROTTLED',
+        'Amazon 配额暂时忙，请稍后重试。',
+        429,
+        'amazon',
+        true,
+        amazonRetrySeconds(response.headers, 60),
+      )
     if (!response.ok) {
-      const error = sourceError(response.status, response.status === 429 ? amazonRetrySeconds(response.headers, 60) : undefined)
+      const error = sourceError(
+        response.status,
+        response.status === 429 ? amazonRetrySeconds(response.headers, 60) : undefined,
+      )
       if (imageStage) {
         const requestId = response.headers.get('x-amzn-requestid')
         const trace = requestId && /^[a-z0-9-]{1,80}$/i.test(requestId) ? `，请求 ID ${requestId}` : ''
@@ -187,9 +222,11 @@ export class AmazonUS {
   private async authorize() {
     if (this.recordedRead) return 'recorded-device-response'
     if (this.token) return this.token
-    const pending = this.authorization ??= this.requestToken()
-    try { return await pending }
-    catch (error) {
+    if (!this.authorization) this.authorization = this.requestToken()
+    const pending = this.authorization
+    try {
+      return await pending
+    } catch (error) {
       if (this.authorization === pending) this.authorization = undefined
       throw error
     }
@@ -215,13 +252,17 @@ export class AmazonUS {
   private async get(path: string, params: Record<string, string>, imageStage?: string) {
     const url = new URL(path, origin)
     url.search = new URLSearchParams(params).toString()
-    const body = await this.json(url, {
-      headers: {
-        'x-amz-access-token': await this.authorize(),
-        'user-agent': 'SelectionWorkbench/0.1 (Language=TypeScript)',
-        accept: 'application/json',
+    const body = await this.json(
+      url,
+      {
+        headers: {
+          'x-amz-access-token': await this.authorize(),
+          'user-agent': 'SelectionWorkbench/0.1 (Language=TypeScript)',
+          accept: 'application/json',
+        },
       },
-    }, imageStage)
+      imageStage,
+    )
     return redactJson(body, [
       this.secrets.SP_CLIENT_ID,
       this.secrets.SP_CLIENT_SECRET,
@@ -249,23 +290,56 @@ export class AmazonUS {
 
   async listingPrices(seller: string, skus: string[], audience: 'ALL' | 'BZR') {
     const raw = await this.searchPriceListings(seller, skus, 'offers,summaries')
-    const items = z.object({items:z.array(z.object({
-      sku:z.string(), offers:z.array(z.object({
-        marketplaceId:z.string(), audience:z.object({value:z.string()}).nullish(),
-        price:z.object({currency:z.string(),amount:z.union([z.number(),z.string()])}).nullish(),
-      })).nullish(), summaries:z.array(z.object({marketplaceId:z.string(),asin:z.string()})).nullish(),
-    }))}).parse(raw).items
-    return items.map(item => {
-      const prices = [...new Set((item.offers ?? []).filter(o=>o.marketplaceId===market && o.audience?.value===audience && o.price?.currency==='USD')
-        .map(o=>Number(o.price?.amount)).filter(p=>p>0 && Number.isFinite(p)))]
-      return {sku:item.sku,asin:item.summaries?.find(s=>s.marketplaceId===market)?.asin ?? null,price:prices.length===1?prices[0]:null}
+    const items = z
+      .object({
+        items: z.array(
+          z.object({
+            sku: z.string(),
+            offers: z
+              .array(
+                z.object({
+                  marketplaceId: z.string(),
+                  audience: z.object({ value: z.string() }).nullish(),
+                  price: z
+                    .object({ currency: z.string(), amount: z.union([z.number(), z.string()]) })
+                    .nullish(),
+                }),
+              )
+              .nullish(),
+            summaries: z.array(z.object({ marketplaceId: z.string(), asin: z.string() })).nullish(),
+          }),
+        ),
+      })
+      .parse(raw).items
+    return items.map((item) => {
+      const prices = [
+        ...new Set(
+          (item.offers ?? [])
+            .filter(
+              (o) =>
+                o.marketplaceId === market &&
+                o.audience?.value === audience &&
+                o.price?.currency === 'USD',
+            )
+            .map((o) => Number(o.price?.amount))
+            .filter((p) => p > 0 && Number.isFinite(p)),
+        ),
+      ]
+      return {
+        sku: item.sku,
+        asin: item.summaries?.find((s) => s.marketplaceId === market)?.asin ?? null,
+        price: prices.length === 1 ? prices[0] : null,
+      }
     })
   }
 
   private searchPriceListings(seller: string, skus: string[], includedData: string) {
     return this.get('/listings/2021-08-01/items/' + encodeURIComponent(seller), {
-      marketplaceIds: market, identifiersType: 'SKU', identifiers: skus.join(','),
-      includedData, pageSize: '20',
+      marketplaceIds: market,
+      identifiersType: 'SKU',
+      identifiers: skus.join(','),
+      includedData,
+      pageSize: '20',
     })
   }
 
@@ -288,69 +362,135 @@ export class AmazonUS {
 
   private feedDocumentUrl(value: string) {
     const url = new URL(value)
-    if (url.protocol !== 'https:' || !url.hostname.endsWith('.amazonaws.com') || url.username || url.password)
+    if (
+      url.protocol !== 'https:' ||
+      !url.hostname.endsWith('.amazonaws.com') ||
+      url.username ||
+      url.password
+    )
       throw new Error('UNEXPECTED_AMAZON_DOCUMENT_HOST')
     return url
   }
 
   async uploadPriceFeed(body: string, contentType: string) {
-    const doc = z.object({ url: z.string(), feedDocumentId: z.string() })
+    const doc = z
+      .object({ url: z.string(), feedDocumentId: z.string() })
       .parse(await this.feedRequest('documents', { contentType }))
     const res = await this.send(this.feedDocumentUrl(doc.url), {
-      method: 'PUT', body, headers: { 'content-type': contentType }, redirect: 'manual', signal: AbortSignal.timeout(45000),
+      method: 'PUT',
+      body,
+      headers: { 'content-type': contentType },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(45000),
     })
     if (!res.ok) throw new Error('AMAZON_FEED_UPLOAD_' + res.status)
     return doc.feedDocumentId
   }
 
   async submitPriceFeed(document: string, feedType: string) {
-    return z.object({ feedId: z.string().regex(/^\d+$/) }).parse(await this.feedRequest('feeds', {
-      feedType, marketplaceIds: [market], inputFeedDocumentId: document,
-    })).feedId
+    return z.object({ feedId: z.string().regex(/^\d+$/) }).parse(
+      await this.feedRequest('feeds', {
+        feedType,
+        marketplaceIds: [market],
+        inputFeedDocumentId: document,
+      }),
+    ).feedId
   }
 
   async priceFeedStatus(id: string) {
-    return z.object({ processingStatus: z.enum(['IN_QUEUE', 'IN_PROGRESS', 'DONE', 'FATAL', 'CANCELLED']),
-      resultFeedDocumentId: z.string().optional(),
-    }).parse(await this.feedRequest('feeds/' + encodeURIComponent(id)))
+    return z
+      .object({
+        processingStatus: z.enum(['IN_QUEUE', 'IN_PROGRESS', 'DONE', 'FATAL', 'CANCELLED']),
+        resultFeedDocumentId: z.string().optional(),
+      })
+      .parse(await this.feedRequest('feeds/' + encodeURIComponent(id)))
   }
 
   async priceFeedReport(id: string) {
-    const doc = z.object({ url: z.string(), compressionAlgorithm: z.literal('GZIP').optional() })
+    const doc = z
+      .object({ url: z.string(), compressionAlgorithm: z.literal('GZIP').optional() })
       .parse(await this.feedRequest('documents/' + encodeURIComponent(id)))
-    const res = await this.send(this.feedDocumentUrl(doc.url), { redirect: 'manual', signal: AbortSignal.timeout(45000) })
+    const res = await this.send(this.feedDocumentUrl(doc.url), {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(45000),
+    })
     if (!res.ok || !res.body) throw new Error('AMAZON_FEED_REPORT_' + res.status)
-    const body = doc.compressionAlgorithm ? res.body.pipeThrough(new DecompressionStream('gzip')) : res.body
+    const body = doc.compressionAlgorithm
+      ? res.body.pipeThrough(new DecompressionStream('gzip'))
+      : res.body
     return new Response(body).json()
   }
 
-  async fbaFeesForSkus(items: {sku:string;price:number}[]) {
-    if (!items.length || items.length>20) throw new Error('Invalid fee batch size')
+  async fbaFeesForSkus(items: { sku: string; price: number }[]) {
+    if (!items.length || items.length > 20) throw new Error('Invalid fee batch size')
     const raw = await this.json(new URL('/products/fees/v0/feesEstimate', origin), {
-      method:'POST', headers:{'x-amz-access-token':await this.authorize(),'content-type':'application/json',accept:'application/json'},
-      body:JSON.stringify(items.map(({sku,price})=>({IdType:'SellerSKU',IdValue:sku,FeesEstimateRequest:{
-        MarketplaceId:market,IsAmazonFulfilled:true,Identifier:sku,
-        PriceToEstimateFees:{ListingPrice:{CurrencyCode:'USD',Amount:price},Shipping:{CurrencyCode:'USD',Amount:0}},
-      }}))),
+      method: 'POST',
+      headers: {
+        'x-amz-access-token': await this.authorize(),
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify(
+        items.map(({ sku, price }) => ({
+          IdType: 'SellerSKU',
+          IdValue: sku,
+          FeesEstimateRequest: {
+            MarketplaceId: market,
+            IsAmazonFulfilled: true,
+            Identifier: sku,
+            PriceToEstimateFees: {
+              ListingPrice: { CurrencyCode: 'USD', Amount: price },
+              Shipping: { CurrencyCode: 'USD', Amount: 0 },
+            },
+          },
+        })),
+      ),
     })
-    const detail=z.object({FeeType:z.string(),FinalFee:money.nullish()})
-    const rows=z.array(z.object({
-      Status:z.string(),FeesEstimateIdentifier:z.object({MarketplaceId:z.string(),IdType:z.string(),IdValue:z.string(),
-        SellerInputIdentifier:z.string(),IsAmazonFulfilled:z.boolean(),PriceToEstimateFees:z.object({ListingPrice:money})}),
-      FeesEstimate:z.object({TimeOfFeesEstimation:z.string(),FeeDetailList:z.array(detail)}).nullish(),
-      Error:z.object({Code:z.string()}).nullish(),
-    })).parse(raw)
-    return items.map(({sku,price})=>{
-      const matches=rows.filter(row=>{const id=row.FeesEstimateIdentifier
-        return id.MarketplaceId===market && id.IdType==='SellerSKU' && id.IdValue===sku && id.SellerInputIdentifier===sku &&
-          id.IsAmazonFulfilled && id.PriceToEstimateFees.ListingPrice.CurrencyCode==='USD' && Math.abs(id.PriceToEstimateFees.ListingPrice.Amount-price)<0.0001})
-      const row=matches.length===1?matches[0]:undefined
-      const fees=row?.FeesEstimate?.FeeDetailList.filter(d=>d.FeeType==='FBAFees')
-      const fee=fees?.length===1?fees[0].FinalFee:null
-      const at=Date.parse(row?.FeesEstimate?.TimeOfFeesEstimation ?? '')
-      const valid=row?.Status==='Success' && fee?.CurrencyCode==='USD' && Number.isFinite(at)
-      return {sku,price,cents:valid?Math.round(fee!.Amount*100):null,at:valid?new Date(at).toISOString():null,
-        error:valid?null:row?.Error?.Code || 'FEE_UNAVAILABLE'}
+    const detail = z.object({ FeeType: z.string(), FinalFee: money.nullish() })
+    const rows = z
+      .array(
+        z.object({
+          Status: z.string(),
+          FeesEstimateIdentifier: z.object({
+            MarketplaceId: z.string(),
+            IdType: z.string(),
+            IdValue: z.string(),
+            SellerInputIdentifier: z.string(),
+            IsAmazonFulfilled: z.boolean(),
+            PriceToEstimateFees: z.object({ ListingPrice: money }),
+          }),
+          FeesEstimate: z
+            .object({ TimeOfFeesEstimation: z.string(), FeeDetailList: z.array(detail) })
+            .nullish(),
+          Error: z.object({ Code: z.string() }).nullish(),
+        }),
+      )
+      .parse(raw)
+    return items.map(({ sku, price }) => {
+      const matches = rows.filter((row) => {
+        const id = row.FeesEstimateIdentifier
+        return (
+          id.MarketplaceId === market &&
+          id.IdType === 'SellerSKU' &&
+          id.IdValue === sku &&
+          id.SellerInputIdentifier === sku &&
+          id.IsAmazonFulfilled &&
+          id.PriceToEstimateFees.ListingPrice.CurrencyCode === 'USD' &&
+          Math.abs(id.PriceToEstimateFees.ListingPrice.Amount - price) < 0.0001
+        )
+      })
+      const row = matches.length === 1 ? matches[0] : undefined
+      const fees = row?.FeesEstimate?.FeeDetailList.filter((d) => d.FeeType === 'FBAFees')
+      const fee = fees?.length === 1 ? fees[0].FinalFee : null
+      const at = Date.parse(row?.FeesEstimate?.TimeOfFeesEstimation ?? '')
+      const valid = row?.Status === 'Success' && fee?.CurrencyCode === 'USD' && Number.isFinite(at)
+      return {
+        sku,
+        price,
+        cents: valid ? Math.round(fee!.Amount * 100) : null,
+        at: valid ? new Date(at).toISOString() : null,
+        error: valid ? null : row?.Error?.Code || 'FEE_UNAVAILABLE',
+      }
     })
   }
 
@@ -361,7 +501,10 @@ export class AmazonUS {
 
   async dataKioskDocument(id: string) {
     const documentUrl = await this.dataKioskDocumentUrl(id)
-    const response = await this.send(documentUrl, { redirect: 'manual', signal: AbortSignal.timeout(60000) })
+    const response = await this.send(documentUrl, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(60000),
+    })
     if (!response.ok || !response.body) throw sourceError(response.status)
     return response.body
   }
@@ -371,9 +514,9 @@ export class AmazonUS {
     return z.object({ documentUrl: z.url({ protocol: /^https$/ }) }).parse(result).documentUrl
   }
 
-  async inventoryChanges(from:number,nextToken?:string) {
-    const params = Object.fromEntries(inventoryChangeQuery(from,nextToken))
-    return parseInventoryChanges(await this.get('/fba/inventory/v1/summaries',params))
+  async inventoryChanges(from: number, nextToken?: string) {
+    const params = Object.fromEntries(inventoryChangeQuery(from, nextToken))
+    return parseInventoryChanges(await this.get('/fba/inventory/v1/summaries', params))
   }
 
   async partnerSales(start: string, end: string, sku?: string) {
@@ -384,15 +527,26 @@ export class AmazonUS {
       granularity: 'Total',
       ...(sku ? { sku } : {}),
     })
-    const result = z.object({ payload: z.array(z.object({
-      interval: z.string(),
-      unitCount: z.number().int().nonnegative(),
-      orderItemCount: z.number().int().nonnegative(),
-      totalSales: z.object({
-        amount: z.union([z.string().regex(/^-?\d+(?:\.\d+)?$/), z.number().finite()]).transform(String),
-        currencyCode: z.literal('USD'),
-      }),
-    })).min(1).max(1) }).safeParse(raw)
+    const result = z
+      .object({
+        payload: z
+          .array(
+            z.object({
+              interval: z.string(),
+              unitCount: z.number().int().nonnegative(),
+              orderItemCount: z.number().int().nonnegative(),
+              totalSales: z.object({
+                amount: z
+                  .union([z.string().regex(/^-?\d+(?:\.\d+)?$/), z.number().finite()])
+                  .transform(String),
+                currencyCode: z.literal('USD'),
+              }),
+            }),
+          )
+          .min(1)
+          .max(1),
+      })
+      .safeParse(raw)
     if (!result.success) throw invalid()
     return result.data.payload[0]
   }
@@ -411,7 +565,8 @@ export class AmazonUS {
   async performanceOrders(from: string, through: string, basis: 'created' | 'updated', token?: string) {
     return this.get('/orders/2026-01-01/orders', {
       marketplaceIds: market,
-      ...(basis === 'created' ? { createdAfter: from, createdBefore: through }
+      ...(basis === 'created'
+        ? { createdAfter: from, createdBefore: through }
         : { lastUpdatedAfter: from, lastUpdatedBefore: through }),
       maxResultsPerPage: '100',
       includedData: 'PROCEEDS,FULFILLMENT,CANCELLATION',
@@ -421,16 +576,32 @@ export class AmazonUS {
 
   async partnerListings(seller: string, since: string, until: string, token?: string) {
     const raw = await this.get('/listings/2021-08-01/items/' + encodeURIComponent(seller), {
-      marketplaceIds: market, includedData: 'summaries,relationships,attributes,offers',
-      lastUpdatedAfter: since, lastUpdatedBefore: until, sortBy: 'sku', sortOrder: 'ASC',
-      pageSize: '20', ...(token ? { pageToken: token } : {}),
+      marketplaceIds: market,
+      includedData: 'summaries,relationships,attributes,offers',
+      lastUpdatedAfter: since,
+      lastUpdatedBefore: until,
+      sortBy: 'sku',
+      sortOrder: 'ASC',
+      pageSize: '20',
+      ...(token ? { pageToken: token } : {}),
     })
     const base = listingPage.shape.items.element
-    const result = listingPage.extend({items: z.array(base.extend({
-      summaries: z.array(base.shape.summaries.unwrap().element.extend({
-        createdDate: z.string().nullish(), lastUpdatedDate: z.string().nullish(),
-      })).optional(),
-    }))}).parse(raw)
+    const result = listingPage
+      .extend({
+        items: z.array(
+          base.extend({
+            summaries: z
+              .array(
+                base.shape.summaries.unwrap().element.extend({
+                  createdDate: z.string().nullish(),
+                  lastUpdatedDate: z.string().nullish(),
+                }),
+              )
+              .optional(),
+          }),
+        ),
+      })
+      .parse(raw)
     return {
       items: result.items.map((item) => ({ ...item, kind: variationRole(item) })),
       nextToken: result.pagination?.nextToken,
@@ -438,28 +609,55 @@ export class AmazonUS {
     }
   }
 
-  async partnerListing(seller: string, sku: string, includedData: 'summaries,issues' |
-    'summaries,attributes,fulfillmentAvailability,offers' | 'summaries,attributes,fulfillmentAvailability,offers,issues') {
-    return this.get('/listings/2021-08-01/items/' + encodeURIComponent(seller) + '/' + encodeURIComponent(sku), {
-      marketplaceIds: market, includedData,
-    })
+  async partnerListing(
+    seller: string,
+    sku: string,
+    includedData:
+      | 'summaries,issues'
+      | 'summaries,attributes,fulfillmentAvailability,offers'
+      | 'summaries,attributes,fulfillmentAvailability,offers,issues',
+  ) {
+    return this.get(
+      '/listings/2021-08-01/items/' + encodeURIComponent(seller) + '/' + encodeURIComponent(sku),
+      {
+        marketplaceIds: market,
+        includedData,
+      },
+    )
   }
 
   async listingIssues(seller: string, sku: string) {
-    const result = z.object({
-      sku: z.literal(sku),
-      issues: z.array(z.object({
-        code: z.string(), severity: z.string(), attributeNames: z.array(z.string()).optional(),
-      })).optional(),
-    }).safeParse(await this.partnerListing(seller, sku, 'summaries,issues'))
-    if (!result.success) throw new PublicError('DATA_UNAVAILABLE', '暂时没有可交付的数据。', 503, 'amazon', true)
+    const result = z
+      .object({
+        sku: z.literal(sku),
+        issues: z
+          .array(
+            z.object({
+              code: z.string(),
+              severity: z.string(),
+              attributeNames: z.array(z.string()).optional(),
+            }),
+          )
+          .optional(),
+      })
+      .safeParse(await this.partnerListing(seller, sku, 'summaries,issues'))
+    if (!result.success)
+      throw new PublicError('DATA_UNAVAILABLE', '暂时没有可交付的数据。', 503, 'amazon', true)
     return { sku, issues: result.data.issues ?? [] }
   }
 
-  async partnerPatch(seller: string, sku: string, body: unknown, preview: boolean, beforeMutation?: () => void,
+  async partnerPatch(
+    seller: string,
+    sku: string,
+    body: unknown,
+    preview: boolean,
+    beforeMutation?: () => void,
     onIssue?: (diagnostic: string) => void,
   ) {
-    const url = new URL('/listings/2021-08-01/items/' + encodeURIComponent(seller) + '/' + encodeURIComponent(sku), origin)
+    const url = new URL(
+      '/listings/2021-08-01/items/' + encodeURIComponent(seller) + '/' + encodeURIComponent(sku),
+      origin,
+    )
     url.searchParams.set('marketplaceIds', market)
     if (preview) url.searchParams.set('mode', 'VALIDATION_PREVIEW')
     const token = await this.authorize()
@@ -469,16 +667,25 @@ export class AmazonUS {
       throw new PublicError('CONFLICT', '写入授权已经变化。', 409)
     beforeMutation?.()
     const response = await this.send(url, {
-      method: 'PATCH', redirect: 'manual', signal: AbortSignal.timeout(15000),
-      headers: { 'x-amz-access-token': token, 'content-type': 'application/json', accept: 'application/json' },
+      method: 'PATCH',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(15000),
+      headers: {
+        'x-amz-access-token': token,
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
       body: JSON.stringify(body),
     })
-    if (this.pacingDB) await observeLimit(this.pacingDB, 'listing-write', response.headers, response.status === 429)
+    if (this.pacingDB)
+      await observeLimit(this.pacingDB, 'listing-write', response.headers, response.status === 429)
     if (!response.ok) {
       if ([400, 401, 403, 404, 409, 415, 422, 429].includes(response.status)) {
         if (onIssue) {
           const raw = await response.json().catch(() => null)
-          const errors = z.object({ errors: z.array(z.object({ code: z.string(), message: z.string() })) }).safeParse(raw)
+          const errors = z
+            .object({ errors: z.array(z.object({ code: z.string(), message: z.string() })) })
+            .safeParse(raw)
           const issue = errors.success ? errors.data.errors[0] : undefined
           if (issue) onIssue((issue.code + ' · ' + issue.message).replace(/\s+/g, ' ').slice(0, 350))
         }
@@ -486,15 +693,31 @@ export class AmazonUS {
       }
       throw sourceError(response.status)
     }
-    const result = z.object({
-      sku: z.literal(sku), submissionId: z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/).optional(),
-      status: z.enum(['ACCEPTED','VALID','INVALID']),
-      issues: z.array(z.object({ severity: z.string(), code: z.string().optional(), message: z.string().optional() })).optional(),
-    }).parse(await response.json())
+    const result = z
+      .object({
+        sku: z.literal(sku),
+        submissionId: z
+          .string()
+          .regex(/^[A-Za-z0-9_.-]{1,100}$/)
+          .optional(),
+        status: z.enum(['ACCEPTED', 'VALID', 'INVALID']),
+        issues: z
+          .array(
+            z.object({
+              severity: z.string(),
+              code: z.string().optional(),
+              message: z.string().optional(),
+            }),
+          )
+          .optional(),
+      })
+      .parse(await response.json())
     const issue = result.issues?.find((item) => item.severity === 'ERROR')
-    if (onIssue && issue?.message) onIssue([issue.code, issue.message].filter(Boolean).join(' · ').replace(/\s+/g, ' ').slice(0, 350))
+    if (onIssue && issue?.message)
+      onIssue([issue.code, issue.message].filter(Boolean).join(' · ').replace(/\s+/g, ' ').slice(0, 350))
     return {
-      accepted: preview ? result.status === 'VALID' && !result.issues?.some((issue) => issue.severity === 'ERROR')
+      accepted: preview
+        ? result.status === 'VALID' && !result.issues?.some((issue) => issue.severity === 'ERROR')
         : result.status === 'ACCEPTED',
       reference: result.submissionId ?? null,
       outcome: result.status,
@@ -576,50 +799,72 @@ export class AmazonUS {
       maxResultsPerPage: '100',
       ...(pageToken ? { paginationToken: pageToken } : {}),
     })
-    const page = z.object({
-      orders: z.array(z.object({
-        createdTime: z.iso.datetime({ offset: true }),
-        programs: z.array(z.string()).optional(),
-        salesChannel: z.object({ marketplaceId: z.string() }),
-        orderId: z.unknown(),
-        orderItems: z.unknown(),
-      })),
-      pagination: z.object({ nextToken: z.string().min(1).optional() }).optional(),
-    }).safeParse(raw)
+    const page = z
+      .object({
+        orders: z.array(
+          z.object({
+            createdTime: z.iso.datetime({ offset: true }),
+            programs: z.array(z.string()).optional(),
+            salesChannel: z.object({ marketplaceId: z.string() }),
+            orderId: z.unknown(),
+            orderItems: z.unknown(),
+          }),
+        ),
+        pagination: z.object({ nextToken: z.string().min(1).optional() }).optional(),
+      })
+      .safeParse(raw)
     if (!page.success || page.data.orders.some((order) => order.salesChannel.marketplaceId !== market))
       throw invalid()
-    const from = Date.parse(start), to = Date.parse(end)
+    const from = Date.parse(start),
+      to = Date.parse(end)
     const orders = page.data.orders
       .filter((order) => {
         const time = Date.parse(order.createdTime)
         return time >= from && time < to && order.programs?.includes('AMAZON_HAUL')
       })
       .map((order) => {
-        const parsed = z.object({
-          orderId: z.string().min(1),
-          orderItems: z.array(z.object({
-            orderItemId: z.string().min(1),
-            quantityOrdered: z.number().int().nonnegative(),
-            product: z.object({ sellerSku: z.string().nullish() }).nullish(),
-          })),
-        }).safeParse(order)
+        const parsed = z
+          .object({
+            orderId: z.string().min(1),
+            orderItems: z.array(
+              z.object({
+                orderItemId: z.string().min(1),
+                quantityOrdered: z.number().int().nonnegative(),
+                product: z.object({ sellerSku: z.string().nullish() }).nullish(),
+              }),
+            ),
+          })
+          .safeParse(order)
         if (!parsed.success) throw invalid()
         return {
           id: parsed.data.orderId,
           createdTime: order.createdTime,
           items: parsed.data.orderItems.map((item) => ({
-            id: item.orderItemId, sku: item.product?.sellerSku?.trim() || null, units: item.quantityOrdered,
+            id: item.orderItemId,
+            sku: item.product?.sellerSku?.trim() || null,
+            units: item.quantityOrdered,
           })),
         }
       })
     return { orders, nextToken: page.data.pagination?.nextToken ?? null }
   }
 
-  async auditListings(sellerId: string, start: number, end: number, pageToken?: string, includeHaulSignals = false) {
+  async auditListings(
+    sellerId: string,
+    start: number,
+    end: number,
+    pageToken?: string,
+    includeHaulSignals = false,
+  ) {
     const raw = await this.get('/listings/2021-08-01/items/' + encodeURIComponent(sellerId), {
-      marketplaceIds: market, includedData: includeHaulSignals ? 'summaries,issues,attributes,offers' : 'summaries,issues', pageSize: '20',
-      createdAfter: new Date(start).toISOString(), createdBefore: new Date(end).toISOString(),
-      sortBy: 'sku', sortOrder: 'ASC', ...(pageToken ? { pageToken } : {}),
+      marketplaceIds: market,
+      includedData: includeHaulSignals ? 'summaries,issues,attributes,offers' : 'summaries,issues',
+      pageSize: '20',
+      createdAfter: new Date(start).toISOString(),
+      createdBefore: new Date(end).toISOString(),
+      sortBy: 'sku',
+      sortOrder: 'ASC',
+      ...(pageToken ? { pageToken } : {}),
     })
     return auditPage.parse(raw)
   }
@@ -660,11 +905,23 @@ export class AmazonUS {
     return result
   }
 
-  async recentlyUpdatedListings(seller: string, start: number, end: number, pageToken?: string, severity?: 'ERROR' | 'WARNING') {
+  async recentlyUpdatedListings(
+    seller: string,
+    start: number,
+    end: number,
+    pageToken?: string,
+    severity?: 'ERROR' | 'WARNING',
+  ) {
     const raw = await this.get('/listings/2021-08-01/items/' + encodeURIComponent(seller), {
-      marketplaceIds: market, includedData: 'summaries,issues', issueLocale: 'en_US', pageSize: '20',
-      lastUpdatedAfter: new Date(start).toISOString(), lastUpdatedBefore: new Date(end).toISOString(),
-      sortBy: 'sku', sortOrder: 'ASC', ...(pageToken ? { pageToken } : {}),
+      marketplaceIds: market,
+      includedData: 'summaries,issues',
+      issueLocale: 'en_US',
+      pageSize: '20',
+      lastUpdatedAfter: new Date(start).toISOString(),
+      lastUpdatedBefore: new Date(end).toISOString(),
+      sortBy: 'sku',
+      sortOrder: 'ASC',
+      ...(pageToken ? { pageToken } : {}),
       ...(severity ? { withIssueSeverity: severity } : {}),
     })
     return auditPage.parse(raw)
@@ -675,20 +932,29 @@ export class AmazonUS {
       '/listings/2021-08-01/items/' + encodeURIComponent(seller) + '/' + encodeURIComponent(sku),
       { marketplaceIds: market, includedData: 'summaries,attributes' },
     )
-    const item = z.object({
-      sku: z.string(),
-      summaries: auditPage.shape.items.element.shape.summaries,
-      attributes: z.object({
-        item_name: z.array(z.object({
-          marketplace_id: z.string().optional(),
-          value: z.string(),
-        })).optional(),
-      }).optional(),
-    }).parse(raw)
+    const item = z
+      .object({
+        sku: z.string(),
+        summaries: auditPage.shape.items.element.shape.summaries,
+        attributes: z
+          .object({
+            item_name: z
+              .array(
+                z.object({
+                  marketplace_id: z.string().optional(),
+                  value: z.string(),
+                }),
+              )
+              .optional(),
+          })
+          .optional(),
+      })
+      .parse(raw)
     if (item.sku !== sku) return null
     const summary = item.summaries?.find((row) => row.marketplaceId === market)
     const names = item.attributes?.item_name
-    const title = summary?.itemName?.trim() ||
+    const title =
+      summary?.itemName?.trim() ||
       names?.find((row) => row.marketplace_id === market && row.value.trim())?.value.trim() ||
       names?.find((row) => !row.marketplace_id && row.value.trim())?.value.trim() ||
       null
@@ -697,9 +963,14 @@ export class AmazonUS {
 
   async feedbackListings(seller: string, start: number, end: number, pageToken?: string) {
     const raw = await this.get('/listings/2021-08-01/items/' + encodeURIComponent(seller), {
-      marketplaceIds: market, includedData: 'summaries,relationships', pageSize: '20',
-      createdAfter: new Date(start).toISOString(), createdBefore: new Date(end).toISOString(),
-      sortBy: 'sku', sortOrder: 'ASC', ...(pageToken ? { pageToken } : {}),
+      marketplaceIds: market,
+      includedData: 'summaries,relationships',
+      pageSize: '20',
+      createdAfter: new Date(start).toISOString(),
+      createdBefore: new Date(end).toISOString(),
+      sortBy: 'sku',
+      sortOrder: 'ASC',
+      ...(pageToken ? { pageToken } : {}),
     })
     return listingPage.parse(raw)
   }
@@ -709,22 +980,33 @@ export class AmazonUS {
     const batch = skus.filter((sku) => !sku.includes(','))
     const rawItems = batch.length
       ? z.object({ items: z.array(z.unknown()) }).parse(
-          await this.get(path, { ...options, identifiersType: 'SKU', identifiers: batch.join(','), pageSize: '20' }),
+          await this.get(path, {
+            ...options,
+            identifiersType: 'SKU',
+            identifiers: batch.join(','),
+            pageSize: '20',
+          }),
         ).items
       : []
     for (const sku of skus) {
       if (!sku.includes(',')) continue
       rawItems.push(await this.get(path + '/' + encodeURIComponent(sku), options))
     }
-    return { items: rawItems.flatMap((raw) => {
-      const item = listingPage.shape.items.element.safeParse(raw)
-      return item.success ? [item.data] : []
-    }) }
+    return {
+      items: rawItems.flatMap((raw) => {
+        const item = listingPage.shape.items.element.safeParse(raw)
+        return item.success ? [item.data] : []
+      }),
+    }
   }
   async feedbackListingsByAsin(seller: string, asins: string[], pageToken?: string) {
     const raw = await this.get('/listings/2021-08-01/items/' + encodeURIComponent(seller), {
-      marketplaceIds: market, includedData: 'summaries,relationships,attributes,offers', identifiersType: 'ASIN',
-      identifiers: asins.join(','), pageSize: '20', ...(pageToken ? { pageToken } : {}),
+      marketplaceIds: market,
+      includedData: 'summaries,relationships,attributes,offers',
+      identifiersType: 'ASIN',
+      identifiers: asins.join(','),
+      pageSize: '20',
+      ...(pageToken ? { pageToken } : {}),
     })
     return listingPage.parse(raw)
   }
@@ -743,7 +1025,8 @@ export class AmazonUS {
       signal: AbortSignal.timeout(12000),
       headers: { 'x-amz-access-token': token, 'user-agent': 'SelectionWorkbench/0.1' },
     })
-    if (this.pacingDB) await observeLimit(this.pacingDB, 'feedback', response.headers, response.status === 429)
+    if (this.pacingDB)
+      await observeLimit(this.pacingDB, 'feedback', response.headers, response.status === 429)
     if (response.status === 204) return { asin, topics: [], period: null }
     if (response.status === 403)
       throw new PublicError(
@@ -754,7 +1037,14 @@ export class AmazonUS {
     if (response.status === 404)
       throw new PublicError('FEEDBACK_NOT_FOUND', 'Amazon 未找到该子 ASIN 的反馈记录。', 404)
     if (partner && response.status === 429)
-      throw new PublicError('SOURCE_THROTTLED', 'Amazon 评论接口触发限流，请稍后重试。', 429, 'amazon', true, amazonRetrySeconds(response.headers, 60))
+      throw new PublicError(
+        'SOURCE_THROTTLED',
+        'Amazon 评论接口触发限流，请稍后重试。',
+        429,
+        'amazon',
+        true,
+        amazonRetrySeconds(response.headers, 60),
+      )
     if (!response.ok) throw sourceError(response.status)
     const data = z
       .object({
@@ -766,7 +1056,13 @@ export class AmazonUS {
             .array(
               z.object({
                 topic: z.string(),
-                asinMetrics: z.object({ numberOfMentions: z.number().nullish(), occurrencePercentage: z.number().nullish(), starRatingImpact: z.number().nullish() }).nullish(),
+                asinMetrics: z
+                  .object({
+                    numberOfMentions: z.number().nullish(),
+                    occurrencePercentage: z.number().nullish(),
+                    starRatingImpact: z.number().nullish(),
+                  })
+                  .nullish(),
                 reviewSnippets: z.array(z.string()).nullish(),
               }),
             )
@@ -782,8 +1078,12 @@ export class AmazonUS {
         name: item.topic,
         mentions: item.asinMetrics?.numberOfMentions ?? null,
         snippets: item.reviewSnippets ?? [],
-        ...(item.asinMetrics?.occurrencePercentage != null ? { occurrence: item.asinMetrics.occurrencePercentage } : {}),
-        ...(item.asinMetrics?.starRatingImpact != null ? { impact: item.asinMetrics.starRatingImpact } : {}),
+        ...(item.asinMetrics?.occurrencePercentage != null
+          ? { occurrence: item.asinMetrics.occurrencePercentage }
+          : {}),
+        ...(item.asinMetrics?.starRatingImpact != null
+          ? { impact: item.asinMetrics.starRatingImpact }
+          : {}),
       })),
     }
   }
@@ -816,8 +1116,11 @@ export class AmazonUS {
   }
   async mainImages(asins: string[]) {
     const raw = await this.get('/catalog/2022-04-01/items', {
-      identifiers: asins.join(','), identifiersType: 'ASIN', marketplaceIds: market,
-      pageSize: String(asins.length), includedData: 'images',
+      identifiers: asins.join(','),
+      identifiersType: 'ASIN',
+      marketplaceIds: market,
+      pageSize: String(asins.length),
+      includedData: 'images',
     })
     const data = z.object({ items: z.array(catalogImageItem) }).parse(raw)
     return data.items.flatMap((item) => {
@@ -827,40 +1130,67 @@ export class AmazonUS {
   }
   async mainImageByAsin(asin: string, fullSize = false) {
     const raw = await this.get('/catalog/2022-04-01/items/' + encodeURIComponent(asin), {
-      marketplaceIds: market, includedData: 'images',
+      marketplaceIds: market,
+      includedData: 'images',
     })
     const item = catalogImageItem.parse(raw)
     return item.asin === asin ? catalogMainImage(item, fullSize) : null
   }
   async productMainImages(seller: string, skus: readonly string[]) {
-    const wanted = new Set(skus.filter(sku => sku && sku.length <= 512 && !sku.includes(',')))
+    const wanted = new Set(skus.filter((sku) => sku && sku.length <= 512 && !sku.includes(',')))
     const found = new Map<string, { asin: string; url: string }>()
     if (!wanted.size) return found
     if (wanted.size > 20) throw new RangeError('Catalog lookup accepts at most 20 SKUs')
     const responseSchema = z.object({
-      items: z.array(catalogImageItem.extend({
-        identifiers: z.array(z.object({ marketplaceId: z.string(), identifiers: z.array(z.object({
-          identifierType: z.string(), identifier: z.string(),
-        })) })).optional(),
-      })),
+      items: z.array(
+        catalogImageItem.extend({
+          identifiers: z
+            .array(
+              z.object({
+                marketplaceId: z.string(),
+                identifiers: z.array(
+                  z.object({
+                    identifierType: z.string(),
+                    identifier: z.string(),
+                  }),
+                ),
+              }),
+            )
+            .optional(),
+        }),
+      ),
       pagination: z.object({ nextToken: z.string().optional() }).optional(),
     })
-    const exactAsins = new Map<string, string>(), conflicted = new Set<string>(), tokens = new Set<string>()
+    const exactAsins = new Map<string, string>(),
+      conflicted = new Set<string>(),
+      tokens = new Set<string>()
     let next: string | undefined
     do {
-      const data = responseSchema.parse(await this.get('/catalog/2022-04-01/items', {
-        identifiers: [...wanted].join(','), identifiersType: 'SKU', sellerId: seller, marketplaceIds: market,
-        pageSize: '20', includedData: 'images,identifiers', ...(next ? { pageToken: next } : {}),
-      }))
+      const data = responseSchema.parse(
+        await this.get('/catalog/2022-04-01/items', {
+          identifiers: [...wanted].join(','),
+          identifiersType: 'SKU',
+          sellerId: seller,
+          marketplaceIds: market,
+          pageSize: '20',
+          includedData: 'images,identifiers',
+          ...(next ? { pageToken: next } : {}),
+        }),
+      )
       for (const item of data.items) {
         if (!/^[A-Z0-9]{10}$/.test(item.asin)) continue
         const url = catalogMainImage(item, true)
         for (const group of item.identifiers ?? []) {
           if (group.marketplaceId !== market) continue
           for (const { identifierType, identifier } of group.identifiers) {
-            if (identifierType !== 'SKU' || !wanted.has(identifier) || conflicted.has(identifier)) continue
+            if (identifierType !== 'SKU' || !wanted.has(identifier) || conflicted.has(identifier))
+              continue
             const old = exactAsins.get(identifier)
-            if (old && old !== item.asin) { found.delete(identifier); conflicted.add(identifier); continue }
+            if (old && old !== item.asin) {
+              found.delete(identifier)
+              conflicted.add(identifier)
+              continue
+            }
             exactAsins.set(identifier, item.asin)
             if (url) found.set(identifier, { asin: item.asin, url })
           }
@@ -874,21 +1204,46 @@ export class AmazonUS {
   }
   /** Exact seller SKU -> child ASIN -> largest MAIN. Existing thumbnail consumers stay unchanged. */
   async productMainImage(seller: string, sku: string) {
-    const listing = z.object({ sku: z.string(), summaries: z.array(z.object({
-      marketplaceId: z.string(), asin: z.string().regex(/^[A-Z0-9]{10}$/),
-      mainImage: z.object({ link: z.string() }).optional(),
-    })) }).parse(await this.get('/listings/2021-08-01/items/' + encodeURIComponent(seller) + '/' + encodeURIComponent(sku), {
-      marketplaceIds: market, includedData: 'summaries',
-    }, 'SKU 刊登'))
+    const listing = z
+      .object({
+        sku: z.string(),
+        summaries: z.array(
+          z.object({
+            marketplaceId: z.string(),
+            asin: z.string().regex(/^[A-Z0-9]{10}$/),
+            mainImage: z.object({ link: z.string() }).optional(),
+          }),
+        ),
+      })
+      .parse(
+        await this.get(
+          '/listings/2021-08-01/items/' + encodeURIComponent(seller) + '/' + encodeURIComponent(sku),
+          {
+            marketplaceIds: market,
+            includedData: 'summaries',
+          },
+          'SKU 刊登',
+        ),
+      )
     if (listing.sku !== sku) throw invalid()
-    const summary = listing.summaries.find(s => s.marketplaceId === market)
+    const summary = listing.summaries.find((s) => s.marketplaceId === market)
     if (!summary) throw invalid()
-    const item = catalogImageItem.parse(await this.get('/catalog/2022-04-01/items/' + encodeURIComponent(summary.asin), {
-      marketplaceIds: market, includedData: 'images',
-    }, '商品目录图片'))
+    const item = catalogImageItem.parse(
+      await this.get(
+        '/catalog/2022-04-01/items/' + encodeURIComponent(summary.asin),
+        {
+          marketplaceIds: market,
+          includedData: 'images',
+        },
+        '商品目录图片',
+      ),
+    )
     if (item.asin !== summary.asin) throw invalid()
-    const url = item.images?.find(g => g.marketplaceId === market)?.images
-      .filter(i => i.variant === 'MAIN').sort((a, b) => (b.height ?? 0) - (a.height ?? 0))[0]?.link ?? summary.mainImage?.link
+    const url =
+      item.images
+        ?.find((g) => g.marketplaceId === market)
+        ?.images.filter((i) => i.variant === 'MAIN')
+        .sort((a, b) => (b.height ?? 0) - (a.height ?? 0))[0]?.link ?? summary.mainImage?.link
     if (!url) throw new PublicError('PRODUCT_IMAGE_MISSING', '亚马逊暂未提供该 SKU 的主图。', 404)
     return { asin: summary.asin, url }
   }

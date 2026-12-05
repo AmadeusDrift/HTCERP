@@ -1,7 +1,7 @@
 import type { ImageEnvironment } from '../product-images/service'
 import { PackApiLabels } from './pack-api-labels'
-import { PickingSheets } from './picking-service'
 import type { OrderOutputBatch } from './pack-types'
+import { PickingSheets } from './picking-service'
 
 function completed<T extends OrderOutputBatch>(batch: T): T {
   if (!batch.newRows) return { ...batch, state: 'NO_NEW' }
@@ -12,7 +12,10 @@ function completed<T extends OrderOutputBatch>(batch: T): T {
     batch.pickingGroups.every((g) => g.ready)
   return { ...batch, state: ready ? 'READY' : 'LABELS_PENDING' }
 }
-export async function viewPackOutputs<T extends OrderOutputBatch>(env: ImageEnvironment & { ARCHIVE: R2Bucket }, batch: T) {
+export async function viewPackOutputs<T extends OrderOutputBatch>(
+  env: ImageEnvironment & { ARCHIVE: R2Bucket },
+  batch: T,
+) {
   return completed(await new PickingSheets(env).view(await new PackApiLabels(env).view(batch)))
 }
 export async function preparePackOutputs<T extends OrderOutputBatch>(

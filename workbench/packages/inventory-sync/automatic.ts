@@ -1,17 +1,29 @@
-import { bulkClaimLimit } from './idle-claims'
 import { z } from 'zod'
 import { PublicError } from '../contracts/errors'
 import { amazonAutomaticReader, automaticReadGroupSize } from './automatic-reader'
 import { InventoryExecutor } from './executor'
+import { bulkClaimLimit } from './idle-claims'
 import { type LiveDevice, type LiveEnvironment, type LiveReader, liveOutcomes, receipt } from './live'
 import { fiveUnitNewListings } from './new-listing-targets'
 import { peakStockPrioritySkus, peakStockTarget, peakStockWindow } from './peak-stock'
 import { automaticDemandPolicy, bulkPreflightFreshMs, ReplenishmentQueue } from './queue'
 import { automaticFileMaxRows, receiveFile } from './receive-file'
-import { highSalesStockTarget, type InventoryObservation, inventoryKey, observationSchema, scopeKey, skuKey } from './rules'
+import {
+  highSalesStockTarget,
+  type InventoryObservation,
+  inventoryKey,
+  observationSchema,
+  scopeKey,
+  skuKey,
+} from './rules'
 import { type SourceIdentity, sourceConnection, sourceMarket } from './source'
 import { cacheSellableStock } from './stock-cache'
-import { type AutomaticStockTargets, automaticOrderedTarget, loadAutomaticStockTargets, rollingSalesTargets } from './stock-targets'
+import {
+  type AutomaticStockTargets,
+  automaticOrderedTarget,
+  loadAutomaticStockTargets,
+  rollingSalesTargets,
+} from './stock-targets'
 
 const id = z.string().min(1).max(512)
 const command = z.object({ jobId: id, leaseId: id }).strict()
@@ -140,8 +152,14 @@ export class InventoryAutomatic {
     await this.env.DB.batch([
       this.env.DB.prepare(
         'UPDATE inventory_automatic_settings SET activated_after=CASE WHEN enabled=0 AND ?=1 THEN ? ELSE activated_after END,enabled=?,interval_minutes=?,updated_at=?,new_listings_enabled=COALESCE(?,new_listings_enabled) WHERE singleton=1',
-      ).bind(data.enabled ? 1 : 0, now, data.enabled ? 1 : 0, data.intervalMinutes, now,
-        data.newListingsEnabled === undefined ? null : Number(data.newListingsEnabled)),
+      ).bind(
+        data.enabled ? 1 : 0,
+        now,
+        data.enabled ? 1 : 0,
+        data.intervalMinutes,
+        now,
+        data.newListingsEnabled === undefined ? null : Number(data.newListingsEnabled),
+      ),
       this.env.DB.prepare(
         'UPDATE inventory_source_settings SET enabled=CASE WHEN ?=1 THEN 1 ELSE enabled END,interval_minutes=?,activated_at=COALESCE(activated_at,?),updated_at=? WHERE singleton=1',
       ).bind(data.enabled ? 1 : 0, data.intervalMinutes, now, now),
@@ -156,18 +174,25 @@ export class InventoryAutomatic {
        JOIN inventory_source_runs r ON r.id=c.generation AND r.state='COMPLETE'
        JOIN title_audit_store t ON t.singleton=1 AND t.seller=c.seller
        WHERE (? IS NULL OR r.id=?)`,
-    ).bind(generation ?? null, generation ?? null).first<{
-      id: string
-      seller: string
-      connection_revision: string
-      started_at: number
-      activated_at: number
-      versioned: number
-    }>()
+    )
+      .bind(generation ?? null, generation ?? null)
+      .first<{
+        id: string
+        seller: string
+        connection_revision: string
+        started_at: number
+        activated_at: number
+        versioned: number
+      }>()
     if (!run) return { complete: generation !== undefined, rows: 0 }
     const activation = await this.env.DB.prepare(
       'SELECT activated_after,enabled,new_listings_enabled,rolling_sales_enabled FROM inventory_automatic_settings WHERE singleton=1',
-    ).first<{ activated_after: number | null; enabled: number; new_listings_enabled: number; rolling_sales_enabled: number }>()
+    ).first<{
+      activated_after: number | null
+      enabled: number
+      new_listings_enabled: number
+      rolling_sales_enabled: number
+    }>()
     if (!activation?.enabled) return { complete: true, rows: 0, disabled: true }
     if (
       activation?.enabled &&
@@ -188,9 +213,13 @@ export class InventoryAutomatic {
       .first<{ cursor: string; state: string }>())!
     if (progress.state === 'COMPLETE') return { complete: true, rows: 0 }
     const rolling = activation.rolling_sales_enabled === 1
-    const rollingTargets = rolling ? await rollingSalesTargets(this.env.DB, run.seller, run.connection_revision, now) : undefined
+    const rollingTargets = rolling
+      ? await rollingSalesTargets(this.env.DB, run.seller, run.connection_revision, now)
+      : undefined
     const catalog = run.versioned ? 'inventory_catalog_items' : 'inventory_source_rows'
-    const source = rolling ? `json_each(?5) target JOIN ${catalog} r ON r.sku=target.key` : `${catalog} r`
+    const source = rolling
+      ? `json_each(?5) target JOIN ${catalog} r ON r.sku=target.key`
+      : `${catalog} r`
     const eligible = rolling
       ? '(r.sellable IS NULL OR r.sellable < target.value)'
       : `?5 IS NULL AND (high.sku IS NOT NULL OR r.ordered=1 OR q.ordered_generation IS NOT NULL
@@ -210,8 +239,14 @@ export class InventoryAutomatic {
           AND ${eligible}
           ORDER BY r.sku LIMIT ?6`,
       )
-         .bind(run.seller, run.id, progress.cursor, activation.new_listings_enabled,
-           rollingTargets ? JSON.stringify(Object.fromEntries(rollingTargets)) : null, limit)
+        .bind(
+          run.seller,
+          run.id,
+          progress.cursor,
+          activation.new_listings_enabled,
+          rollingTargets ? JSON.stringify(Object.fromEntries(rollingTargets)) : null,
+          limit,
+        )
         .all<{
           sku: string
           sellable: number | null
@@ -227,18 +262,30 @@ export class InventoryAutomatic {
         }>()
     ).results
     const isOrdered = (r: (typeof page)[number]) =>
-      r.high_sales === 1 || r.ordered === 1 || !!r.ordered_generation || !!r.history_run || !!r.ordered_scan_id || !!rollingTargets?.has(r.sku)
+      r.high_sales === 1 ||
+      r.ordered === 1 ||
+      !!r.ordered_generation ||
+      !!r.history_run ||
+      !!r.ordered_scan_id ||
+      !!rollingTargets?.has(r.sku)
     const stockTargets: AutomaticStockTargets = {
       rolling,
-      bySku: rollingTargets ?? new Map(page.filter((r) => r.high_sales).map((r) => [r.sku, highSalesStockTarget])),
+      bySku:
+        rollingTargets ??
+        new Map(page.filter((r) => r.high_sales).map((r) => [r.sku, highSalesStockTarget])),
     }
-    const targetFive = rolling ? new Set<string>() : await fiveUnitNewListings(
-      this.env.DB,
-      run.seller,
-      page.filter((r) => !isOrdered(r)).map((r) => r.sku),
-    )
+    const targetFive = rolling
+      ? new Set<string>()
+      : await fiveUnitNewListings(
+          this.env.DB,
+          run.seller,
+          page.filter((r) => !isOrdered(r)).map((r) => r.sku),
+        )
     const candidates = page.filter(
-      (r) => r.sellable === null || r.sellable < (isOrdered(r) ? stockTargets.bySku.get(r.sku) ?? 5 : targetFive.has(r.sku) ? 5 : 2),
+      (r) =>
+        r.sellable === null ||
+        r.sellable <
+          (isOrdered(r) ? (stockTargets.bySku.get(r.sku) ?? 5) : targetFive.has(r.sku) ? 5 : 2),
     )
     const rows = candidates.map((r) => ({
       ...scopeFor(run.seller),
@@ -252,13 +299,22 @@ export class InventoryAutomatic {
       observedAt: run.started_at,
     }))
     if (rows.length) {
-      const pageTargets = new Map(candidates.flatMap(({ sku }) => {
-        const target = stockTargets.bySku.get(sku)
-        return target === undefined ? [] : [[sku, target] as const]
-      }))
+      const pageTargets = new Map(
+        candidates.flatMap(({ sku }) => {
+          const target = stockTargets.bySku.get(sku)
+          return target === undefined ? [] : [[sku, target] as const]
+        }),
+      )
       const stockTargetJson = JSON.stringify(Object.fromEntries(pageTargets))
-      const digest = await hash(JSON.stringify({ cursor: progress.cursor, rows, targetFive: [...targetFive],
-        stockTargets: rolling ? stockTargetJson : [...pageTargets.keys()], rolling }))
+      const digest = await hash(
+        JSON.stringify({
+          cursor: progress.cursor,
+          rows,
+          targetFive: [...targetFive],
+          stockTargets: rolling ? stockTargetJson : [...pageTargets.keys()],
+          rolling,
+        }),
+      )
       const scanId = 'automatic-' + run.id + '-' + digest
       await this.queue.scan(
         scanId,
@@ -275,17 +331,26 @@ export class InventoryAutomatic {
       for (let offset = 0; offset < rows.length; offset += 75) {
         const batch = rows.slice(offset, offset + 75)
         const newKeys = batch
-          .filter((_, index) => candidates[offset + index].new_listing || candidates[offset + index].new_generation)
+          .filter(
+            (_, index) =>
+              candidates[offset + index].new_listing || candidates[offset + index].new_generation,
+          )
           .map(skuKey)
         await this.env.DB.batch([
           this.env.DB.prepare(`INSERT INTO inventory_automatic_candidates
-            SELECT ?,value FROM json_each(?) WHERE true ON CONFLICT DO NOTHING`)
-            .bind(run.id, JSON.stringify(batch.map(inventoryKey))),
-          ...(newKeys.length ? [
-            this.env.DB.prepare(`UPDATE inventory_replenishment_eligibility SET new_listing_scan_id=?
-              WHERE new_listing_scan_id IS NULL AND sku_key IN (SELECT value FROM json_each(?))`)
-              .bind(scanId, JSON.stringify(newKeys)),
-          ] : []),
+            SELECT ?,value FROM json_each(?) WHERE true ON CONFLICT DO NOTHING`).bind(
+            run.id,
+            JSON.stringify(batch.map(inventoryKey)),
+          ),
+          ...(newKeys.length
+            ? [
+                this.env.DB.prepare(`UPDATE inventory_replenishment_eligibility SET new_listing_scan_id=?
+              WHERE new_listing_scan_id IS NULL AND sku_key IN (SELECT value FROM json_each(?))`).bind(
+                  scanId,
+                  JSON.stringify(newKeys),
+                ),
+              ]
+            : []),
         ])
       }
       // Candidate quantities are estimates only; review status is preserved and every permit requires fresh API preflight.
@@ -321,8 +386,9 @@ export class InventoryAutomatic {
       mode: 'AUTO_REPLENISH' as const,
       ...(job.channel === 'BULK' ? { bulk: true as const } : {}),
       state: job.state,
-      rows:
-        !includeRows ? [] : job.state === 'CLAIMED'
+      rows: !includeRows
+        ? []
+        : job.state === 'CLAIMED'
           ? job.rows
               .filter((r) => r.outcome === 'PENDING')
               .map((r) => ({
@@ -333,7 +399,9 @@ export class InventoryAutomatic {
                 disposition: 'GOOD' as const,
               }))
           : fileRows(job),
-      rowStates: includeRows ? job.rows.map((r) => ({ sku: r.sku, outcome: r.outcome, active: r.active })) : [],
+      rowStates: includeRows
+        ? job.rows.map((r) => ({ sku: r.sku, outcome: r.outcome, active: r.active }))
+        : [],
       warehouseCode: 'A1C5' as const,
       expiresAt: job.lease_until,
       filename: job.filename,
@@ -377,14 +445,19 @@ export class InventoryAutomatic {
   }
   async claim(device: LiveDevice, now = Date.now(), input: unknown = {}, requireBulk = false) {
     const request = z
-      .object({ previousJobId: id.optional(), previousLeaseId: id.optional(), bulk: z.literal(true).optional() })
+      .object({
+        previousJobId: id.optional(),
+        previousLeaseId: id.optional(),
+        bulk: z.literal(true).optional(),
+      })
       .strict()
       .refine((v) => !!v.previousJobId === !!v.previousLeaseId)
       .parse(input)
     if (request.bulk && requireBulk) {
       await this.env.DB.prepare(`UPDATE inventory_devices SET bulk_seen_at=?
         WHERE id=? AND revoked_at IS NULL AND scope_json=? AND COALESCE(bulk_seen_at,0)<?`)
-        .bind(now, device.id, device.scope_json, now - 60_000).run()
+        .bind(now, device.id, device.scope_json, now - 60_000)
+        .run()
     }
     await this.retireStaleUnsubmitted()
     await this.queue.recover(now)
@@ -435,7 +508,16 @@ export class InventoryAutomatic {
       .first<{ job_id: string }>()
     if (existing) return { job: this.view(await this.queue.job(existing.job_id)), previousJob }
     if (requireBulk && !request.bulk) return { job: null, previousJob }
-    const limit = request.bulk ? await bulkClaimLimit(this.env.DB, device.id, device.scope_json, now, automaticFileMaxRows, automaticReadGroupSize) : 10
+    const limit = request.bulk
+      ? await bulkClaimLimit(
+          this.env.DB,
+          device.id,
+          device.scope_json,
+          now,
+          automaticFileMaxRows,
+          automaticReadGroupSize,
+        )
+      : 10
     if (!limit) return { job: null, previousJob }
     const { identity } = await sourceConnection(this.env)
     if (device.scope_json !== JSON.stringify(scopeFor(identity.seller)))
@@ -447,7 +529,7 @@ export class InventoryAutomatic {
        WHERE c.seller=? AND r.connection_revision=?`,
     )
       .bind(identity.seller, identity.revision)
-    .first<{ id: string; rolling_sales_enabled: number }>()
+      .first<{ id: string; rolling_sales_enabled: number }>()
     if (!run) return { job: null, previousJob }
     const stamp = await this.env.DB.prepare(
       "SELECT json_array(version,nonce,ciphertext) AS stamp FROM connection_credentials WHERE provider='amazon'",
@@ -492,11 +574,16 @@ export class InventoryAutomatic {
       `SELECT new_listings_enabled,rolling_sales_enabled,r.started_at>s.activated_after AS current_activation
        FROM inventory_automatic_settings s JOIN inventory_source_runs r ON r.id=?
        WHERE singleton=1 AND s.enabled=1`,
-    ).bind(owner.generation).first<{
-      new_listings_enabled: number; rolling_sales_enabled: number; current_activation: number
-    }>()
+    )
+      .bind(owner.generation)
+      .first<{
+        new_listings_enabled: number
+        rolling_sales_enabled: number
+        current_activation: number
+      }>()
     if (!enabled) throw conflict('自动补库已关闭。')
-    if (enabled.rolling_sales_enabled !== owner.rolling_sales_enabled) throw conflict('补库目标规则已更新，请重新领取。')
+    if (enabled.rolling_sales_enabled !== owner.rolling_sales_enabled)
+      throw conflict('补库目标规则已更新，请重新领取。')
     if (!enabled.current_activation) {
       await this.retireStaleUnsubmitted()
       return { job: this.view(await this.queue.job(job.id)) }
@@ -507,28 +594,50 @@ export class InventoryAutomatic {
     })
     const observations: InventoryObservation[] = []
     const pending = job.rows.filter((r) => r.outcome === 'PENDING')
-    const bulkId = job.channel === 'BULK' ? await this.queue.beginBulkPreflight(job.id, job.leaseId, now) : undefined
+    const bulkId =
+      job.channel === 'BULK' ? await this.queue.beginBulkPreflight(job.id, job.leaseId, now) : undefined
     const stockTargets = await loadAutomaticStockTargets(
-      this.env.DB, owner.seller, identity.revision, pending.map((row) => row.sku), now, enabled.rolling_sales_enabled === 1,
+      this.env.DB,
+      owner.seller,
+      identity.revision,
+      pending.map((row) => row.sku),
+      now,
+      enabled.rolling_sales_enabled === 1,
     )
     let selected = bulkId
-      ? pending.filter((r) => r.preflightId !== bulkId || (r.preflightAt ?? 0) < now - bulkPreflightFreshMs ||
-          (stockTargets.rolling
-            ? r.sellable !== null && (r.hasOrdered === true || stockTargets.bySku.has(r.sku)) &&
-              r.quantity !== Math.min(5, Math.max(0, automaticOrderedTarget(r.sku, now, stockTargets) - r.sellable))
-            : peakStockTarget(r.sku, r.preflightAt ?? 0, true) > peakStockTarget(r.sku, now, true)))
+      ? pending
+          .filter(
+            (r) =>
+              r.preflightId !== bulkId ||
+              (r.preflightAt ?? 0) < now - bulkPreflightFreshMs ||
+              (stockTargets.rolling
+                ? r.sellable !== null &&
+                  (r.hasOrdered === true || stockTargets.bySku.has(r.sku)) &&
+                  r.quantity !==
+                    Math.min(
+                      5,
+                      Math.max(0, automaticOrderedTarget(r.sku, now, stockTargets) - r.sellable),
+                    )
+                : peakStockTarget(r.sku, r.preflightAt ?? 0, true) > peakStockTarget(r.sku, now, true)),
+          )
           .slice(0, automaticReadGroupSize)
       : pending
     if (bulkId && !selected.length && pending.length) {
       const changed = await this.queue.bulkPreflightChanges(job.id)
       selected = pending.filter((r) => changed.has(r.rowId)).slice(0, automaticReadGroupSize)
     }
-    const batch = selected.length && (!this.customReader || bulkId)
-      ? await this.reader(identity, selected.map((r) => r.sku), now, Boolean(bulkId)).catch(() => {
-          if (bulkId) throw conflict('批量库存复核暂不可用，将继续复核此批。')
-          return null
-        })
-      : null
+    const batch =
+      selected.length && (!this.customReader || bulkId)
+        ? await this.reader(
+            identity,
+            selected.map((r) => r.sku),
+            now,
+            Boolean(bulkId),
+          ).catch(() => {
+            if (bulkId) throw conflict('批量库存复核暂不可用，将继续复核此批。')
+            return null
+          })
+        : null
     if (batch?.evidence && this.env.ARCHIVE)
       await this.env.ARCHIVE.put(
         `inventory-automatic/${job.id}/preflight-${now}-${crypto.randomUUID()}.json`,
@@ -546,17 +655,21 @@ export class InventoryAutomatic {
             throw Error('SOURCE_READING_SCOPE')
         }
       } catch {
-        const { rowId, quantity, fileRow, preflightAt, preflightId, outcome, active, ...observation } = row
+        const { rowId, quantity, fileRow, preflightAt, preflightId, outcome, active, ...observation } =
+          row
         reading = { ...observation, sellable: null, listingStatus: 'unknown', observedAt: now }
       }
       observations.push(reading)
     }
     for (const row of observations) if (stockTargets.bySku.has(row.sku)) row.hasOrdered = true
-    const targetFive = !stockTargets.rolling && enabled.new_listings_enabled === 1 ? await fiveUnitNewListings(
-      this.env.DB,
-      owner.seller,
-      observations.filter((r) => r.hasOrdered !== true).map((r) => r.sku),
-    ) : undefined
+    const targetFive =
+      !stockTargets.rolling && enabled.new_listings_enabled === 1
+        ? await fiveUnitNewListings(
+            this.env.DB,
+            owner.seller,
+            observations.filter((r) => r.hasOrdered !== true).map((r) => r.sku),
+          )
+        : undefined
     const permitNow = arguments.length < 3 ? Date.now() : now
     const checked = await this.queue.preflight(job.id, job.leaseId, observations, permitNow, {
       automaticReview: true,
@@ -662,23 +775,39 @@ export class InventoryAutomatic {
       JOIN inventory_source_runs s ON s.id=c.generation AND s.state='COMPLETE'
       JOIN inventory_automatic_generations g ON g.generation=c.generation AND g.state='COMPLETE'
       JOIN inventory_automatic_settings a ON a.singleton=1 AND a.enabled=1 AND s.started_at>a.activated_after
-      WHERE c.seller=? AND s.connection_revision=?`).bind(identity.seller, identity.revision).first<{ generation: string }>()
+      WHERE c.seller=? AND s.connection_revision=?`)
+      .bind(identity.seller, identity.revision)
+      .first<{ generation: string }>()
     if (!current) return { checked: 0, queued: 0, reconciled: 0 }
-    const recentTargets = rolling ? await rollingSalesTargets(this.env.DB, identity.seller, identity.revision, now) : undefined
-    const { results: focus } = recentTargets ? { results: [] } : await this.env.DB.prepare(`SELECT sku,1 AS high FROM inventory_high_sales_skus WHERE seller=?
+    const recentTargets = rolling
+      ? await rollingSalesTargets(this.env.DB, identity.seller, identity.revision, now)
+      : undefined
+    const { results: focus } = recentTargets
+      ? { results: [] }
+      : await this.env.DB.prepare(`SELECT sku,1 AS high FROM inventory_high_sales_skus WHERE seller=?
       UNION ALL SELECT value,0 FROM json_each(?) p WHERE EXISTS(
         SELECT 1 FROM inventory_replenishment_demands d WHERE d.inventory_key=json_array(?,?,'A1C5','Default','GOOD',p.value))
         OR EXISTS(SELECT 1 FROM inventory_published_rows v WHERE v.generation=? AND v.sku=p.value)`)
-      .bind(identity.seller, JSON.stringify(peakStockPrioritySkus), identity.seller, sourceMarket, current.generation)
-      .all<{ sku: string; high: number }>()
+          .bind(
+            identity.seller,
+            JSON.stringify(peakStockPrioritySkus),
+            identity.seller,
+            sourceMarket,
+            current.generation,
+          )
+          .all<{ sku: string; high: number }>()
     const skus = recentTargets
       ? [...recentTargets].filter(([, target]) => target > 5).map(([sku]) => sku)
       : [...new Set(focus.map((r) => r.sku))]
     const stockTargets: AutomaticStockTargets = {
       rolling,
-      bySku: recentTargets ?? new Map(focus.filter((r) => r.high === 1).map((r) => [r.sku, highSalesStockTarget])),
+      bySku:
+        recentTargets ??
+        new Map(focus.filter((r) => r.high === 1).map((r) => [r.sku, highSalesStockTarget])),
     }
-    let checked = 0, queued = 0, reconciled = 0
+    let checked = 0,
+      queued = 0,
+      reconciled = 0
     for (let offset = 0; offset < skus.length; offset += automaticReadGroupSize) {
       const group = skus.slice(offset, offset + automaticReadGroupSize)
       const snapshot = await this.reader(identity, group, now, true)
@@ -690,39 +819,70 @@ export class InventoryAutomatic {
         const parsed = observationSchema.safeParse(matches[0])
         if (!parsed.success) continue
         const row = parsed.data
-        if (row.sellable !== null && row.observedAt === now && scopeKey(row) === scope && row.binCode === 'Default' && row.inventoryType === 'GOOD')
+        if (
+          row.sellable !== null &&
+          row.observedAt === now &&
+          scopeKey(row) === scope &&
+          row.binCode === 'Default' &&
+          row.inventoryType === 'GOOD'
+        )
           observations.push({ ...row, hasOrdered: true })
       }
       if (!observations.length) continue
-      if (rolling) await cacheSellableStock(this.env.DB, identity.seller, identity.revision, observations.flatMap((row) => {
-        const sourceAt = snapshot.updatedAt[row.sku]
-        return row.sellable !== null && sourceAt != null && sourceAt <= now
-          ? [{ sku: row.sku, sellable: row.sellable, sourceAt }] : []
-      }))
+      if (rolling)
+        await cacheSellableStock(
+          this.env.DB,
+          identity.seller,
+          identity.revision,
+          observations.flatMap((row) => {
+            const sourceAt = snapshot.updatedAt[row.sku]
+            return row.sellable !== null && sourceAt != null && sourceAt <= now
+              ? [{ sku: row.sku, sellable: row.sellable, sourceAt }]
+              : []
+          }),
+        )
       checked += observations.length
       const byKey = new Map(observations.map((row) => [inventoryKey(row), row]))
-      const { results: receipts } = await this.env.DB.prepare(`SELECT r.job_id,r.inventory_key FROM inventory_replenishment_rows r
+      const { results: receipts } =
+        await this.env.DB.prepare(`SELECT r.job_id,r.inventory_key FROM inventory_replenishment_rows r
         JOIN inventory_automatic_jobs a ON a.job_id=r.job_id AND a.seller=?
         WHERE r.active=1 AND r.outcome IN('SUCCEEDED','UNKNOWN')
         AND r.inventory_key IN(SELECT value FROM json_each(?))`)
-        .bind(identity.seller, JSON.stringify([...byKey.keys()])).all<{ job_id: string; inventory_key: string }>()
+          .bind(identity.seller, JSON.stringify([...byKey.keys()]))
+          .all<{ job_id: string; inventory_key: string }>()
       for (const job of new Set(receipts.map((r) => r.job_id))) {
         const readings = receipts.filter((r) => r.job_id === job).map((r) => byKey.get(r.inventory_key)!)
         reconciled += await this.queue.reconcileBulk(job, readings, now, stockTargets)
       }
       const source = rolling ? 'rolling-sales-live' : 'peak-stock-live'
-      await this.queue.scan(source + '-' + crypto.randomUUID(), observations,
-        { complete: true, kind: 'patrol', source, automaticGeneration: rolling ? current.generation : undefined, stockTargets }, now)
-      const candidates = observations.filter((row) => row.sellable !== null &&
-        row.sellable < automaticOrderedTarget(row.sku, now, stockTargets)).map(inventoryKey)
+      await this.queue.scan(
+        source + '-' + crypto.randomUUID(),
+        observations,
+        {
+          complete: true,
+          kind: 'patrol',
+          source,
+          automaticGeneration: rolling ? current.generation : undefined,
+          stockTargets,
+        },
+        now,
+      )
+      const candidates = observations
+        .filter(
+          (row) =>
+            row.sellable !== null && row.sellable < automaticOrderedTarget(row.sku, now, stockTargets),
+        )
+        .map(inventoryKey)
       if (!candidates.length) continue
-      const saved = await this.env.DB.prepare(`INSERT INTO inventory_automatic_candidates(generation,inventory_key)
+      const saved =
+        await this.env.DB.prepare(`INSERT INTO inventory_automatic_candidates(generation,inventory_key)
         SELECT c.generation,k.value FROM json_each(?) k
         JOIN inventory_source_current c ON c.seller=? AND c.generation=?
         JOIN inventory_automatic_settings s ON s.singleton=1 AND s.enabled=1 AND s.rolling_sales_enabled=?
         JOIN inventory_replenishment_demands d ON d.inventory_key=k.value AND d.action='receive'
         WHERE d.observed_at=? ON CONFLICT(generation,inventory_key) DO NOTHING`)
-        .bind(JSON.stringify(candidates), identity.seller, current.generation, Number(rolling), now).run()
+          .bind(JSON.stringify(candidates), identity.seller, current.generation, Number(rolling), now)
+          .run()
       queued += saved.meta.changes
     }
     return { checked, queued, reconciled }
@@ -762,9 +922,11 @@ export class InventoryAutomatic {
         .first()
       if (!lock) continue
       try {
-        if (bulk) await this.env.DB.prepare(`UPDATE inventory_replenishment_rows SET reconcile_after=?
+        if (bulk)
+          await this.env.DB.prepare(`UPDATE inventory_replenishment_rows SET reconcile_after=?
           WHERE job_id=? AND id IN(SELECT value FROM json_each(?)) AND active=1`)
-          .bind(now + 120_000, jobId, JSON.stringify(group.map((r) => r.id))).run()
+            .bind(now + 120_000, jobId, JSON.stringify(group.map((r) => r.id)))
+            .run()
         const { identity } = await sourceConnection(this.env)
         if (identity.seller !== group[0].seller) continue
         const snapshot = await this.reader(
@@ -773,10 +935,17 @@ export class InventoryAutomatic {
           now,
           bulk,
         )
-        const settings = await this.env.DB.prepare('SELECT rolling_sales_enabled FROM inventory_automatic_settings WHERE singleton=1')
-          .first<{ rolling_sales_enabled: number }>()
-        const stockTargets = await loadAutomaticStockTargets(this.env.DB, identity.seller, identity.revision,
-          snapshot.observations.map((row) => row.sku), now, settings?.rolling_sales_enabled === 1)
+        const settings = await this.env.DB.prepare(
+          'SELECT rolling_sales_enabled FROM inventory_automatic_settings WHERE singleton=1',
+        ).first<{ rolling_sales_enabled: number }>()
+        const stockTargets = await loadAutomaticStockTargets(
+          this.env.DB,
+          identity.seller,
+          identity.revision,
+          snapshot.observations.map((row) => row.sku),
+          now,
+          settings?.rolling_sales_enabled === 1,
+        )
         const verified: InventoryObservation[] = []
         for (const row of group) {
           const original = JSON.parse(row.observation_json) as InventoryObservation

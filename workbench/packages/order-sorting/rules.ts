@@ -1,5 +1,5 @@
-import { isSkuInProductCode } from '../product-data/sku'
 import { productOrderAttributes } from '../product-data/measurements'
+import { isSkuInProductCode } from '../product-data/sku'
 
 export type Cell = string | number | boolean | null
 export type AttributeRow = Cell[]

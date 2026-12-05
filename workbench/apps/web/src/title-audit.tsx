@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { AuditHit, buildTitleAuditInspector } from '../../../packages/title-audit/context-review'
-import { Title, useData, useWrite, useAccess, request, ErrorBox } from './ui'
+import { ErrorBox, request, Title, useAccess, useData, useWrite } from './ui'
 import './title-audit.css'
 import { TitleDictionary } from './title-dictionary'
 
@@ -72,6 +72,7 @@ function Rewrite({ title, hits }: { title: string; hits: AuditHit[] }) {
     <p>
       确认适配后可参考：{suggestion}{' '}
       <button
+        type="button"
         className="btn"
         onClick={async () => {
           try {
@@ -123,6 +124,7 @@ function Draft({ initial }: { initial: string }) {
         />
       </label>
       <button
+        type="button"
         className="btn primary"
         disabled={!text.trim() || check.isPending}
         onClick={() => {
@@ -174,11 +176,13 @@ export function TitleAudit() {
     [exporting, setExporting] = useState(false),
     [err, setErr] = useState('')
   const data = list.data
+  const storeSeller = data?.store?.seller
+  const storeEnabled = data?.store?.enabled
   useEffect(() => {
-    if (data?.store) {
-      setEnabled(!!data.store.enabled)
+    if (storeSeller !== undefined) {
+      setEnabled(!!storeEnabled)
     }
-  }, [data?.store?.seller, data?.store?.enabled])
+  }, [storeSeller, storeEnabled])
   function reset(fn: (v: string) => void, v: string) {
     setPage(0)
     fn(v)
@@ -188,15 +192,25 @@ export function TitleAudit() {
     setExporting(true)
     setErr('')
     try {
-      if (withImages && data.total > 1000) throw new Error('带图 Excel 每次最多导出 1,000 条，请缩小筛选范围。')
+      if (withImages && data.total > 1000)
+        throw new Error('带图 Excel 每次最多导出 1,000 条，请缩小筛选范围。')
       const workbook = withImages ? new (await import('exceljs')).Workbook() : null
       const sheet = workbook?.addWorksheet('标题巡检')
       if (sheet) {
-        sheet.columns = ['产品图片','SKU','ASIN','疑似品牌或 IP','判断原因','检测结果','原标题','商品链接'].map((header,i) => ({header,width:[15,32,16,32,68,20,75,45][i]}))
-        sheet.views = [{state:'frozen',ySplit:1}]
+        sheet.columns = [
+          '产品图片',
+          'SKU',
+          'ASIN',
+          '疑似品牌或 IP',
+          '判断原因',
+          '检测结果',
+          '原标题',
+          '商品链接',
+        ].map((header, i) => ({ header, width: [15, 32, 16, 32, 68, 20, 75, 45][i] }))
+        sheet.views = [{ state: 'frozen', ySplit: 1 }]
         sheet.autoFilter = 'A1:H1'
       }
-      const imageIds = new Map<string,number | null>()
+      const imageIds = new Map<string, number | null>()
       const rows = [['SKU', 'ASIN', '商品链接', '原标题', '检测结果', '平台状态', '亚马逊依据']]
       params.set('run', data.complete.id)
       for (let i = 0; ; i++) {
@@ -204,22 +218,43 @@ export function TitleAudit() {
         const p = await request<Summary>('/title-audit/results?' + params)
         if (!p.complete) throw new Error('巡检快照已过期，请刷新。')
         if (sheet && workbook) {
-          const missing = [...new Set(p.rows.map(r => r.asin).filter((a): a is string => !!a && !imageIds.has(a)))]
+          const missing = [
+            ...new Set(p.rows.map((r) => r.asin).filter((a): a is string => !!a && !imageIds.has(a))),
+          ]
           for (let j = 0; j < missing.length; j += 20) {
-            const asins = missing.slice(j,j+20)
-            const images = await request<Record<string,string>>('/title-audit/export-images', {run:data.complete.id, asins})
-            for (const asin of asins) imageIds.set(asin, images[asin] ? workbook.addImage({base64:images[asin],extension:'jpeg'}) : null)
+            const asins = missing.slice(j, j + 20)
+            const images = await request<Record<string, string>>('/title-audit/export-images', {
+              run: data.complete.id,
+              asins,
+            })
+            for (const asin of asins)
+              imageIds.set(
+                asin,
+                images[asin] ? workbook.addImage({ base64: images[asin], extension: 'jpeg' }) : null,
+              )
           }
           for (const r of p.rows) {
-            const hits = r.hits.filter(h => h.verdict !== '通过')
+            const hits = r.hits.filter((h) => h.verdict !== '通过')
             const id = r.asin ? imageIds.get(r.asin) : null
-            const row = sheet.addRow([id == null ? '暂无主图' : '',r.sku,r.asin,
-              [...new Set(hits.map(h => h.names.join(' / ') || h.term))].join('；'),
-              hits.map(h => h.term + '：' + h.reason).join('\n') || (r.title ? '未命中风险词' : '标题为空，待补查'),
-              r.verdict,r.title,r.asin ? 'https://www.amazon.com/dp/'+r.asin : ''])
+            const row = sheet.addRow([
+              id == null ? '暂无主图' : '',
+              r.sku,
+              r.asin,
+              [...new Set(hits.map((h) => h.names.join(' / ') || h.term))].join('；'),
+              hits.map((h) => h.term + '：' + h.reason).join('\n') ||
+                (r.title ? '未命中风险词' : '标题为空，待补查'),
+              r.verdict,
+              r.title,
+              r.asin ? 'https://www.amazon.com/dp/' + r.asin : '',
+            ])
             row.height = 64
-            row.alignment = {vertical:'middle',wrapText:true}
-            if (id != null) sheet.addImage(id, {tl:{col:0,row:row.number-1},ext:{width:80,height:80},editAs:'oneCell'})
+            row.alignment = { vertical: 'middle', wrapText: true }
+            if (id != null)
+              sheet.addImage(id, {
+                tl: { col: 0, row: row.number - 1 },
+                ext: { width: 80, height: 80 },
+                editAs: 'oneCell',
+              })
           }
         }
         for (const r of p.rows)
@@ -241,7 +276,11 @@ export function TitleAudit() {
             .join(','),
         )
         .join('\r\n')
-      const blob = workbook ? new Blob([await workbook.xlsx.writeBuffer() as ArrayBuffer], {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}) : new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' })
+      const blob = workbook
+        ? new Blob([(await workbook.xlsx.writeBuffer()) as ArrayBuffer], {
+            type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          })
+        : new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' })
       const url = URL.createObjectURL(blob),
         a = document.createElement('a')
       a.href = url
@@ -263,7 +302,15 @@ export function TitleAudit() {
       />
       <div className="audit-tabs">
         {['巡检', 'Haul 新上架', '自查', '词库'].map((t) => (
-          <button className={'btn ' + (t === tab ? 'primary' : '')} key={t} onClick={() => { setTab(t); setPage(0) }}>
+          <button
+            type="button"
+            className={'btn ' + (t === tab ? 'primary' : '')}
+            key={t}
+            onClick={() => {
+              setTab(t)
+              setPage(0)
+            }}
+          >
             {t === '巡检' ? '已上架商品巡检' : t === '自查' ? '新上架标题自查' : t}
           </button>
         ))}
@@ -278,12 +325,17 @@ export function TitleAudit() {
             <h2>{haul ? 'Haul 新上架巡检' : '店铺巡检'}</h2>
             <label>
               店铺
-              <select aria-label="店铺" value={shop} disabled={exporting} onChange={(event) => {
-                reset(setShop, event.target.value)
-                setSelectedRun('')
-                setErr('')
-                write.reset()
-              }}>
+              <select
+                aria-label="店铺"
+                value={shop}
+                disabled={exporting}
+                onChange={(event) => {
+                  reset(setShop, event.target.value)
+                  setSelectedRun('')
+                  setErr('')
+                  write.reset()
+                }}
+              >
                 <option value="U2">U2</option>
                 <option value="U4">U4</option>
               </select>
@@ -291,7 +343,10 @@ export function TitleAudit() {
             {admin && (
               <details>
                 <summary>美国站巡检设置</summary>
-                <p>{data?.store ? '当前店铺：' + data.store.seller : '尚未绑定美国站店铺'} · <a href="/settings?tab=connections">前往 Amazon SP-API 数据连接</a></p>
+                <p>
+                  {data?.store ? '当前店铺：' + data.store.seller : '尚未绑定美国站店铺'} ·{' '}
+                  <a href="/settings?tab=connections">前往 Amazon SP-API 数据连接</a>
+                </p>
                 <label>
                   <input
                     type="checkbox"
@@ -301,6 +356,7 @@ export function TitleAudit() {
                   每 30 分钟巡检 U2 和 U4 的新上架 Haul 商品
                 </label>
                 <button
+                  type="button"
                   className="btn"
                   disabled={write.isPending || !data?.store}
                   onClick={() => write.mutate({ path: '/title-audit/schedule', body: { enabled } })}
@@ -311,24 +367,32 @@ export function TitleAudit() {
             )}
             <p>
               {data?.complete
-                ? (data.complete.status === 'partial' ? '最近部分结果（北京时间） ' : '最近完成（北京时间） ') + date(data.complete.finished)
+                ? (data.complete.status === 'partial'
+                    ? '最近部分结果（北京时间） '
+                    : '最近完成（北京时间） ') + date(data.complete.finished)
                 : '暂无已完成的巡检'}{' '}
               · 已扫描 {data?.counts.reduce((n, x) => n + x.n, 0) ?? 0} 个 SKU
             </p>
             {haul && !!data?.runs?.length && (
               <label>
                 巡检批次（北京时间）
-                <select value={selectedRun} onChange={(event) => reset(setSelectedRun, event.target.value)}>
+                <select
+                  value={selectedRun}
+                  onChange={(event) => reset(setSelectedRun, event.target.value)}
+                >
                   <option value="">最新批次</option>
                   {data.runs.map((run) => (
                     <option key={run.id} value={run.id}>
-                      {date(new Date(run.window_start_ms).toISOString())} 至 {date(new Date(run.window_end_ms).toISOString())}
+                      {date(new Date(run.window_start_ms).toISOString())} 至{' '}
+                      {date(new Date(run.window_end_ms).toISOString())}
                     </option>
                   ))}
                 </select>
               </label>
             )}
-            {haul && selectedRun && data && !data.complete && <p role="status">该批次已过期，请选择其他批次。</p>}
+            {haul && selectedRun && data && !data.complete && (
+              <p role="status">该批次已过期，请选择其他批次。</p>
+            )}
             {data?.complete?.status === 'partial' && <p role="status">{data.complete.error}</p>}
             {data?.last?.status === 'running' && (
               <p role="status">正在读取美国站商品，完成后更新列表。</p>
@@ -338,9 +402,15 @@ export function TitleAudit() {
             )}
             {edit && !haul && (
               <button
+                type="button"
                 className="btn primary"
                 disabled={!data?.store || write.isPending || data.last?.status === 'running'}
-                onClick={() => write.mutate({ path: shop === 'U4' ? '/title-audit/run?shop=U4' : '/title-audit/run', body: {} })}
+                onClick={() =>
+                  write.mutate({
+                    path: shop === 'U4' ? '/title-audit/run?shop=U4' : '/title-audit/run',
+                    body: {},
+                  })
+                }
               >
                 立即巡检
               </button>
@@ -352,6 +422,7 @@ export function TitleAudit() {
             <div className="audit-tabs">
               {states.map((s) => (
                 <button
+                  type="button"
                   key={s}
                   className="btn"
                   aria-pressed={result === s}
@@ -404,10 +475,24 @@ export function TitleAudit() {
               仅展示本次 Amazon 返回的美国站
               SKU。官方限制销售可能由价格或合规问题引起；搜索不可见、无库存或查询不到均不能证明官方下架。
             </p>
-            <button className="btn" disabled={!data?.total || exporting} onClick={() => exportCsv()}>
+            <button
+              type="button"
+              className="btn"
+              disabled={!data?.total || exporting}
+              onClick={() => exportCsv()}
+            >
               {exporting ? '导出中…' : '导出筛选结果'}
             </button>{' '}
-            {shop === 'U2' && <button className="btn" disabled={!data?.total || exporting} onClick={() => exportCsv(true)}>导出带图 Excel</button>}{' '}
+            {shop === 'U2' && (
+              <button
+                type="button"
+                className="btn"
+                disabled={!data?.total || exporting}
+                onClick={() => exportCsv(true)}
+              >
+                导出带图 Excel
+              </button>
+            )}{' '}
             {data?.total ?? 0} 条{err && <p role="alert">{err}</p>}
             {list.error && <ErrorBox error={list.error} />}
             {list.isLoading ? (
@@ -440,6 +525,7 @@ export function TitleAudit() {
                     <p>Amazon：{r.evidence}</p>
                   </details>
                   <button
+                    type="button"
                     className="btn"
                     onClick={() => {
                       setDraft(r.title)
@@ -454,11 +540,17 @@ export function TitleAudit() {
               <p>没有符合筛选条件的商品。</p>
             )}
             <div className="audit-tabs">
-              <button className="btn" disabled={page === 0} onClick={() => setPage(page - 1)}>
+              <button
+                type="button"
+                className="btn"
+                disabled={page === 0}
+                onClick={() => setPage(page - 1)}
+              >
                 上一页
               </button>
               第 {page + 1} 页
               <button
+                type="button"
                 className="btn"
                 disabled={!data || (page + 1) * 50 >= data.total}
                 onClick={() => setPage(page + 1)}

@@ -419,8 +419,17 @@ export async function inventory(db: D1Database, client: InventoryScope, code: st
       ).results.map((item) => item.fnsku)
     : []
   return {
-    item: row ? { sku:row.sku,channel:row.channel,sellable:row.sellable,listing_status:row.listing_status,
-      stock_source:row.stock_source,fnsku: labels.length === 1 ? labels[0] : null, fnskus: labels } : null,
+    item: row
+      ? {
+          sku: row.sku,
+          channel: row.channel,
+          sellable: row.sellable,
+          listing_status: row.listing_status,
+          stock_source: row.stock_source,
+          fnsku: labels.length === 1 ? labels[0] : null,
+          fnskus: labels,
+        }
+      : null,
     publishedAt: source.published_at,
     sourceAt: source.inventory_source_at,
     scope: 'HAUL_FBA_REPORT',

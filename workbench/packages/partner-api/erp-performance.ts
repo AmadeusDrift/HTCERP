@@ -68,7 +68,8 @@ export const erpPerformance = [
 export async function erpPerformanceReport(env: ConnectionBindings, client: Client, query: unknown) {
   const yesterday = daysBefore(salesDay(new Date()), 1)
   const { from, to } = validate(
-    z.object({ from: z.iso.date().optional(), to: z.iso.date().default(yesterday) })
+    z
+      .object({ from: z.iso.date().optional(), to: z.iso.date().default(yesterday) })
       .strict()
       .transform(({ from, to }) => ({ from: from ?? daysBefore(to, 6), to }))
       .refine(({ from, to }) => to <= yesterday && from <= to && from >= daysBefore(to, 6)),
@@ -87,21 +88,25 @@ export async function erpPerformanceReport(env: ConnectionBindings, client: Clie
     timezone: 'America/Los_Angeles',
     policy: report.policy,
     listingsStatus: report.listingsStatus,
-    sync: sync ? {
-      status: sync.status,
-      coverageFrom: sync.coverageFrom,
-      through: sync.through,
-      updatedAt: sync.updatedAt,
-      pages: sync.pages,
-      lines: sync.lines,
-    } : null,
-    days: report.days.filter(({ date }) => date >= from).map((day) => ({
-      date: day.date,
-      coverage: day.coverage,
-      team: day.team,
-      quality: day.quality,
-      operators: day.operators.map(({ summary }) => ({ summary })),
-      products: day.products.map(({ sku, title, units, cents }) => ({ sku, title, units, cents })),
-    })),
+    sync: sync
+      ? {
+          status: sync.status,
+          coverageFrom: sync.coverageFrom,
+          through: sync.through,
+          updatedAt: sync.updatedAt,
+          pages: sync.pages,
+          lines: sync.lines,
+        }
+      : null,
+    days: report.days
+      .filter(({ date }) => date >= from)
+      .map((day) => ({
+        date: day.date,
+        coverage: day.coverage,
+        team: day.team,
+        quality: day.quality,
+        operators: day.operators.map(({ summary }) => ({ summary })),
+        products: day.products.map(({ sku, title, units, cents }) => ({ sku, title, units, cents })),
+      })),
   }
 }

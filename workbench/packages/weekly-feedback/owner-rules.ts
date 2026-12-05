@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { marketplace, type listingPage } from './model'
+import { type listingPage, marketplace } from './model'
 
 type Listing = z.infer<typeof listingPage>['items'][number]
 const haulAttributes = z.object({

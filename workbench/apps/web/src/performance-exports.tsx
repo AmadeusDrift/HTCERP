@@ -249,7 +249,12 @@ function U4Exports({ selectedDay }: { selectedDay: string | null }) {
         <div className="perf-export-filters perf-export-date">
           <label>
             U4 配对码 · 10 分钟有效
-              <input className="perf-pair-code" value={code.code} readOnly onFocus={(e) => e.target.select()} />
+            <input
+              className="perf-pair-code"
+              value={code.code}
+              readOnly
+              onFocus={(e) => e.target.select()}
+            />
           </label>
         </div>
       )}
@@ -450,6 +455,7 @@ function CaptainDay({
             </div>
             {admin && !cached.complete && (
               <button
+                type="button"
                 className="btn"
                 disabled={sync.isPending}
                 onClick={() => sync.mutate({ path: path + '/cache', body: { kind, day } })}
@@ -509,23 +515,29 @@ export function PerformanceExports({
       title="运营报表下载"
       className="perf-exports"
       extra={
-        <div className="perf-export-date" aria-label="报表数据来源">
-          <button className="btn" aria-pressed={source === 'amazon'} onClick={() => setSource('amazon')}>
+        <fieldset className="perf-export-date" aria-label="报表数据来源">
+          <button
+            type="button"
+            className="btn"
+            aria-pressed={source === 'amazon'}
+            onClick={() => setSource('amazon')}
+          >
             亚马逊 SP-API
           </button>
           <button
+            type="button"
             className="btn"
             aria-pressed={source === 'captain'}
             onClick={() => setSource('captain')}
           >
             船长 BI
           </button>
-        </div>
+        </fieldset>
       }
     >
       {source === 'amazon' ? (
         <>
-          <div className="perf-export-filters perf-export-date" aria-label="亚马逊店铺">
+          <fieldset className="perf-export-filters perf-export-date" aria-label="亚马逊店铺">
             {(['U2', 'U4'] as const).map((shop) => (
               <button
                 className="btn"
@@ -540,7 +552,7 @@ export function PerformanceExports({
                 {shop}
               </button>
             ))}
-          </div>
+          </fieldset>
           {amazonShop === 'U4' ? (
             <U4Exports selectedDay={selectedDay} />
           ) : (

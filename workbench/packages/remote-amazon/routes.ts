@@ -1,4 +1,4 @@
-import { Hono, type Context } from 'hono'
+import { type Context, Hono } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import { z } from 'zod'
 import { isLocalDevelopment } from '../../apps/api/src/access'
@@ -15,8 +15,8 @@ import { inventoryCsv, lowCostStore } from '../store-sales/cached-files'
 import { dailySalesWindow } from '../store-sales/daily'
 import { parsePerformancePage, savePerformanceFacts } from '../store-sales/facts'
 import { inventoryCsvKey, objectKey } from './archive'
-import { mountRemoteReads } from './read-routes'
 import { remoteU4Revision } from './performance'
+import { mountRemoteReads } from './read-routes'
 
 export const remoteAmazonAdmin = new Hono<AppEnv>()
 export const remoteAmazonDevice = new Hono<AppEnv>()
@@ -255,7 +255,9 @@ async function authenticate(c: Context<AppEnv>) {
 
 remoteAmazonDevice.post('/work', async (c) => {
   const device = await authenticate(c)
-  const { version } = z.object({ version: z.union([z.literal(2),z.literal(3),z.literal(4)]).optional() }).parse(await c.req.json())
+  const { version } = z
+    .object({ version: z.union([z.literal(2), z.literal(3), z.literal(4)]).optional() })
+    .parse(await c.req.json())
   const db = c.env.DB
   await db
     .prepare('UPDATE remote_amazon_devices SET protocol_version=? WHERE id=?')
@@ -263,7 +265,7 @@ remoteAmazonDevice.post('/work', async (c) => {
     .run()
   const row = await db
     .prepare(
-    "SELECT id,kind,window_start,window_end,order_page,order_cursor,order_basis FROM remote_amazon_jobs WHERE device_id=? AND status='pending' AND (?>=2 OR order_basis='updated') ORDER BY created_at,id LIMIT 1",
+      "SELECT id,kind,window_start,window_end,order_page,order_cursor,order_basis FROM remote_amazon_jobs WHERE device_id=? AND status='pending' AND (?>=2 OR order_basis='updated') ORDER BY created_at,id LIMIT 1",
     )
     .bind(device.id, version ?? 1)
     .first<Job>()
@@ -433,4 +435,4 @@ remoteAmazonDevice.post('/jobs/:id/report', async (c) => {
   return receipt(current)
 })
 
-mountRemoteReads(remoteAmazonAdmin,remoteAmazonDevice,authenticate,requestBytes,hash)
+mountRemoteReads(remoteAmazonAdmin, remoteAmazonDevice, authenticate, requestBytes, hash)

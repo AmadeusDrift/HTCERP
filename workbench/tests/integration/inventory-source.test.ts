@@ -175,12 +175,17 @@ it('publishes only changed row flags and fills only missing qualification eviden
       BEGIN INSERT INTO qualification_writes VALUES (new.sku); END;
   `)
   await store.begin('snapshot', 'seller', 1_000_000, 0, 900_000)
-  await store.stage('snapshot', 'listings', [
-    { sku: 'A-JIT', createdAt: 500_000 },
-    { sku: 'B-JIT' },
-    { sku: 'C-JIT' },
-    { sku: 'D-JIT', createdAt: 500_000 },
-  ], 0)
+  await store.stage(
+    'snapshot',
+    'listings',
+    [
+      { sku: 'A-JIT', createdAt: 500_000 },
+      { sku: 'B-JIT' },
+      { sku: 'C-JIT' },
+      { sku: 'D-JIT', createdAt: 500_000 },
+    ],
+    0,
+  )
   await store.ordered('snapshot', ['B-JIT'], 'orders')
   await store.completePart('snapshot', 'inventory', 'inventory', 0)
   await store.completePart('snapshot', 'listings', 'listings', 4)
@@ -190,23 +195,35 @@ it('publishes only changed row flags and fills only missing qualification eviden
   await store.publish('snapshot')
 
   expect(sqlite.prepare('SELECT sku FROM row_writes ORDER BY sku').all()).toEqual([
-    { sku: 'A-JIT' }, { sku: 'B-JIT' }, { sku: 'D-JIT' },
+    { sku: 'A-JIT' },
+    { sku: 'B-JIT' },
+    { sku: 'D-JIT' },
   ])
   expect(sqlite.prepare('SELECT sku FROM qualification_writes ORDER BY sku').all()).toEqual([
     { sku: 'A-JIT' },
   ])
-  expect(sqlite.prepare('SELECT sku,ordered_generation,new_generation FROM inventory_source_qualifications ORDER BY sku').all()).toEqual([
+  expect(
+    sqlite
+      .prepare(
+        'SELECT sku,ordered_generation,new_generation FROM inventory_source_qualifications ORDER BY sku',
+      )
+      .all(),
+  ).toEqual([
     { sku: 'A-JIT', ordered_generation: 'original', new_generation: 'snapshot' },
     { sku: 'B-JIT', ordered_generation: 'original', new_generation: 'original' },
     { sku: 'D-JIT', ordered_generation: null, new_generation: 'snapshot' },
   ])
-  expect(sqlite.prepare('SELECT sku,ordered,new_listing FROM inventory_source_rows ORDER BY sku').all()).toEqual([
+  expect(
+    sqlite.prepare('SELECT sku,ordered,new_listing FROM inventory_source_rows ORDER BY sku').all(),
+  ).toEqual([
     { sku: 'A-JIT', ordered: 1, new_listing: 1 },
     { sku: 'B-JIT', ordered: 1, new_listing: 1 },
     { sku: 'C-JIT', ordered: null, new_listing: 0 },
     { sku: 'D-JIT', ordered: null, new_listing: 1 },
   ])
-  expect(sqlite.prepare('SELECT generation FROM inventory_source_current').get()).toEqual({ generation: 'snapshot' })
+  expect(sqlite.prepare('SELECT generation FROM inventory_source_current').get()).toEqual({
+    generation: 'snapshot',
+  })
   sqlite.close()
 })
 

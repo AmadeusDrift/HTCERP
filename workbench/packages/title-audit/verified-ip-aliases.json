@@ -14,14 +14,28 @@
   {
     "name": "Cyberpunk 2077: Phantom Liberty",
     "family": "Cyberpunk",
-    "aliases": ["Cyber Punk 2077 Phantom Liberty", "Cyberpunk2077 Phantom Liberty", "Cyberpunk Phantom Liberty", "Cyber Punk Phantom Liberty"],
+    "aliases": [
+      "Cyber Punk 2077 Phantom Liberty",
+      "Cyberpunk2077 Phantom Liberty",
+      "Cyberpunk Phantom Liberty",
+      "Cyber Punk Phantom Liberty"
+    ],
     "url": "https://www.cyberpunk.net/en/news/45460/announcing-cyberpunk-2077-phantom-liberty"
   },
   {
     "name": "Dark Knight",
     "family": "DC",
     "aliases": ["DarkKnight"],
-    "contextTerms": ["Batman", "Bruce Wayne", "Gotham City", "Batmobile", "Bat-Signal", "Caped Crusader", "DC Comics", "DC Studios"],
+    "contextTerms": [
+      "Batman",
+      "Bruce Wayne",
+      "Gotham City",
+      "Batmobile",
+      "Bat-Signal",
+      "Caped Crusader",
+      "DC Comics",
+      "DC Studios"
+    ],
     "url": "https://www.dc.com/characters/batman"
   },
   {
@@ -39,7 +53,13 @@
   {
     "name": "Batman: The Dark Knight Returns",
     "family": "DC",
-    "aliases": ["The Dark Knight Returns", "Dark Knight Returns", "DarkKnight Returns", "DarkKnightReturns", "TheDarkKnightReturns"],
+    "aliases": [
+      "The Dark Knight Returns",
+      "Dark Knight Returns",
+      "DarkKnight Returns",
+      "DarkKnightReturns",
+      "TheDarkKnightReturns"
+    ],
     "url": "https://www.dc.com/graphic-novels/the-dark-knight-returns-1986/batman-the-dark-knight-returns"
   }
 ]

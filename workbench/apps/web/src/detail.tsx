@@ -32,7 +32,6 @@ import { ProductReviews } from './reviews'
 import { Select, selectOptions } from './select'
 import {
   amount,
-  usePhoneScreen,
   BackLink,
   Badge,
   Dialog,
@@ -55,6 +54,7 @@ import {
   useAccess,
   useData,
   useLocation,
+  usePhoneScreen,
   useWrite,
 } from './ui'
 export function Facts({ rows }: { rows: [string, React.ReactNode][] }) {
@@ -871,16 +871,16 @@ export function ProductDetail({ id }: { id: string }) {
     </a>
   )
   const followUpActions = (
-          <div className="inline">
-            <button type="button" disabled={!edit} onClick={() => setEditNote(true)}>
-              <Bookmark />
-              {p.stage ? '更新跟进记录' : '加入候选池'}
-            </button>
-            <PageLink className="btn primary" href={researchUrl(id)}>
-              <FlaskConical />
-              发起 AI 研究
-            </PageLink>
-          </div>
+    <div className="inline">
+      <button type="button" disabled={!edit} onClick={() => setEditNote(true)}>
+        <Bookmark />
+        {p.stage ? '更新跟进记录' : '加入候选池'}
+      </button>
+      <PageLink className="btn primary" href={researchUrl(id)}>
+        <FlaskConical />
+        发起 AI 研究
+      </PageLink>
+    </div>
   )
   return (
     <>
@@ -889,9 +889,11 @@ export function ProductDetail({ id }: { id: string }) {
         label={
           back.startsWith('/candidates')
             ? '返回候选与观察池'
-            : back.startsWith('/potential') ? '返回潜力新品' : back.startsWith('/daily')
-              ? '返回选品日报'
-              : '返回发现商品'
+            : back.startsWith('/potential')
+              ? '返回潜力新品'
+              : back.startsWith('/daily')
+                ? '返回选品日报'
+                : '返回发现商品'
         }
       />
       <div className="detail-intro panel">
@@ -944,7 +946,12 @@ export function ProductDetail({ id }: { id: string }) {
           </div>
         ))}
       </div>
-      {phone && <details className="phone-followup"><summary>跟进与研究</summary>{followUpActions}</details>}
+      {phone && (
+        <details className="phone-followup">
+          <summary>跟进与研究</summary>
+          {followUpActions}
+        </details>
+      )}
       <nav className="tabs da-tabs" aria-label="商品详情栏目">
         {tabs.map(([k, v]) => (
           <button

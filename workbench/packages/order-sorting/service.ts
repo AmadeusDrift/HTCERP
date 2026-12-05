@@ -1,16 +1,26 @@
 import { z } from 'zod'
-import { productAttributeRows, readProductRecords } from '../product-data/records'
-import { productFactory, productFactoryColumn } from '../product-data/factory'
-import { measurementMm, productAttributeColumns, productMeasurements, setProductAttribute, splitLegacyProductMeasurements } from '../product-data/measurements'
 import { PublicError } from '../contracts/errors'
+import { inventoryDeviceScope } from '../inventory-sync/connection'
+import { syncProductAliases } from '../product-data/aliases'
+import { productFactory, productFactoryColumn } from '../product-data/factory'
+import {
+  measurementMm,
+  productAttributeColumns,
+  productMeasurements,
+  setProductAttribute,
+  splitLegacyProductMeasurements,
+} from '../product-data/measurements'
+import { productAttributeRows, readProductRecords } from '../product-data/records'
+import { isCGroupProduct } from '../product-data/sku'
+import {
+  matchSkuTeam,
+  prepareSalesSkuTeamChange,
+  salesSkuTeamPrefixes,
+} from '../product-data/team-prefixes'
 import { parseCrystalPrintSize, parseHeatPrintArea } from './crystal-print'
+import { type FulfillmentRule, prepareFulfillmentRuleWrite } from './fulfillment-rules'
 import { type AttributeRow, type OrderInput, type SortPlan, sortOrders } from './rules'
 import { serverAttributeRows, serverTemplateContent } from './template-server'
-import { syncProductAliases } from '../product-data/aliases'
-import { isCGroupProduct } from '../product-data/sku'
-import { type FulfillmentRule, prepareFulfillmentRuleWrite } from './fulfillment-rules'
-import { matchSkuTeam, prepareSalesSkuTeamChange, salesSkuTeamPrefixes } from '../product-data/team-prefixes'
-import { inventoryDeviceScope } from '../inventory-sync/connection'
 
 const invalid = (message: string) => new PublicError('INVALID_INPUT', message, 400)
 const conflict = (message: string) => new PublicError('CONFLICT', message, 409)
@@ -60,7 +70,16 @@ const configSchema = z
     revision,
     rows: attributeRows,
     attributeFile: sourceFile.optional(),
-    attributeColumns: z.array(z.number().int().min(11).max(productFactoryColumn - 1)).max(6).optional(),
+    attributeColumns: z
+      .array(
+        z
+          .number()
+          .int()
+          .min(11)
+          .max(productFactoryColumn - 1),
+      )
+      .max(6)
+      .optional(),
     templateFile: sourceFile.optional(),
     fulfillmentRule: z.unknown().optional(),
     salesPrefix: z.unknown().optional(),
@@ -195,13 +214,21 @@ export class OrderSorting {
       ),
     }
   }
-  private versionStatements(config: SortConfig, expected: number, actor: string, now: number, rule?: FulfillmentRule,
-    sales?: ReturnType<typeof prepareSalesSkuTeamChange>) {
+  private versionStatements(
+    config: SortConfig,
+    expected: number,
+    actor: string,
+    now: number,
+    rule?: FulfillmentRule,
+    sales?: ReturnType<typeof prepareSalesSkuTeamChange>,
+  ) {
     const rows = this.rowsJson(config.rows)
-    const ruleGuard = rule ? ` AND CASE WHEN ? IS NULL
+    const ruleGuard = rule
+      ? ` AND CASE WHEN ? IS NULL
       THEN NOT EXISTS(SELECT 1 FROM order_fulfillment_rules WHERE code=?)
       ELSE EXISTS(SELECT 1 FROM order_fulfillment_rules WHERE code=? AND json_array(factory,craft,pod,excluded,pieces_per_sale)=?)
-    END` : ''
+    END`
+      : ''
     const ruleArgs = rule ? [rule.version ?? null, rule.code, rule.code, rule.version ?? null] : []
     return [
       this.env.DB.prepare(`INSERT INTO order_sorting_versions(revision,rows_json,attribute_key,template_key,actor,created_at,guard)
@@ -222,7 +249,8 @@ export class OrderSorting {
     ]
   }
   async configure(role: string, input: unknown, actor: string): Promise<SortingState> {
-    if (role !== 'admin' && role !== 'operator') throw new PublicError('FORBIDDEN', '仅运营和管理员可维护产品资料和模板。', 403)
+    if (role !== 'admin' && role !== 'operator')
+      throw new PublicError('FORBIDDEN', '仅运营和管理员可维护产品资料和模板。', 403)
     const data = parse(configSchema, input),
       old = await this.config()
     if ((old?.revision ?? 0) !== data.revision) throw conflict('属性清单版本已变化，请刷新后重试。')
@@ -230,60 +258,100 @@ export class OrderSorting {
       throw invalid('首次使用请同时导入属性清单和分拣模板。')
     if (data.attributeFile) {
       try {
-        const parsed = await serverAttributeRows(Uint8Array.from(atob(data.attributeFile.base64), char => char.charCodeAt(0)))
+        const parsed = await serverAttributeRows(
+          Uint8Array.from(atob(data.attributeFile.base64), (char) => char.charCodeAt(0)),
+        )
         data.rows = parse(attributeRows, parsed.rows)
         data.attributeColumns = parsed.columns
       } catch (error) {
         throw invalid(error instanceof Error ? error.message : '属性清单无法读取。')
       }
-      if (old?.rows.some(row => row[2]) && !data.rows.some(row => row[2]))
+      if (old?.rows.some((row) => row[2]) && !data.rows.some((row) => row[2]))
         throw invalid('导入的属性清单没有产品代码，现有清单已保留。')
     }
-    const productCode = (row: AttributeRow) => String(row[2] ?? '').trim().toUpperCase()
-    const productIdentity = (row: AttributeRow) => JSON.stringify([productCode(row), String(row[3] ?? '').trim().toUpperCase()])
-    const existingMeasurements = new Map(old?.rows.filter(row => row[2]).map(row => [productIdentity(row), row]))
+    const productCode = (row: AttributeRow) =>
+      String(row[2] ?? '')
+        .trim()
+        .toUpperCase()
+    const productIdentity = (row: AttributeRow) =>
+      JSON.stringify([
+        productCode(row),
+        String(row[3] ?? '')
+          .trim()
+          .toUpperCase(),
+      ])
+    const existingMeasurements = new Map(
+      old?.rows.filter((row) => row[2]).map((row) => [productIdentity(row), row]),
+    )
     const uniqueByCode = new Map<string, AttributeRow | null>()
     for (const row of old?.rows ?? []) {
       const code = productCode(row)
       uniqueByCode.set(code, uniqueByCode.has(code) ? null : row)
     }
-    const fileColumns = data.attributeFile && data.attributeColumns ? new Set(data.attributeColumns) : null
-    const rows = data.rows.map(source => {
-      const supplied = (index: number) => fileColumns ? fileColumns.has(index) : index < source.length
+    const fileColumns =
+      data.attributeFile && data.attributeColumns ? new Set(data.attributeColumns) : null
+    const rows = data.rows.map((source) => {
+      const supplied = (index: number) => (fileColumns ? fileColumns.has(index) : index < source.length)
       const row = splitLegacyProductMeasurements(source, supplied)
       const code = productCode(source)
-      if (!code && row.some(cell => cell != null && cell !== '')) throw invalid('产品资料缺少产品代码。')
+      if (!code && row.some((cell) => cell != null && cell !== ''))
+        throw invalid('产品资料缺少产品代码。')
       const existing = existingMeasurements.get(productIdentity(source)) ?? uniqueByCode.get(code)
       const size = existing?.[11]
       const area = existing?.[12]
       if (!supplied(11) && size != null) setProductAttribute(row, 11, size)
       if (!supplied(12) && area != null) setProductAttribute(row, 12, area)
-      const factory = supplied(productFactoryColumn) ? row[productFactoryColumn] : existing?.[productFactoryColumn]
-      if (factory != null && factory !== '' && !productFactory(factory)) throw invalid('请选择有效的生产工厂。')
-      if (factory != null) setProductAttribute(row, productFactoryColumn, productFactory(factory) ?? null)
-      if (row[11] != null && row[11] !== '' && !parseCrystalPrintSize(row[11])) throw invalid('水晶标印花尺寸格式不正确。')
-      if (row[12] != null && row[12] !== '' && !parseHeatPrintArea(row[12])) throw invalid('烫画印花区域请输入宽 × 高，单位 mm。')
+      const factory = supplied(productFactoryColumn)
+        ? row[productFactoryColumn]
+        : existing?.[productFactoryColumn]
+      if (factory != null && factory !== '' && !productFactory(factory))
+        throw invalid('请选择有效的生产工厂。')
+      if (factory != null)
+        setProductAttribute(row, productFactoryColumn, productFactory(factory) ?? null)
+      if (row[11] != null && row[11] !== '' && !parseCrystalPrintSize(row[11]))
+        throw invalid('水晶标印花尺寸格式不正确。')
+      if (row[12] != null && row[12] !== '' && !parseHeatPrintArea(row[12]))
+        throw invalid('烫画印花区域请输入宽 × 高，单位 mm。')
       for (const { index, label } of productMeasurements) {
         const next = row[index] ?? (supplied(index) ? null : existing?.[index])
         if (next == null && !supplied(index)) continue
         const value = measurementMm(next)
-        if (value === undefined) throw invalid(`${code ? code + ' 的' : ''}${label}需为大于 0 的数值，单位 mm。`)
+        if (value === undefined)
+          throw invalid(`${code ? code + ' 的' : ''}${label}需为大于 0 的数值，单位 mm。`)
         setProductAttribute(row, index, value)
       }
       return row
     })
     syncProductAliases(rows, old?.rows ?? [])
     this.rowsJson(rows)
-    const fulfillment = data.fulfillmentRule === undefined ? null : prepareFulfillmentRuleWrite(this.env.DB, data.fulfillmentRule)
+    const fulfillment =
+      data.fulfillmentRule === undefined
+        ? null
+        : prepareFulfillmentRuleWrite(this.env.DB, data.fulfillmentRule)
     const scope = data.salesPrefix === undefined ? null : await inventoryDeviceScope(this.env.DB)
-    const sales = scope ? prepareSalesSkuTeamChange(this.env.DB, scope.sellerAccountId, data.salesPrefix) : undefined
+    const sales = scope
+      ? prepareSalesSkuTeamChange(this.env.DB, scope.sellerAccountId, data.salesPrefix)
+      : undefined
     if (fulfillment) {
-      const item = rows.find(row => productCode(row) === fulfillment.rule.code &&
-        (fulfillment.rule.version || isCGroupProduct(fulfillment.rule.code, String(row[0] ?? '').trim().toUpperCase())))
+      const item = rows.find(
+        (row) =>
+          productCode(row) === fulfillment.rule.code &&
+          (fulfillment.rule.version ||
+            isCGroupProduct(
+              fulfillment.rule.code,
+              String(row[0] ?? '')
+                .trim()
+                .toUpperCase(),
+            )),
+      )
       const assigned = item || (sales?.team === 'c' && fulfillment.rule.code.startsWith(sales.prefix))
-      const seller = assigned ? undefined : (await inventoryDeviceScope(this.env.DB).catch(() => null))?.sellerAccountId
-      const team = seller ? matchSkuTeam(fulfillment.rule.code, await salesSkuTeamPrefixes(this.env.DB, seller)) : undefined
-      if (!rows.some(row => productCode(row) === fulfillment.rule.code) || (!assigned && team !== 'c'))
+      const seller = assigned
+        ? undefined
+        : (await inventoryDeviceScope(this.env.DB).catch(() => null))?.sellerAccountId
+      const team = seller
+        ? matchSkuTeam(fulfillment.rule.code, await salesSkuTeamPrefixes(this.env.DB, seller))
+        : undefined
+      if (!rows.some((row) => productCode(row) === fulfillment.rule.code) || (!assigned && team !== 'c'))
         throw invalid('请先确认分拣规则对应同一份清单中的 C 组产品。')
     }
     const now = Date.now(),
@@ -305,9 +373,13 @@ export class OrderSorting {
         ...(sales ? [sales.statement] : []),
       ])
     } catch {
-      throw conflict(sales ? '销量归属与现有分组冲突，或产品清单已更新。请重新打开后再保存。'
-        : fulfillment ? '产品资料或分拣规则已更新，请重新打开最新资料后再保存。'
-        : '属性清单版本已变化，未覆盖其他人的修改，请刷新后重试。')
+      throw conflict(
+        sales
+          ? '销量归属与现有分组冲突，或产品清单已更新。请重新打开后再保存。'
+          : fulfillment
+            ? '产品资料或分拣规则已更新，请重新打开最新资料后再保存。'
+            : '属性清单版本已变化，未覆盖其他人的修改，请刷新后重试。',
+      )
     }
     return this.state()
   }

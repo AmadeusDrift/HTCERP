@@ -14,10 +14,10 @@ import type {
   SalesSummary,
   StoreSales,
 } from '../../../packages/store-sales/report'
-import { Metric } from './catalog'
 import { CaptainPerformance, PerformanceSource } from './captainbi-performance'
-import { Select } from './select'
+import { Metric } from './catalog'
 import { PerformanceExports } from './performance-exports'
+import { Select } from './select'
 import {
   amount,
   Badge,
@@ -424,7 +424,15 @@ const westTime = (value: string) =>
     hour12: false,
   }).format(new Date(value))
 
-function SyncStatus({ sync, admin, endpoint }: { sync?: StoreSales['sync']; admin: boolean; endpoint: string }) {
+function SyncStatus({
+  sync,
+  admin,
+  endpoint,
+}: {
+  sync?: StoreSales['sync']
+  admin: boolean
+  endpoint: string
+}) {
   const mutation = useWrite<{ id: string; status: string }>()
   const status = sync?.status ?? 'idle'
   const busy = mutation.isPending || status === 'queued' || status === 'running'
@@ -520,12 +528,12 @@ function OwnerRow({
           {teamOwned
             ? '运营组归属'
             : item.source === 'manual'
-            ? '手工指定'
-            : item.source === 'rule'
-              ? '规则匹配'
-              : item.accountId
-                ? '已有归属'
-                : '尚未匹配负责人'}
+              ? '手工指定'
+              : item.source === 'rule'
+                ? '规则匹配'
+                : item.accountId
+                  ? '已有归属'
+                  : '尚未匹配负责人'}
         </small>
       </td>
       <td>
@@ -550,7 +558,8 @@ function OwnerRow({
           <button
             type="button"
             disabled={
-              teamOwned || mutation.isPending ||
+              teamOwned ||
+              mutation.isPending ||
               !selected ||
               (selected === item.accountId && item.source === 'manual')
             }
@@ -587,9 +596,8 @@ function OwnerManager({ endpoint }: { endpoint: string }) {
   return (
     <Panel title="SKU 负责人" extra={<span className="sales-tag">当前店铺</span>}>
       <p className="sales-owner-note">
-        仅显示当前店铺已同步订单中的
-        SKU，并非完整刊登清单。运营组归属由 SKU 前缀规则确定。个人归属可手工指定；恢复规则匹配后，有命中规则的 SKU
-        会重新归属，未命中则待归属。
+        仅显示当前店铺已同步订单中的 SKU，并非完整刊登清单。运营组归属由 SKU
+        前缀规则确定。个人归属可手工指定；恢复规则匹配后，有命中规则的 SKU 会重新归属，未命中则待归属。
       </p>
       <form
         className="sales-owner-search"
@@ -634,7 +642,12 @@ function OwnerManager({ endpoint }: { endpoint: string }) {
             </thead>
             <tbody>
               {result.data.items.map((item) => (
-                <OwnerRow key={item.sku} item={item} accounts={result.data.accounts} endpoint={endpoint} />
+                <OwnerRow
+                  key={item.sku}
+                  item={item}
+                  accounts={result.data.accounts}
+                  endpoint={endpoint}
+                />
               ))}
             </tbody>
           </table>
@@ -677,9 +690,11 @@ function SalesPage({ home }: { home: boolean }) {
         eyebrow={home ? 'STORE OVERVIEW' : 'TEAM PERFORMANCE'}
         title={home ? '首页' : '业绩表'}
         desc={
-          home ? '查看自家 Haul 店铺的昨日热销商品和历史销售。'
-            : captain ? '按授权店铺和美西经营日查看船长 BI 订单，核对重合店铺的 Haul 数据。'
-            : '按美西经营日查看团队汇总和运营业绩。'
+          home
+            ? '查看自家 Haul 店铺的昨日热销商品和历史销售。'
+            : captain
+              ? '按授权店铺和美西经营日查看船长 BI 订单，核对重合店铺的 Haul 数据。'
+              : '按美西经营日查看团队汇总和运营业绩。'
         }
       >
         {admin && !captain && (
@@ -695,25 +710,33 @@ function SalesPage({ home }: { home: boolean }) {
       </Title>
       {!home && !preview && (admin || session?.role === 'operator') && (
         <PerformanceExports
-          key={[captain,remote,params.get('store'),params.get('date')].join('/')}
+          key={[captain, remote, params.get('store'), params.get('date')].join('/')}
           captainView={captain}
           initialStore={remote ? '6535' : params.get('store')}
           selectedDay={params.get('date')}
-          onAmazonShopChange={captain ? undefined : (shop) => {
-            if ((shop === 'U4') === remote) return
-            setOwnersOpen(false)
-            const next = new URLSearchParams()
-            const selected = params.get('date')
-            if (shop === 'U4') next.set('shop', 'U4')
-            if (selected) next.set('date', selected)
-            go('/performance' + (next.size ? '?' + next.toString() : ''))
-          }}
+          onAmazonShopChange={
+            captain
+              ? undefined
+              : (shop) => {
+                  if ((shop === 'U4') === remote) return
+                  setOwnersOpen(false)
+                  const next = new URLSearchParams()
+                  const selected = params.get('date')
+                  if (shop === 'U4') next.set('shop', 'U4')
+                  if (selected) next.set('date', selected)
+                  go('/performance' + (next.size ? '?' + next.toString() : ''))
+                }
+          }
         />
       )}
       {!home && admin && !preview && !captain && (
-        <div className="captain-filters"><PerformanceSource day={params.get('date')} /></div>
+        <div className="captain-filters">
+          <PerformanceSource day={params.get('date')} />
+        </div>
       )}
-      {captain ? <CaptainPerformance /> : result.isPending ? (
+      {captain ? (
+        <CaptainPerformance />
+      ) : result.isPending ? (
         <Loading />
       ) : result.isError ? (
         <ErrorBox error={result.error} retry={() => void result.refetch()} />
@@ -722,7 +745,9 @@ function SalesPage({ home }: { home: boolean }) {
           <div className={'sales-status' + (simulation ? ' simulated' : '')}>
             <CalendarDays size={19} />
             <div>
-              <strong>{simulation ? '管理员模拟样张' : (remote ? 'U4' : 'U2') + ' · 美国站 Haul'}</strong>
+              <strong>
+                {simulation ? '管理员模拟样张' : (remote ? 'U4' : 'U2') + ' · 美国站 Haul'}
+              </strong>
               <p>
                 {simulation
                   ? '以下数字来自虚构订单和刊登，仅供核对计算口径与排版。'
@@ -733,7 +758,9 @@ function SalesPage({ home }: { home: boolean }) {
               {day?.date ?? report?.yesterday} · 美西
             </Badge>
           </div>
-          {!simulation && <SyncStatus key={endpoint} sync={report?.sync} admin={admin} endpoint={endpoint} />}
+          {!simulation && (
+            <SyncStatus key={endpoint} sync={report?.sync} admin={admin} endpoint={endpoint} />
+          )}
           {!home && days.length > 0 && (
             <div className="sales-day-picker">
               <Select

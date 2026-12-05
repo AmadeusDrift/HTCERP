@@ -1,9 +1,16 @@
 import { individualSalesOperator } from '../product-data/team-prefixes'
+import workbookNames from './ab-product-names.json'
 import { beijingSalesTime, cTeamProductName, jimeiProductName } from './c-team'
 import { type DailySalesReport, dailySalesWindow, skuIsJimei } from './daily'
-import { addRankedSale, attributeProductName, rankedProductName, type RankedSalesProducts, salesRankingMessage, salesShare } from './jit-ranking'
+import {
+  addRankedSale,
+  attributeProductName,
+  type RankedSalesProducts,
+  rankedProductName,
+  salesRankingMessage,
+  salesShare,
+} from './jit-ranking'
 import { skuIsJit } from './report'
-import workbookNames from './ab-product-names.json'
 
 // SKU and family names from 双店业绩汇总_公式版_修正21.xlsx.
 const exactNames = new Map<string, string>(Object.entries(workbookNames.skus))
@@ -40,7 +47,14 @@ export function abTeamSalesMessages(report: DailySalesReport, trial = false) {
     total += units
     const identity = report.salesProductIdentitiesBySku?.[sku]
     const name = identity?.name ?? report.productNamesBySku?.[sku] ?? abProductName(sku)
-    if (name) addRankedSale(products, name, units, report.productOperatorsBySku?.[sku] || individualSalesOperator(operator) || '未分配', identity?.code)
+    if (name)
+      addRankedSale(
+        products,
+        name,
+        units,
+        report.productOperatorsBySku?.[sku] || individualSalesOperator(operator) || '未分配',
+        identity?.code,
+      )
   }
   const { start, end } = report.window ?? dailySalesWindow(report.date)
   const header = [
@@ -48,5 +62,13 @@ export function abTeamSalesMessages(report: DailySalesReport, trial = false) {
     `统计时段：${beijingSalesTime(start)} 至 ${beijingSalesTime(end)}（北京时间）`,
     `AB 组 JIT：${number.format(total)} 件 · 占 AB 组总销量 ${salesShare(total, allUnits)}`,
   ].join('\n')
-  return [salesRankingMessage(header, products, total, '占 AB 组 JIT 销量', '单品占比按 AB 组同期 JIT 件数计算。')]
+  return [
+    salesRankingMessage(
+      header,
+      products,
+      total,
+      '占 AB 组 JIT 销量',
+      '单品占比按 AB 组同期 JIT 件数计算。',
+    ),
+  ]
 }

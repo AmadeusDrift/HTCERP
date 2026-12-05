@@ -7,8 +7,8 @@ import { z } from 'zod'
 import { comparisons } from '../../../packages/amazon/routes'
 import { investigationRoutes } from '../../../packages/assistant/investigation-routes'
 import { assistantRoutes } from '../../../packages/assistant/routes'
-import { catalog } from '../../../packages/catalog'
 import { captainRoutes } from '../../../packages/captainbi/routes'
+import { catalog } from '../../../packages/catalog'
 import { reviewRoutes } from '../../../packages/connections/reviews'
 import { connections } from '../../../packages/connections/routes'
 import { positions } from '../../../packages/contracts/accounts'
@@ -17,17 +17,17 @@ import { memberDiagnostic } from '../../../packages/contracts/presentation'
 import { groupNotificationRoutes } from '../../../packages/group-notifications/routes'
 import { inventoryDeviceRoutes } from '../../../packages/inventory-sync/device-routes'
 import { inventoryRoutes } from '../../../packages/inventory-sync/routes'
-import { orderSortingRoutes } from '../../../packages/order-sorting/routes'
 import { adminReportRoutes } from '../../../packages/operations/admin-reports'
 import { dailyRoutes } from '../../../packages/operations/daily'
 import { operationsRoutes } from '../../../packages/operations/routes'
+import { orderSortingRoutes } from '../../../packages/order-sorting/routes'
 import { partnerAdmin, partnerRoutes } from '../../../packages/partner-api/routes'
 import { personalRoutes } from '../../../packages/personal/routes'
 import { remoteAmazonAdmin, remoteAmazonDevice, remoteU4Exports } from '../../../packages/remote-amazon'
 import { images } from '../../../packages/research-images/routes'
 import { softwarePage } from '../../../packages/software-releases/page'
-import { storeSalesRoutes } from '../../../packages/store-sales/routes'
 import { exportRoutes } from '../../../packages/store-sales/export-routes'
+import { storeSalesRoutes } from '../../../packages/store-sales/routes'
 import { titleAudit } from '../../../packages/title-audit/routes'
 import { tkDeviceRoutes, tkSalesRoutes } from '../../../packages/tk-orders/routes'
 import { weeklyFeedbackRoutes } from '../../../packages/weekly-feedback/routes'
@@ -74,16 +74,25 @@ const small = sizeLimit(16 * 1024),
 const chatLimit = sizeLimit(244_000)
 const sortingLimit = sizeLimit(18_000_000)
 const dispatchLimit = sizeLimit(1_500_000)
-const monthlyCostReadPath = /^\/api\/order-sorting\/product-data\/monthly-costs\/(?:lookup|by-products|import-preview)$/
+const monthlyCostReadPath =
+  /^\/api\/order-sorting\/product-data\/monthly-costs\/(?:lookup|by-products|import-preview)$/
 const monthlyCostImportPath = /^\/api\/order-sorting\/product-data\/monthly-costs\/import(?:-preview)?$/
 const monthlyCostReadLimit = sizeLimit(220_000)
 const monthlyCostImportLimit = sizeLimit(8_000_000)
 app.use('/api/*', (c, next) => {
   if (c.req.path === '/api/tk-order-device/orders') return dispatchLimit(c, next)
-  if (/^\/api\/remote-amazon-device\/(?:jobs\/[a-f\d-]{36}\/(report|orders)|reads\/[a-f\d-]{36}\/result)$/i.test(c.req.path)) return next()
-  if(/^\/api\/order-sorting\/(config|preview|run|pack\/manual-import)$/.test(c.req.path))return sortingLimit(c,next)
-  if (/^\/api\/order-sorting\/pack\/days\/[^/]+\/dispatch(?:\/skip)?$/.test(c.req.path)) return dispatchLimit(c, next)
-  if (/^\/api\/inventory-device\/pack-orders\/(?:import|[a-f\d-]{36}\/labels)$/.test(c.req.path)) return sortingLimit(c,next)
+  if (
+    /^\/api\/remote-amazon-device\/(?:jobs\/[a-f\d-]{36}\/(report|orders)|reads\/[a-f\d-]{36}\/result)$/i.test(
+      c.req.path,
+    )
+  )
+    return next()
+  if (/^\/api\/order-sorting\/(config|preview|run|pack\/manual-import)$/.test(c.req.path))
+    return sortingLimit(c, next)
+  if (/^\/api\/order-sorting\/pack\/days\/[^/]+\/dispatch(?:\/skip)?$/.test(c.req.path))
+    return dispatchLimit(c, next)
+  if (/^\/api\/inventory-device\/pack-orders\/(?:import|[a-f\d-]{36}\/labels)$/.test(c.req.path))
+    return sortingLimit(c, next)
   if (monthlyCostImportPath.test(c.req.path)) return monthlyCostImportLimit(c, next)
   if (monthlyCostReadPath.test(c.req.path)) return monthlyCostReadLimit(c, next)
   if (/^\/api\/assistant\/conversations\/[\w-]+\/(?:turns|investigations)$/.test(c.req.path))
@@ -154,7 +163,7 @@ app.route('/api', adminReportRoutes)
 app.route('/api', storeSalesRoutes)
 app.route('/api/operations-exports', exportRoutes)
 app.route('/api/operations-exports/u4', remoteU4Exports)
-app.route('/api/title-audit',titleAudit)
+app.route('/api/title-audit', titleAudit)
 app.route('/api/tk-sales', tkSalesRoutes)
 app.route('/api/weekly-feedback', weeklyFeedbackRoutes)
 app.route('/api/group-notifications', groupNotificationRoutes)
@@ -190,7 +199,17 @@ app.onError((e, c) => {
       retryable: err.retryable,
       requestId: c.var.requestId,
     },
-    { status: err.status, headers: { 'Cache-Control': 'no-store', ...(err.status === 429 ? { 'Retry-After': String(err.retryAfterSeconds ?? (c.res.headers.get('Retry-After') || '60')) } : {}) } },
+    {
+      status: err.status,
+      headers: {
+        'Cache-Control': 'no-store',
+        ...(err.status === 429
+          ? {
+              'Retry-After': String(err.retryAfterSeconds ?? (c.res.headers.get('Retry-After') || '60')),
+            }
+          : {}),
+      },
+    },
   )
 })
 export default app

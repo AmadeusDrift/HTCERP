@@ -29,6 +29,6 @@ export async function salesSkuOwners(db: D1Database, seller: string, skus: reado
     const saved = assignments.get(sku)
     return saved?.source === 'manual'
       ? saved.id
-      : matchFeedbackOwner(sku, rules)?.account_id ?? saved?.id ?? null
+      : (matchFeedbackOwner(sku, rules)?.account_id ?? saved?.id ?? null)
   }
 }

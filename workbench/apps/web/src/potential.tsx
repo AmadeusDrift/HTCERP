@@ -16,10 +16,10 @@ import {
   PageLink,
   Pager,
   Panel,
-  productUrl,
-  Title,
-  Thumb,
   PlatformInitial,
+  productUrl,
+  Thumb,
+  Title,
   useAccess,
   useData,
   useGo,
@@ -92,15 +92,15 @@ export function Potential() {
               ...Object.entries(gradeLabels).map(([value, label]) => ({ value, label })),
             ]}
           />
-            <Select
-              aria-label="商品类目"
-              value={params.get('category') || ''}
-              onValueChange={(v) => change('category', v)}
-              options={[
-                { value: '', label: '全部商品类目' },
-                ...(result.data?.categories ?? []).map((value) => ({ value, label: value })),
-              ]}
-            />
+          <Select
+            aria-label="商品类目"
+            value={params.get('category') || ''}
+            onValueChange={(v) => change('category', v)}
+            options={[
+              { value: '', label: '全部商品类目' },
+              ...(result.data?.categories ?? []).map((value) => ({ value, label: value })),
+            ]}
+          />
         </div>
         <p className="potential-hint">按近七天销量表现自动评级。</p>
         {result.isPending ? (
@@ -128,23 +128,29 @@ export function Potential() {
                   {result.data.items.map((p) => (
                     <tr key={p.id}>
                       <td>
-                        <PageLink className="potential-item" href={productUrl(p.id, url)} title={p.title}>
-                          <Thumb p={p}/>
+                        <PageLink
+                          className="potential-item"
+                          href={productUrl(p.id, url)}
+                          title={p.title}
+                        >
+                          <Thumb p={p} />
                           <span className="potential-copy">
                             <b>{p.title}</b>
                             <small className="potential-category">
-                              <PlatformInitial id={p.id.split(':')[0]}/>
+                              <PlatformInitial id={p.id.split(':')[0]} />
                               <span>{p.category.split(' / ').at(-1)}</span>
                             </small>
                           </span>
                         </PageLink>
                       </td>
                       <td>
-                        <span className="potential-label">最低展示价</span>{money(p.price)}
+                        <span className="potential-label">最低展示价</span>
+                        {money(p.price)}
                         <small className="potential-date">{date(p.listed)}</small>
                       </td>
                       <td>
-                        <span className="potential-label">日销量 / 近七天销量</span>{amount(p.daySold)} / {amount(p.weekSold)}
+                        <span className="potential-label">日销量 / 近七天销量</span>
+                        {amount(p.daySold)} / {amount(p.weekSold)}
                         <small className="potential-date">{date(p.observed)}</small>
                       </td>
                       <td>

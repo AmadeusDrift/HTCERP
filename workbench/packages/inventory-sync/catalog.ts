@@ -1,5 +1,5 @@
 import { type CatalogItem, compareSku } from './catalog-input'
-import { SourceStore, type SourceReportCoverage } from './source'
+import type { SourceReportCoverage, SourceStore } from './source'
 
 type SavedItem = {
   sku: string

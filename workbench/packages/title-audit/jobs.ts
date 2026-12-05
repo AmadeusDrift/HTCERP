@@ -6,8 +6,8 @@ import { remotePerformanceIdentity } from '../remote-amazon/performance'
 import { remoteReadDevice } from '../remote-amazon/read-queue'
 import { remoteWorkflowRead } from '../remote-amazon/read-workflow'
 import { isHaulListing } from '../weekly-feedback/owner-rules'
-import { buildTitleAuditInspector, version } from './context-review'
 import { customTerms } from './catalog'
+import { buildTitleAuditInspector, version } from './context-review'
 import { auditPage, listingState } from './listings'
 
 const halfHourMs = 30 * 60 * 1000
@@ -26,7 +26,9 @@ export async function launchAudit(
     const cutoff = scheduledTime - 2 * 60 * 1000
     const cursor = await env.DB.prepare(
       "SELECT MAX(window_end_ms) AS through FROM title_audit_runs WHERE seller=? AND scope='haul' AND status IN ('done','partial')",
-    ).bind(seller).first<{ through: number | null }>()
+    )
+      .bind(seller)
+      .first<{ through: number | null }>()
     const through = cursor?.through ?? cutoff - halfHourMs
     if (through >= cutoff) return
     windowStart = through + 1
@@ -61,10 +63,12 @@ export async function launchAudit(
 }
 
 export async function scheduleRemoteTitleAudit(env: OpsBindings, scheduledTime: number) {
-  const enabled = await env.DB.prepare('SELECT enabled FROM title_audit_store WHERE singleton=1 AND enabled=1').first()
+  const enabled = await env.DB.prepare(
+    'SELECT enabled FROM title_audit_store WHERE singleton=1 AND enabled=1',
+  ).first()
   if (!enabled) return
-  const device = await env.DB.prepare(remoteReadDevice).first<{ seller:string }>()
-  if (device) await launchAudit(env,device.seller,scheduledTime,remoteTitleAuditPrefix)
+  const device = await env.DB.prepare(remoteReadDevice).first<{ seller: string }>()
+  if (device) await launchAudit(env, device.seller, scheduledTime, remoteTitleAuditPrefix)
 }
 
 export async function auditWorkflow(env: OpsBindings, id: string, step: WorkflowStep) {
@@ -75,9 +79,16 @@ export async function auditWorkflow(env: OpsBindings, id: string, step: Workflow
         "SELECT seller,started,scope,window_start_ms,window_end_ms FROM title_audit_runs WHERE id=? AND status='running'",
       )
         .bind(id)
-        .first<{ seller: string; started: string; scope: 'full' | 'haul'; window_start_ms: number | null; window_end_ms: number | null }>()
+        .first<{
+          seller: string
+          started: string
+          scope: 'full' | 'haul'
+          window_start_ms: number | null
+          window_end_ms: number | null
+        }>()
       if (!r) throw new Error('巡检未启动')
-      if (remote && (await remotePerformanceIdentity(env.DB))?.seller !== r.seller) throw new Error('U4 店铺连接已变更')
+      if (remote && (await remotePerformanceIdentity(env.DB))?.seller !== r.seller)
+        throw new Error('U4 店铺连接已变更')
       const terms = await customTerms(env.DB)
       const revision = terms.at(-1)?.id ?? 0
       await env.DB.prepare('UPDATE title_audit_runs SET version=? WHERE id=?')
@@ -86,7 +97,9 @@ export async function auditWorkflow(env: OpsBindings, id: string, step: Workflow
       return { ...r, revision }
     })
     const haul = run.scope === 'haul'
-    const ranges = [[run.window_start_ms ?? Date.UTC(1994, 0), run.window_end_ms ?? Date.parse(run.started), 0]]
+    const ranges = [
+      [run.window_start_ms ?? Date.UTC(1994, 0), run.window_end_ms ?? Date.parse(run.started), 0],
+    ]
     const check = buildTitleAuditInspector(await customTerms(env.DB, run.revision))
     let api: AmazonUS | undefined
     let clientSince = 0
@@ -100,9 +113,17 @@ export async function auditWorkflow(env: OpsBindings, id: string, step: Workflow
         windowCount = 0
       do {
         const token: string | undefined = cursor
-        const captured = remote ? auditPage.parse(await remoteWorkflowRead(env.DB,step,'u4-audit-read-' + sequence,run.seller,{
-          kind:'audit',from:new Date(start).toISOString(),through:new Date(end).toISOString(),haul,cursor:token,
-        })) : null
+        const captured = remote
+          ? auditPage.parse(
+              await remoteWorkflowRead(env.DB, step, 'u4-audit-read-' + sequence, run.seller, {
+                kind: 'audit',
+                from: new Date(start).toISOString(),
+                through: new Date(end).toISOString(),
+                haul,
+                cursor: token,
+              }),
+            )
+          : null
         const page: { count: number; size: number; next: string | null } = await step.do(
           'audit-page-' + sequence++,
           { retries: { limit: 4, delay: '5 seconds', backoff: 'exponential' } },
@@ -118,24 +139,25 @@ export async function auditWorkflow(env: OpsBindings, id: string, step: Workflow
             }
             if (result.numberOfResults <= 1000 && result.items.length) {
               const items = haul ? result.items.filter(isHaulListing) : result.items
-              if (items.length) await env.DB.batch(
-                items.map((item) => {
-                  const row = listingState(item),
-                    checked = check(row.title)
-                  return env.DB.prepare(
-                    'INSERT OR REPLACE INTO title_audit_rows(run,sku,asin,title,verdict,disposition,evidence,hits) VALUES(?,?,?,?,?,?,?,?)',
-                  ).bind(
-                    id,
-                    row.sku,
-                    row.asin,
-                    row.title,
-                    checked.verdict,
-                    row.disposition,
-                    row.evidence,
-                    JSON.stringify(checked.hits),
-                  )
-                }),
-              )
+              if (items.length)
+                await env.DB.batch(
+                  items.map((item) => {
+                    const row = listingState(item),
+                      checked = check(row.title)
+                    return env.DB.prepare(
+                      'INSERT OR REPLACE INTO title_audit_rows(run,sku,asin,title,verdict,disposition,evidence,hits) VALUES(?,?,?,?,?,?,?,?)',
+                    ).bind(
+                      id,
+                      row.sku,
+                      row.asin,
+                      row.title,
+                      checked.verdict,
+                      row.disposition,
+                      row.evidence,
+                      JSON.stringify(checked.hits),
+                    )
+                  }),
+                )
             }
             return {
               count: result.numberOfResults,
@@ -156,8 +178,7 @@ export async function auditWorkflow(env: OpsBindings, id: string, step: Workflow
         if (
           (page.next && (page.next === token || !page.size || seen >= 1000)) ||
           (!page.next && seen < windowCount)
-        )
-        {
+        ) {
           // Retry only the incomplete interval in smaller pieces. Repeated SKUs upsert safely.
           if (!retry && end - start >= 2) {
             const mid = Math.floor((start + end) / 2)
@@ -196,7 +217,9 @@ export async function auditWorkflow(env: OpsBindings, id: string, step: Workflow
     })
   } catch (e) {
     if (e instanceof Error && e.name === 'WorkflowInternalError') throw e
-    await env.DB.prepare("UPDATE title_audit_runs SET status='failed',error=? WHERE id=? AND status='running'")
+    await env.DB.prepare(
+      "UPDATE title_audit_runs SET status='failed',error=? WHERE id=? AND status='running'",
+    )
       .bind(e instanceof Error ? e.message.slice(0, 240) : '巡检中断', id)
       .run()
     throw e

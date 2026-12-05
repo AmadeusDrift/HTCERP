@@ -1,6 +1,6 @@
 import { z } from 'zod'
+import { inventoryChangeQuery, parseInventoryChanges } from '../amazon/inventory-changes'
 import { acquireSlot, observeLimit } from '../amazon/request-pacing'
-import { inventoryChangeQuery,parseInventoryChanges } from '../amazon/inventory-changes'
 import { type ConnectionBindings, providerCredentials } from '../connections/credentials'
 import { PublicError } from '../contracts/errors'
 import { archiveStream } from '../storage/archive-stream'
@@ -163,7 +163,11 @@ export async function* parseReport(
         throw new Error('SOURCE_QUANTITY_INVALID')
       coverage.scopedRows++
       const fnsku = get('fnsku').trim()
-      return { sku, sellable: n === '' ? null : Number(n), ...(/^[A-Z0-9]{10}$/.test(fnsku) ? { fnsku } : {}) }
+      return {
+        sku,
+        sellable: n === '' ? null : Number(n),
+        ...(/^[A-Z0-9]{10}$/.test(fnsku) ? { fnsku } : {}),
+      }
     }
     const raw = get('status'),
       status = raw.toLowerCase()
@@ -251,7 +255,8 @@ export class SourceStore {
     if (!rows.length) return
     // The two immutable report pages have already been joined. Replaying a committed batch
     // must not rewrite it. Publish reconciles qualifications again after orders have arrived.
-    const insert = this.db.prepare(`INSERT INTO inventory_source_rows
+    const insert = this.db
+      .prepare(`INSERT INTO inventory_source_rows
       (generation,sku,channel,sellable,created_at,listing_status,listing_status_raw,creation_source,
        inventory_chunk,listings_chunk,ordered,new_listing)
       SELECT run.id,j.value->>'$.sku',CASE WHEN instr(upper(j.value->>'$.sku'),'J1T')>0 THEN 'J1T' ELSE 'JIT' END,
@@ -264,23 +269,32 @@ export class SourceStore {
       FROM inventory_source_runs run CROSS JOIN json_each(?) j
       LEFT JOIN inventory_source_qualifications q ON q.seller=run.seller AND q.sku=j.value->>'$.sku'
       WHERE run.id=? AND run.state='RUNNING'
-      ON CONFLICT(generation,sku) DO NOTHING`).bind(JSON.stringify(rows), id)
+      ON CONFLICT(generation,sku) DO NOTHING`)
+      .bind(JSON.stringify(rows), id)
     const labels = this.fnskuIndex(id, rows, false)
     if (labels) await this.db.batch([insert, labels])
     else await insert.run()
   }
   fnskuIndex(id: string, rows: SourceRow[], current: boolean) {
-    const mappings = rows.filter(row => row.fnsku)
+    const mappings = rows.filter((row) => row.fnsku)
     if (!mappings.length) return null
     if (mappings.length > 500) throw new Error('SOURCE_CHUNK_TOO_LARGE')
-    return this.db.prepare(`INSERT OR IGNORE INTO inventory_source_fnskus(generation,sku,fnsku)
+    return this.db
+      .prepare(`INSERT OR IGNORE INTO inventory_source_fnskus(generation,sku,fnsku)
       SELECT ?,json_extract(j.value,'$.sku'),json_extract(j.value,'$.fnsku')
       FROM json_each(?) j WHERE EXISTS(SELECT 1 FROM inventory_source_rows r
         WHERE r.generation=? AND r.sku=json_extract(j.value,'$.sku') COLLATE BINARY AND r.inventory_chunk IS NOT NULL)
       AND EXISTS(SELECT 1 FROM inventory_source_runs s WHERE s.id=? AND
         ((?=0 AND s.state='RUNNING') OR (?=1 AND s.state='COMPLETE'
           AND EXISTS(SELECT 1 FROM inventory_source_current c WHERE c.seller=s.seller AND c.generation=s.id))))`)
-      .bind(id,JSON.stringify(mappings.map(({sku,fnsku})=>({sku,fnsku}))),id,id,+current,+current)
+      .bind(
+        id,
+        JSON.stringify(mappings.map(({ sku, fnsku }) => ({ sku, fnsku }))),
+        id,
+        id,
+        +current,
+        +current,
+      )
   }
   async ordered(id: string, skus: string[], evidence: string) {
     const selected = [...new Set(skus.filter((s) => sourceChannel(s)))]
@@ -406,10 +420,16 @@ export async function archiveReportStream(
   sourceCharset = 'utf-8',
   contentType = 'text/tab-separated-values; charset=utf-8',
 ) {
-  await archiveStream(bucket, key, stream, {
-    httpMetadata: { contentType },
-    customMetadata: { sourceCharset, archiveCharset: 'utf-8' },
-  }, 'SOURCE_REPORT_SIZE_LIMIT')
+  await archiveStream(
+    bucket,
+    key,
+    stream,
+    {
+      httpMetadata: { contentType },
+      customMetadata: { sourceCharset, archiveCharset: 'utf-8' },
+    },
+    'SOURCE_REPORT_SIZE_LIMIT',
+  )
 }
 
 /** Honor Amazon's declared encoding. WHATWG CP1252 aliases normalize to windows-1252.
@@ -546,54 +566,62 @@ export async function inventorySourceCandidates(db: D1Database, input: unknown =
       }
     >()
   if (!current) return { generation: null, rows: [], next: null }
-  const readChannel = (channel: 'J1T' | 'JIT', afterSku: string | undefined, limit: number) => db
-    .prepare(
-      `SELECT r.sku,r.channel,r.sellable,r.created_at AS createdAt,r.listing_status AS status,r.listing_status_raw AS statusRaw,
+  const readChannel = (channel: 'J1T' | 'JIT', afterSku: string | undefined, limit: number) =>
+    db
+      .prepare(
+        `SELECT r.sku,r.channel,r.sellable,r.created_at AS createdAt,r.listing_status AS status,r.listing_status_raw AS statusRaw,
       CASE WHEN r.ordered=1 OR q.ordered_generation IS NOT NULL OR h.sku IS NOT NULL THEN 1 END AS ordered,
       CASE WHEN r.new_listing=1 OR q.new_generation IS NOT NULL THEN 1 ELSE 0 END AS newListing,
       r.stock_source AS stockSource,r.creation_source AS creationSource,COALESCE(r.ordered_evidence,q.ordered_generation,h.evidence_run) AS orderedEvidence
       FROM ${current.versioned ? 'inventory_catalog_items' : 'inventory_source_rows'} r LEFT JOIN inventory_source_qualifications q ON q.seller=? AND q.sku=r.sku
       LEFT JOIN (SELECT q.seller,q.sku,q.evidence_run FROM inventory_order_history_qualifications q JOIN inventory_order_history_runs h ON h.id=q.evidence_run AND h.seller=q.seller AND h.state='COMPLETE') h ON h.seller=? AND h.sku=r.sku
       WHERE r.generation=? AND r.channel='${channel}' ${afterSku ? 'AND r.sku>?' : ''} ORDER BY r.sku LIMIT ?`,
-    )
-    .bind(
-      current.seller,
-      current.seller,
-      current.id,
-      ...(afterSku ? [afterSku] : []),
-      limit,
-    )
-    .all<{
-      sku: string
-      channel: 'J1T' | 'JIT'
-      sellable: number | null
-      createdAt: number | null
-      status: string
-      statusRaw: string | null
-      ordered: 1 | null
-      newListing: 0 | 1
-      stockSource: string
-      creationSource: string | null
-      orderedEvidence: string | null
-    }>()
-  const after = options.after, fetchCount = options.limit + 1
-  const results = after?.channel === 'JIT' ? [] : (await readChannel('J1T', after?.sku, fetchCount)).results
+      )
+      .bind(current.seller, current.seller, current.id, ...(afterSku ? [afterSku] : []), limit)
+      .all<{
+        sku: string
+        channel: 'J1T' | 'JIT'
+        sellable: number | null
+        createdAt: number | null
+        status: string
+        statusRaw: string | null
+        ordered: 1 | null
+        newListing: 0 | 1
+        stockSource: string
+        creationSource: string | null
+        orderedEvidence: string | null
+      }>()
+  const after = options.after,
+    fetchCount = options.limit + 1
+  const results =
+    after?.channel === 'JIT' ? [] : (await readChannel('J1T', after?.sku, fetchCount)).results
   if (results.length < fetchCount) {
-    const rest = await readChannel('JIT', after?.channel === 'JIT' ? after.sku : undefined, fetchCount - results.length)
+    const rest = await readChannel(
+      'JIT',
+      after?.channel === 'JIT' ? after.sku : undefined,
+      fetchCount - results.length,
+    )
     results.push(...rest.results)
   }
   const page = results.slice(0, options.limit)
   const targetFive = await fiveUnitNewListings(
     db,
     current.seller,
-    page.filter((row) => !row.ordered && row.sellable !== null && row.sellable < 5).map((row) => row.sku),
+    page
+      .filter((row) => !row.ordered && row.sellable !== null && row.sellable < 5)
+      .map((row) => row.sku),
   )
   const more = results.length > options.limit,
     rows = page.map((row) => {
       const value = { ...row, ordered: row.ordered === 1 ? true : null, newListing: !!row.newListing }
       return {
         ...value,
-        ...sourceDecision(value, current.activated_at, current.started_at, targetFive.has(row.sku) ? 5 : 2),
+        ...sourceDecision(
+          value,
+          current.activated_at,
+          current.started_at,
+          targetFive.has(row.sku) ? 5 : 2,
+        ),
         generation: current.id,
         observedAt: current.started_at,
         inventoryReport: current.inventory_report,
@@ -734,7 +762,9 @@ export class AmazonSourceClient {
     }
   }
   async inventoryChanges(from: number, nextToken?: string) {
-    return parseInventoryChanges(await this.json('summaries?' + inventoryChangeQuery(from,nextToken), undefined, 'stock-delta'))
+    return parseInventoryChanges(
+      await this.json('summaries?' + inventoryChangeQuery(from, nextToken), undefined, 'stock-delta'),
+    )
   }
   async poll(id: string) {
     const r = await this.json('reports/' + encodeURIComponent(id))

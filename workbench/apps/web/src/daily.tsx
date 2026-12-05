@@ -70,7 +70,11 @@ function DailySummary({ admin }: { admin: boolean }) {
         title="选品日报"
         desc="查看当天筛出的商品、AI 的跟进建议和每件商品的理由。"
       >
-        {admin && <PageLink className="btn" href="/daily?view=preview">管理员日报档案</PageLink>}
+        {admin && (
+          <PageLink className="btn" href="/daily?view=preview">
+            管理员日报档案
+          </PageLink>
+        )}
         <label className="daily-date">
           报告日期
           <input
@@ -137,7 +141,8 @@ function DailySummary({ admin }: { admin: boolean }) {
                 <strong>{reportStatus(report.summary)}</strong>
                 <p>
                   按发现任务创建时的北京时间归日，包含成员自定义的在线发现任务。同一商品每天列一次，商品信息取最近一次入选。
-                  每份明确推荐的单品报告计一次，多个任务复用同一报告只计一次。独立推荐越多越靠前，达到 3 次标记为「优先考虑」。
+                  每份明确推荐的单品报告计一次，多个任务复用同一报告只计一次。独立推荐越多越靠前，达到 3
+                  次标记为「优先考虑」。
                 </p>
               </div>
               {!!report.summary.selected && (
@@ -196,7 +201,9 @@ function DailySummary({ admin }: { admin: boolean }) {
                                 {outcomeLabels[item.outcome]}
                               </Badge>
                               <small>独立推荐 {amount(item.independentRecommendations)} 次</small>
-                              {item.independentRecommendations >= 3 && <Badge tone="amber">优先考虑</Badge>}
+                              {item.independentRecommendations >= 3 && (
+                                <Badge tone="amber">优先考虑</Badge>
+                              )}
                               {item.reason && <p className="daily-reason">{item.reason}</p>}
                               {item.researchStatus && ['pending', 'triage'].includes(item.outcome) && (
                                 <small>
@@ -209,9 +216,12 @@ function DailySummary({ admin }: { admin: boolean }) {
                               <small>当日入选 {amount(item.occurrences)} 次</small>
                               {item.researchId && (
                                 <PageLink href={taskUrl(item.researchId)}>
-                                  {item.researchDiscoveryId && item.researchDiscoveryId !== item.discoveryId
+                                  {item.researchDiscoveryId &&
+                                  item.researchDiscoveryId !== item.discoveryId
                                     ? '较早入选的研究'
-                                    : item.reused ? '复用的研究' : '单品研究'}
+                                    : item.reused
+                                      ? '复用的研究'
+                                      : '单品研究'}
                                 </PageLink>
                               )}
                             </td>

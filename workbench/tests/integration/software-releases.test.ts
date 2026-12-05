@@ -43,12 +43,22 @@ function releases({
     }
     if (url === miandanBase + 'latest.json') {
       return miandanVersion
-        ? Response.json({ product: 'label-workbench', version: miandanVersion, sha256: 'a'.repeat(64), size: 330605616, packageType: miandanPackageType })
+        ? Response.json({
+            product: 'label-workbench',
+            version: miandanVersion,
+            sha256: 'a'.repeat(64),
+            size: 330605616,
+            packageType: miandanPackageType,
+          })
         : new Response(null, { status: 404 })
     }
     if (init.method === 'HEAD' && [taotuFile, yuntuBase + file, miandanFile].includes(url)) {
       return new Response(null, {
-        headers: { 'content-length': String(url === taotuFile ? 195147519 : url === miandanFile ? 330605616 : size) },
+        headers: {
+          'content-length': String(
+            url === taotuFile ? 195147519 : url === miandanFile ? 330605616 : size,
+          ),
+        },
       })
     }
     throw new Error('Unexpected release request: ' + url)

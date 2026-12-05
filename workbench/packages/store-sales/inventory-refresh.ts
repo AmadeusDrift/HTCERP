@@ -1,5 +1,5 @@
-import { requestU2Report, forgetInventoryReport } from '../inventory-sync/shared-inventory-report'
 import type { WorkflowStep } from 'cloudflare:workers'
+import { forgetInventoryReport, requestU2Report } from '../inventory-sync/shared-inventory-report'
 import { AmazonSourceClient, sourceConnection, sourceMarket } from '../inventory-sync/source'
 import { u2InventorySeller } from '../inventory-sync/stock-cache'
 import type { OpsBindings } from '../operations/model'
@@ -56,20 +56,28 @@ export async function scheduleRollingInventory(env: OpsBindings, tick: number) {
     return
   }
   const revisionKey = identity.revision.slice(0, 24)
-  const morningRetry = rollingPrefix + 'morning-retry-' + Math.floor(tick / 86_400_000) + '-' + revisionKey
+  const morningRetry =
+    rollingPrefix + 'morning-retry-' + Math.floor(tick / 86_400_000) + '-' + revisionKey
   let id = rollingPrefix + Math.floor(tick / refreshInterval) + '-' + revisionKey
   let previousRequest = latest?.requested_at
   if (latest?.id === morningRetry && tick - Date.parse(latest.requested_at) < refreshInterval) {
-    const normal = await db.prepare(`SELECT requested_at FROM ${rollingTable}
+    const normal = await db
+      .prepare(`SELECT requested_at FROM ${rollingTable}
       WHERE seller=? AND revision=? AND id<>? ORDER BY requested_at DESC LIMIT 1`)
-      .bind(identity.seller, identity.revision, morningRetry).first<{ requested_at: string }>()
+      .bind(identity.seller, identity.revision, morningRetry)
+      .first<{ requested_at: string }>()
     previousRequest = normal?.requested_at ?? previousRequest
   }
   if (latest && previousRequest && tick - Date.parse(previousRequest) < refreshInterval) {
     // One early replacement leaves time for Amazon to finish before 09:10 Hong Kong.
     const utcMinute = Math.floor(tick / 60_000) % 1440
-    if (utcMinute > 35 || latest.state !== 'failed' || latest.id === morningRetry ||
-        tick - Date.parse(latest.requested_at) < 15 * 60_000) return
+    if (
+      utcMinute > 35 ||
+      latest.state !== 'failed' ||
+      latest.id === morningRetry ||
+      tick - Date.parse(latest.requested_at) < 15 * 60_000
+    )
+      return
     id = morningRetry
   }
   const result = await db
@@ -122,20 +130,30 @@ export async function inventoryReportWorkflow(env: OpsBindings, step: WorkflowSt
     })
     if (run.state === 'complete') return
     const client = new AmazonSourceClient(env, undefined, run)
-    const saved: string | {id:string;requestedAt:number} = await step.do('inventory-export-request', retry, () =>
-      requestU2Report(db,table,id,run,sourceMarket,()=>client.create('inventory')))
+    const saved: string | { id: string; requestedAt: number } = await step.do(
+      'inventory-export-request',
+      retry,
+      () => requestU2Report(db, table, id, run, sourceMarket, () => client.create('inventory')),
+    )
     // Workflows already in flight can replay a string from the old request step.
     const report = typeof saved === 'string' ? saved : saved.id
     const upstreamRequest = typeof saved === 'string' ? Date.parse(run.requested_at) : saved.requestedAt
-    const forget = () => step.do('inventory-export-forget',retry,()=>forgetInventoryReport(db,run,sourceMarket,report))
+    const forget = () =>
+      step.do('inventory-export-forget', retry, () =>
+        forgetInventoryReport(db, run, sourceMarket, report),
+      )
     let result: Awaited<ReturnType<AmazonSourceClient['poll']>> | undefined
     for (let attempt = 0; attempt <= 240; attempt++) {
       const checked = await step.do('inventory-export-check-' + attempt, retry, async () => ({
-        ...await client.poll(report), checkedAt: Date.now(),
+        ...(await client.poll(report)),
+        checkedAt: Date.now(),
       }))
       result = checked
       if (checked.status === 'DONE') break
-      if (!['IN_QUEUE', 'IN_PROGRESS'].includes(checked.status)) { await forget(); throw Error('U2_INVENTORY_REPORT_FAILED') }
+      if (!['IN_QUEUE', 'IN_PROGRESS'].includes(checked.status)) {
+        await forget()
+        throw Error('U2_INVENTORY_REPORT_FAILED')
+      }
       // Older in-flight workflows can replay checks from the original one-minute schedule.
       const checkedAt = checked.checkedAt ?? upstreamRequest + attempt * 60_000
       const remaining = upstreamRequest + 4 * 60 * 60_000 - checkedAt
@@ -145,11 +163,16 @@ export async function inventoryReportWorkflow(env: OpsBindings, step: WorkflowSt
       const minutes = attempt === 0 || nearMorningDeadline ? 1 : 5
       await step.sleep('inventory-export-wait-' + attempt, Math.min(remaining, minutes * 60_000))
     }
-    if (result?.status !== 'DONE' || !result.documentId) { await forget(); throw Error('U2_INVENTORY_REPORT_NOT_READY') }
+    if (result?.status !== 'DONE' || !result.documentId) {
+      await forget()
+      throw Error('U2_INVENTORY_REPORT_NOT_READY')
+    }
     const { documentId, sourceAt } = result
     const created = sourceAt ? Date.parse(sourceAt) : NaN
-    if (!sourceAt || !Number.isFinite(created) || created < upstreamRequest - 1000)
-      { await forget(); throw Error('U2_INVENTORY_REPORT_PRECEDES_REQUEST') }
+    if (!sourceAt || !Number.isFinite(created) || created < upstreamRequest - 1000) {
+      await forget()
+      throw Error('U2_INVENTORY_REPORT_PRECEDES_REQUEST')
+    }
     const rawKey = rawInventoryRefreshFile(id)
     await step.do('inventory-export-archive', { ...retry, timeout: '5 minutes' }, async () => {
       await client.download(documentId, env.ARCHIVE, rawKey)
