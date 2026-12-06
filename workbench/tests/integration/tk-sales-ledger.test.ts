@@ -159,6 +159,7 @@ it('loads seeded Excel history, merges synced multi-category orders, renders 4 P
                 items: [
                   { sku: 'TIN-1', name: '铝板画横版20*30CM', specification: '20x30cm', quantity: 5 },
                   { sku: 'BRASS-1', name: '复古黄铜小摆件', specification: '黄铜', quantity: 2 },
+                  { sku: 'OTHER-1', name: '水晶挂饰（测试新品）', specification: '10cm', quantity: 3 },
                 ],
               },
             ],
@@ -200,7 +201,7 @@ it('loads seeded Excel history, merges synced multi-category orders, renders 4 P
       expect(createHash('md5').update(raw).digest('hex')).toBe(msg.image?.md5)
     }
 
-    // Verify synced day inherited Xizu tin unit profit (8 yuan) automatically!
+    // Verify synced day inherited Xizu tin unit profit (8 yuan) automatically and recorded other products in column + remark!
     const updated = await buildTkWorkbook(bindings.DB, { windowDays: 14, endDay: '2026-12-04' })
     const xizuDec3 = updated.shops.xizu.rows.find((r) => r.day === '2026-12-03')
     expect(xizuDec3).toMatchObject({
@@ -211,10 +212,26 @@ it('loads seeded Excel history, merges synced multi-category orders, renders 4 P
       tinProfitInherited: true,
       tinProfit: 40,
       secQty: 2,
-      totalUnits: 7,
+      otherQty: 3,
+      totalUnits: 10,
+      autoOtherRemark: '其他：水晶挂饰（测试新品）×3',
+      remark: '其他：水晶挂饰（测试新品）×3',
+    })
+    const summaryDec3 = updated.summary.rows.find((r) => r.day === '2026-12-03')
+    expect(summaryDec3).toMatchObject({
+      otherQty: 3,
+      totalUnits: 11,
+      autoOtherRemark: '其他：水晶挂饰（测试新品）×3',
+      remark: '其他：水晶挂饰（测试新品）×3',
     })
     const zhiweDec3 = updated.shops.zhiwe.rows.find((r) => r.day === '2026-12-03')
-    expect(zhiweDec3).toMatchObject({ source: 'synced', orders: 1, secQty: 1, totalUnits: 1 })
+    expect(zhiweDec3).toMatchObject({
+      source: 'synced',
+      orders: 1,
+      secQty: 1,
+      otherQty: 0,
+      totalUnits: 1,
+    })
 
     // 5. Verify PNG endpoint & Excel round-trip
     for (const sheet of ['summary', 'xizu', 'zhiwe', 'hufa'] as const) {

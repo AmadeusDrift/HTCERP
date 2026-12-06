@@ -89,18 +89,28 @@ const unknownName = (sku: string) =>
   `待确认品名（${[...sku.replace(/\s+/g, ' ')].slice(0, 160).join('')}）`
 type ProductOwner = { prefix: string; owner: string }
 const matchesProduct = (sku: string, prefix: string) => sku === prefix || sku.startsWith(prefix + '-')
+const skuMatchKeys = (sku: string) => {
+  const key = sku.toUpperCase()
+  return key.startsWith('H4') && key.length > 2 ? [key, 'HU' + key.slice(2)] : [key]
+}
 
 export function cTeamProductName(sku: string) {
-  const key = sku.toUpperCase()
-  if (key === 'HUC.TCGJ-JIT-00241') return '圆形陶瓷挂件'
-  return productNames.find(([prefix]) => matchesProduct(key, prefix))?.[1]
+  for (const key of skuMatchKeys(sku)) {
+    if (key === 'HUC.TCGJ-JIT-00241') return '圆形陶瓷挂件'
+    const matched = productNames.find(([prefix]) => matchesProduct(key, prefix))?.[1]
+    if (matched) return matched
+  }
+  return undefined
 }
 
 export function jimeiProductName(sku: string) {
-  const key = sku.toUpperCase()
-  if (key.startsWith('HUJM.PD')) return '皮带'
-  if (key.startsWith('HUJM.XXYSK001-SILVER-')) return '心形钥匙扣（银色）'
-  return jimeiProductNames.get(key.split('-', 1)[0])
+  for (const key of skuMatchKeys(sku)) {
+    if (key.startsWith('HUJM.PD')) return '皮带'
+    if (key.startsWith('HUJM.XXYSK001-SILVER-')) return '心形钥匙扣（银色）'
+    const matched = jimeiProductNames.get(key.split('-', 1)[0])
+    if (matched) return matched
+  }
+  return undefined
 }
 
 export async function cSalesOwners(db: D1Database) {
@@ -112,15 +122,19 @@ export async function cSalesOwners(db: D1Database) {
 }
 
 export function cSalesOwner(sku: string, rules: readonly ProductOwner[]) {
-  const key = sku.toUpperCase()
-  return rules.find(({ prefix }) => matchesProduct(key, prefix))?.owner
+  for (const key of skuMatchKeys(sku)) {
+    const owner = rules.find(({ prefix }) => matchesProduct(key, prefix))?.owner
+    if (owner) return owner
+  }
+  return undefined
 }
 
 export function cSalesProductName(sku: string) {
-  const key = sku.toUpperCase()
-  return (
-    specialtyProductNames.find(([prefix]) => key.startsWith(prefix + '-'))?.[1] ?? cTeamProductName(sku)
-  )
+  for (const key of skuMatchKeys(sku)) {
+    const matched = specialtyProductNames.find(([prefix]) => key.startsWith(prefix + '-'))?.[1]
+    if (matched) return matched
+  }
+  return cTeamProductName(sku)
 }
 
 export async function renderCTeamSales(db: D1Database, report: DailySalesReport, trial = false) {

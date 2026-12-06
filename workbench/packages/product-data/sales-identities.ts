@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { PublicError } from '../contracts/errors'
 import { marketplace } from '../weekly-feedback/model'
+import { resolveInheritedU2Seller } from '../weekly-feedback/owner-rules'
 import { isSkuInProductCode } from './sku'
 
 export type SalesProductIdentity = { code: string; name: string }
@@ -116,22 +117,55 @@ export async function readSalesProductIdentities(
 ) {
   if (!skus.length) return new Map<string, SalesProductIdentity>()
   const keys = [...new Set(skus.map(normalize))]
-  const { results } = await db
-    .prepare(`SELECT l.match_kind AS kind,l.pattern,p.code,p.name
-    FROM product_sales_sku_links l JOIN product_sales_products p
-      ON p.seller=l.seller AND p.marketplace=l.marketplace AND p.code=l.product_code
-    WHERE l.seller=? AND l.marketplace=? AND (l.match_kind='prefix' OR l.pattern IN (SELECT value FROM json_each(?)))
-    ORDER BY length(l.pattern) DESC,l.pattern`)
-    .bind(seller, marketplace, JSON.stringify(keys))
-    .all<ProductLink>()
+  const loadLinks = async (targetSeller: string, lookupKeys: string[]) =>
+    (
+      await db
+        .prepare(`SELECT l.match_kind AS kind,l.pattern,p.code,p.name
+      FROM product_sales_sku_links l JOIN product_sales_products p
+        ON p.seller=l.seller AND p.marketplace=l.marketplace AND p.code=l.product_code
+      WHERE l.seller=? AND l.marketplace=? AND (l.match_kind='prefix' OR l.pattern IN (SELECT value FROM json_each(?)))
+      ORDER BY length(l.pattern) DESC,l.pattern`)
+        .bind(targetSeller, marketplace, JSON.stringify(lookupKeys))
+        .all<ProductLink>()
+    ).results
+
+  const [results, u2Seller] = await Promise.all([
+    loadLinks(seller, keys),
+    resolveInheritedU2Seller(db, seller),
+  ])
+  const inheritedKeys = u2Seller
+    ? [
+        ...new Set(
+          keys.flatMap((key) =>
+            key.startsWith('H4') && key.length > 2 ? [key, 'HU' + key.slice(2)] : [key],
+          ),
+        ),
+      ]
+    : []
+  const inheritedResults = u2Seller ? await loadLinks(u2Seller, inheritedKeys) : []
+
   const exact = new Map(
     results.filter((link) => link.kind === 'sku').map((link) => [link.pattern, link]),
   )
   const prefixes = results.filter((link) => link.kind === 'prefix')
+  const inheritedExact = new Map(
+    inheritedResults.filter((link) => link.kind === 'sku').map((link) => [link.pattern, link]),
+  )
+  const inheritedPrefixes = inheritedResults.filter((link) => link.kind === 'prefix')
   const matched = new Map<string, SalesProductIdentity>()
   for (const sku of skus) {
     const key = normalize(sku)
-    const product = exact.get(key) ?? prefixes.find((link) => isSkuInProductCode(key, link.pattern))
+    const huKey = key.startsWith('H4') && key.length > 2 ? 'HU' + key.slice(2) : null
+    const product =
+      exact.get(key) ??
+      prefixes.find((link) => isSkuInProductCode(key, link.pattern)) ??
+      inheritedExact.get(key) ??
+      (huKey ? inheritedExact.get(huKey) : undefined) ??
+      inheritedPrefixes.find(
+        (link) =>
+          isSkuInProductCode(key, link.pattern) ||
+          (huKey !== null && isSkuInProductCode(huKey, link.pattern)),
+      )
     if (product) {
       matched.set(sku, { code: product.code, name: product.name })
     } else {

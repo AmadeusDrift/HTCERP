@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { PublicError } from '../contracts/errors'
 import { marketplace } from '../weekly-feedback/model'
+import { deriveU4SkuPattern, resolveInheritedU2Seller } from '../weekly-feedback/owner-rules'
 
 export type SkuTeamPrefix = { prefix: string; team: 'a' | 'b' | 'c' }
 export type SalesSkuTeamChange = SkuTeamPrefix & { previousTeam?: SkuTeamPrefix['team'] }
@@ -17,12 +18,29 @@ export function individualSalesOperator(operator: string | null | undefined) {
 }
 
 export async function salesSkuTeamPrefixes(db: D1Database, seller: string) {
-  const { results } = await db
+  const { results: own } = await db
     .prepare(`SELECT prefix,team FROM sku_team_prefixes
     WHERE seller=? AND marketplace=? ORDER BY length(prefix) DESC,prefix`)
     .bind(seller, marketplace)
     .all<SkuTeamPrefix>()
-  return results
+  const u2Seller = await resolveInheritedU2Seller(db, seller)
+  if (!u2Seller) return own
+
+  const { results: inherited } = await db
+    .prepare(`SELECT prefix,team FROM sku_team_prefixes
+    WHERE seller=? AND marketplace=? ORDER BY length(prefix) DESC,prefix`)
+    .bind(u2Seller, marketplace)
+    .all<SkuTeamPrefix>()
+  const byPrefix = new Map(own.map((row) => [row.prefix.toUpperCase(), row]))
+  for (const row of inherited) {
+    const h4 = deriveU4SkuPattern(row.prefix)
+    if (h4 && !byPrefix.has(h4)) byPrefix.set(h4, { prefix: h4, team: row.team })
+    const upper = row.prefix.toUpperCase()
+    if (!byPrefix.has(upper)) byPrefix.set(upper, row)
+  }
+  return [...byPrefix.values()].sort(
+    (a, b) => b.prefix.length - a.prefix.length || a.prefix.localeCompare(b.prefix),
+  )
 }
 
 export function matchSkuTeam(sku: string, prefixes: readonly SkuTeamPrefix[]) {

@@ -77,6 +77,8 @@ export interface TkShopDayRow {
   dayProfit: number | null
   monthProfit: number | null
   cumProfit: number | null
+  manualRemark: string | null
+  autoOtherRemark: string | null
   remark: string | null
 }
 
@@ -89,6 +91,7 @@ export interface TkShopTotals {
   secQty: number
   secAvgProfit: number | null
   secProfit: number
+  otherQty: number
   dayProfit: number
   cumProfit: number
 }
@@ -119,9 +122,12 @@ export interface TkSummaryDayRow {
   clockQty: number | null
   clockAvgProfit: number | null
   clockProfit: number | null
+  otherQty: number | null
   dayProfit: number | null
   monthProfit: number | null
   cumProfit: number | null
+  manualRemark: string | null
+  autoOtherRemark: string | null
   remark: string | null
 }
 
@@ -137,6 +143,7 @@ export interface TkSummaryTotals {
   clockQty: number
   clockAvgProfit: number | null
   clockProfit: number
+  otherQty: number
   dayProfit: number
   cumProfit: number
 }
@@ -244,6 +251,34 @@ interface SyncedDayAgg {
   brass: number
   clock: number
   other: number
+  otherItems: Map<string, number>
+  brassItems: Map<string, number>
+  clockItems: Map<string, number>
+}
+
+function addItemCount(map: Map<string, number>, rawName: string, qty: number) {
+  const name = rawName.replace(/\s+/g, ' ').trim() || '未命名商品'
+  map.set(name, (map.get(name) ?? 0) + qty)
+}
+
+function shortOtherName(name: string, maxLen = 40): string {
+  const clean = name.replace(/\s+/g, ' ').trim()
+  return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean
+}
+
+function formatOtherRemark(items: ReadonlyMap<string, number>): string | null {
+  if (!items.size) return null
+  const parts = [...items.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([name, qty]) => `${shortOtherName(name)}×${qty}`)
+  return `其他：${parts.join('、')}`
+}
+
+function combineRemarks(manualRemark: string | null, autoOtherRemark: string | null): string | null {
+  const manual = manualRemark?.trim() || null
+  const auto = autoOtherRemark?.trim() || null
+  if (manual && auto) return `${manual}；${auto}`
+  return manual ?? auto ?? null
 }
 
 function computeShopTotals(rows: TkShopDayRow[], cumProfitOverride?: number): TkShopTotals {
@@ -253,6 +288,7 @@ function computeShopTotals(rows: TkShopDayRow[], cumProfitOverride?: number): Tk
   let tinProfit = 0
   let secQty = 0
   let secProfit = 0
+  let otherQty = 0
   let dayProfit = 0
   for (const row of rows) {
     orders += row.orders ?? 0
@@ -261,6 +297,7 @@ function computeShopTotals(rows: TkShopDayRow[], cumProfitOverride?: number): Tk
     tinProfit += row.tinProfit ?? 0
     secQty += row.secQty ?? 0
     secProfit += row.secProfit ?? 0
+    otherQty += row.otherQty ?? 0
     dayProfit += row.dayProfit ?? 0
   }
   tinProfit = round2(tinProfit)
@@ -275,6 +312,7 @@ function computeShopTotals(rows: TkShopDayRow[], cumProfitOverride?: number): Tk
     secQty,
     secAvgProfit: secQty > 0 ? round2(secProfit / secQty) : null,
     secProfit,
+    otherQty,
     dayProfit,
     cumProfit: cumProfitOverride ?? dayProfit,
   }
@@ -289,6 +327,7 @@ function computeSummaryTotals(rows: TkSummaryDayRow[], cumProfitOverride?: numbe
   let brassProfit = 0
   let clockQty = 0
   let clockProfit = 0
+  let otherQty = 0
   let dayProfit = 0
   for (const row of rows) {
     orders += row.orders ?? 0
@@ -299,6 +338,7 @@ function computeSummaryTotals(rows: TkSummaryDayRow[], cumProfitOverride?: numbe
     brassProfit += row.brassProfit ?? 0
     clockQty += row.clockQty ?? 0
     clockProfit += row.clockProfit ?? 0
+    otherQty += row.otherQty ?? 0
     dayProfit += row.dayProfit ?? 0
   }
   tinProfit = round2(tinProfit)
@@ -317,6 +357,7 @@ function computeSummaryTotals(rows: TkSummaryDayRow[], cumProfitOverride?: numbe
     clockQty,
     clockAvgProfit: clockQty > 0 ? round2(clockProfit / clockQty) : null,
     clockProfit,
+    otherQty,
     dayProfit,
     cumProfit: cumProfitOverride ?? dayProfit,
   }
@@ -391,7 +432,16 @@ export async function buildTkWorkbook(
     if (!minDay || row.order_day < minDay) minDay = row.order_day
     if (!maxOrderDay || row.order_day > maxOrderDay) maxOrderDay = row.order_day
     const key = `${row.shop}|${row.order_day}`
-    const agg = syncedByShopDay.get(key) ?? { orders: 0, tin: 0, brass: 0, clock: 0, other: 0 }
+    const agg = syncedByShopDay.get(key) ?? {
+      orders: 0,
+      tin: 0,
+      brass: 0,
+      clock: 0,
+      other: 0,
+      otherItems: new Map<string, number>(),
+      brassItems: new Map<string, number>(),
+      clockItems: new Map<string, number>(),
+    }
     agg.orders++
     let items: TkOrderItem[] = []
     try {
@@ -403,10 +453,15 @@ export async function buildTkWorkbook(
       const cat = classifyTkItem(item)
       agg[cat] += item.quantity
       if (cat === 'other') {
+        addItemCount(agg.otherItems, item.name, item.quantity)
         const uk = `${row.shop}|${item.name}`
         const existing = unmatchedMap.get(uk)
         if (existing) existing.count += item.quantity
         else unmatchedMap.set(uk, { shop: row.shop, name: item.name, count: item.quantity })
+      } else if (cat === 'brass') {
+        addItemCount(agg.brassItems, item.name, item.quantity)
+      } else if (cat === 'clock') {
+        addItemCount(agg.clockItems, item.name, item.quantity)
       }
     }
     syncedByShopDay.set(key, agg)
@@ -485,6 +540,7 @@ export async function buildTkWorkbook(
       let tinQty: number | null = null
       let secQty: number | null = null
       let otherQty = 0
+      const dayOtherItems = new Map<string, number>()
       let tinUnitProfit: number | null = manual?.tin_unit_profit ?? null
       let secUnitProfit: number | null = explicitSecProfit
       let tinProfitInherited = false
@@ -503,6 +559,11 @@ export async function buildTkWorkbook(
         otherQty =
           (synced?.other ?? 0) +
           (meta.secondary === 'brass' ? (synced?.clock ?? 0) : (synced?.brass ?? 0))
+        if (synced) {
+          for (const [name, qty] of synced.otherItems) addItemCount(dayOtherItems, name, qty)
+          const extraSecItems = meta.secondary === 'brass' ? synced.clockItems : synced.brassItems
+          for (const [name, qty] of extraSecItems) addItemCount(dayOtherItems, name, qty)
+        }
         if (tinUnitProfit === null && carriedTinProfit !== null) {
           tinUnitProfit = carriedTinProfit
           tinProfitInherited = true
@@ -524,6 +585,8 @@ export async function buildTkWorkbook(
         cumProfit = round2(cumProfit + dayProfit)
       }
 
+      const manualRemark = manual?.remark?.trim() || null
+      const autoOtherRemark = formatOtherRemark(dayOtherItems)
       allRows.push({
         day,
         source,
@@ -541,7 +604,9 @@ export async function buildTkWorkbook(
         dayProfit,
         monthProfit: hasData ? monthProfit : null,
         cumProfit: hasData ? cumProfit : null,
-        remark: manual?.remark ?? null,
+        manualRemark,
+        autoOtherRemark,
+        remark: combineRemarks(manualRemark, autoOtherRemark),
       })
     }
 
@@ -604,6 +669,18 @@ export async function buildTkWorkbook(
     const totalUnits = hasData ? (tinQty ?? 0) + (brassQty ?? 0) + (clockQty ?? 0) + extraOther : null
     const dayProfit = hasData ? round2((tinProfit ?? 0) + (brassProfit ?? 0) + (clockProfit ?? 0)) : null
 
+    const summaryOtherItems = new Map<string, number>()
+    for (const meta of tkShopMetas) {
+      const synced = syncedByShopDay.get(`${meta.shop}|${day}`)
+      const shopRow = shopSheets[meta.id].allRows[i]
+      if (!synced || shopRow.source !== 'synced') continue
+      for (const [name, qty] of synced.otherItems) addItemCount(summaryOtherItems, name, qty)
+      const extraSecItems = meta.secondary === 'brass' ? synced.clockItems : synced.brassItems
+      for (const [name, qty] of extraSecItems) addItemCount(summaryOtherItems, name, qty)
+    }
+    const summaryManualRemark = summaryRemarkByDay.get(day)?.trim() || null
+    const summaryAutoOtherRemark = formatOtherRemark(summaryOtherItems)
+
     if (dayProfit !== null) {
       sumMonthProfit = round2(sumMonthProfit + dayProfit)
       sumCumProfit = round2(sumCumProfit + dayProfit)
@@ -623,10 +700,13 @@ export async function buildTkWorkbook(
       clockQty,
       clockAvgProfit,
       clockProfit,
+      otherQty: hasData ? extraOther : null,
       dayProfit,
       monthProfit: hasData ? sumMonthProfit : null,
       cumProfit: hasData ? sumCumProfit : null,
-      remark: summaryRemarkByDay.get(day) ?? null,
+      manualRemark: summaryManualRemark,
+      autoOtherRemark: summaryAutoOtherRemark,
+      remark: combineRemarks(summaryManualRemark, summaryAutoOtherRemark),
     })
   }
 

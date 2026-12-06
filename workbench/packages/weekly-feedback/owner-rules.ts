@@ -43,8 +43,38 @@ type OwnerRule = {
   active: number
 }
 
+const defaultU2Seller = 'A39SUWL7QNLD9M'
+
+export async function resolveInheritedU2Seller(db: D1Database, seller: string): Promise<string | null> {
+  try {
+    const isU4 = await db
+      .prepare(`SELECT 1 FROM remote_amazon_u4 u
+        WHERE u.seller=? AND NOT EXISTS(SELECT 1 FROM title_audit_store s WHERE s.singleton=1 AND s.seller=u.seller)
+        UNION ALL
+        SELECT 1 FROM remote_amazon_devices d
+        WHERE d.shop='U4' AND d.seller=? AND NOT EXISTS(SELECT 1 FROM title_audit_store s WHERE s.singleton=1 AND s.seller=d.seller)
+        LIMIT 1`)
+      .bind(seller, seller)
+      .first()
+    if (!isU4) return null
+    const direct = await db
+      .prepare('SELECT seller FROM title_audit_store WHERE singleton=1 AND seller<>? LIMIT 1')
+      .bind(seller)
+      .first<{ seller: string }>()
+    if (direct?.seller) return direct.seller
+    return seller !== defaultU2Seller ? defaultU2Seller : null
+  } catch {
+    return null
+  }
+}
+
+export function deriveU4SkuPattern(pattern: string): string | null {
+  const upper = pattern.toUpperCase()
+  return upper.startsWith('HU') && upper.length > 2 ? 'H4' + upper.slice(2) : null
+}
+
 export async function feedbackOwnerRules(db: D1Database, seller: string) {
-  return (
+  const own = (
     await db
       .prepare(`SELECT r.*, a.active AND a.role IN ('operator','admin') active
     FROM weekly_feedback_owner_rules r JOIN accounts a ON a.id=r.account_id
@@ -55,6 +85,42 @@ export async function feedbackOwnerRules(db: D1Database, seller: string) {
       .bind(seller, marketplace)
       .all<OwnerRule>()
   ).results
+  const u2Seller = await resolveInheritedU2Seller(db, seller)
+  if (!u2Seller) return own
+
+  const [inherited, ownCPrefixes] = await Promise.all([
+    db
+      .prepare(`SELECT r.*, a.active AND a.role IN ('operator','admin') active
+      FROM weekly_feedback_owner_rules r JOIN accounts a ON a.id=r.account_id
+      WHERE r.seller=? AND r.marketplace=?
+      AND NOT EXISTS(SELECT 1 FROM sku_team_prefixes t
+        WHERE t.seller=r.seller AND t.marketplace=r.marketplace AND t.prefix=r.pattern AND t.team='c' AND r.match_type='prefix')
+      ORDER BY r.priority`)
+      .bind(u2Seller, marketplace)
+      .all<OwnerRule>(),
+    db
+      .prepare(`SELECT prefix FROM sku_team_prefixes WHERE seller=? AND marketplace=? AND team='c'`)
+      .bind(seller, marketplace)
+      .all<{ prefix: string }>(),
+  ])
+  const blockedC = new Set(ownCPrefixes.results.map((row) => row.prefix.toUpperCase()))
+  const seen = new Set(own.map((rule) => `${rule.match_type}|${rule.pattern.toUpperCase()}`))
+  const merged = [...own]
+  const pushRule = (rule: OwnerRule, pattern: string) => {
+    const key = `${rule.match_type}|${pattern.toUpperCase()}`
+    if (seen.has(key)) return
+    if (rule.match_type === 'prefix' && blockedC.has(pattern.toUpperCase())) return
+    seen.add(key)
+    merged.push({ ...rule, pattern })
+  }
+  for (const rule of inherited.results) {
+    if (rule.match_type !== 'contains_suffix') {
+      const h4Pattern = deriveU4SkuPattern(rule.pattern)
+      if (h4Pattern) pushRule(rule, h4Pattern)
+    }
+    pushRule(rule, rule.pattern)
+  }
+  return merged.sort((a, b) => a.priority - b.priority || a.pattern.localeCompare(b.pattern))
 }
 
 export function matchFeedbackOwner(sku: string, rules: OwnerRule[]) {

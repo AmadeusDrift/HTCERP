@@ -142,6 +142,7 @@ function buildSummarySpec(workbook: TkWorkbook): TableVisualSpec {
     { width: 58, label: '件数', subLabel: '(件)', align: 'right' },
     { width: 68, label: '单件均利', subLabel: '(元)', align: 'right', isMoney: true },
     { width: 76, label: '总利润', subLabel: '(元)', align: 'right', bg: COLORS.calcCell, isMoney: true },
+    { width: 60, label: '件数', subLabel: '(件)', align: 'right' },
     {
       width: 84,
       label: '单日总利润',
@@ -169,13 +170,14 @@ function buildSummarySpec(workbook: TkWorkbook): TableVisualSpec {
       bold: true,
       isMoney: true,
     },
-    { width: 170, label: '备注', align: 'left' },
+    { width: 210, label: '备注', align: 'left' },
   ]
   const groups: GroupHeaderDef[] = [
     { span: 3, label: '每日基础数据（自动汇总）', bg: COLORS.groupDarkBg, color: COLORS.groupDarkText },
     { span: 3, label: '铁皮画', bg: COLORS.groupTinBg, color: COLORS.groupLightText },
     { span: 3, label: '黄铜', bg: COLORS.groupSecBg, color: COLORS.groupLightText },
     { span: 3, label: '挂钟', bg: COLORS.groupTinBg, color: COLORS.groupLightText },
+    { span: 1, label: '其他产品', bg: COLORS.groupSecBg, color: COLORS.groupLightText },
     {
       span: 3,
       label: '利润统计（自动计算 · 元）',
@@ -198,10 +200,11 @@ function buildSummarySpec(workbook: TkWorkbook): TableVisualSpec {
     { text: fmtInt(row.clockQty) },
     { text: fmtMoney(row.clockAvgProfit), color: moneyColor(row.clockAvgProfit) },
     { text: fmtMoney(row.clockProfit), color: moneyColor(row.clockProfit) },
+    { text: fmtInt(row.otherQty) },
     { text: fmtMoney(row.dayProfit), color: moneyColor(row.dayProfit) },
     { text: fmtMoney(row.monthProfit), color: moneyColor(row.monthProfit) },
     { text: fmtMoney(row.cumProfit), color: moneyColor(row.cumProfit) },
-    { text: truncateText(row.remark, 22), color: COLORS.muted },
+    { text: truncateText(row.remark, 28), color: COLORS.muted },
   ])
 
   const w = summary.windowTotals
@@ -219,6 +222,7 @@ function buildSummarySpec(workbook: TkWorkbook): TableVisualSpec {
     { text: fmtInt(w.clockQty) },
     { text: fmtMoney(w.clockAvgProfit), color: moneyColor(w.clockAvgProfit) },
     { text: fmtMoney(w.clockProfit), color: moneyColor(w.clockProfit) },
+    { text: fmtInt(w.otherQty) },
     { text: fmtMoney(w.dayProfit), color: moneyColor(w.dayProfit) },
     { text: '—', align: 'center', color: COLORS.muted },
     { text: '—', align: 'center', color: COLORS.muted },
@@ -237,6 +241,7 @@ function buildSummarySpec(workbook: TkWorkbook): TableVisualSpec {
     { text: fmtInt(a.clockQty) },
     { text: fmtMoney(a.clockAvgProfit), color: moneyColor(a.clockAvgProfit, COLORS.navyText) },
     { text: fmtMoney(a.clockProfit), color: moneyColor(a.clockProfit, COLORS.navyText) },
+    { text: fmtInt(a.otherQty) },
     { text: fmtMoney(a.dayProfit), color: moneyColor(a.dayProfit, COLORS.navyText) },
     { text: '—', align: 'center' },
     { text: fmtMoney(a.cumProfit), color: moneyColor(a.cumProfit, COLORS.navyText) },
@@ -268,6 +273,7 @@ function buildShopSpec(workbook: TkWorkbook, sheet: TkShopSheet): TableVisualSpe
     { width: 62, label: '件数', subLabel: '(件)', align: 'right' },
     { width: 72, label: '单件利润', subLabel: '(元)', align: 'right', isMoney: true },
     { width: 82, label: '总利润', subLabel: '(元)', align: 'right', bg: COLORS.calcCell, isMoney: true },
+    { width: 64, label: '件数', subLabel: '(件)', align: 'right' },
     {
       width: 88,
       label: '单日总利润',
@@ -295,12 +301,13 @@ function buildShopSpec(workbook: TkWorkbook, sheet: TkShopSheet): TableVisualSpe
       bold: true,
       isMoney: true,
     },
-    { width: 196, label: '备注', align: 'left' },
+    { width: 224, label: '备注', align: 'left' },
   ]
   const groups: GroupHeaderDef[] = [
     { span: 3, label: '每日基础数据', bg: COLORS.groupDarkBg, color: COLORS.groupDarkText },
     { span: 3, label: '铁皮画', bg: COLORS.groupTinBg, color: COLORS.groupLightText },
     { span: 3, label: meta.secondaryLabel, bg: COLORS.groupSecBg, color: COLORS.groupLightText },
+    { span: 1, label: '其他产品', bg: COLORS.groupTinBg, color: COLORS.groupLightText },
     {
       span: 3,
       label: '利润统计（自动计算 · 元）',
@@ -320,10 +327,11 @@ function buildShopSpec(workbook: TkWorkbook, sheet: TkShopSheet): TableVisualSpe
     { text: fmtInt(row.secQty) },
     { text: fmtMoney(row.secUnitProfit), color: moneyColor(row.secUnitProfit) },
     { text: fmtMoney(row.secProfit), color: moneyColor(row.secProfit) },
+    { text: row.source === 'empty' ? '' : fmtInt(row.otherQty) },
     { text: fmtMoney(row.dayProfit), color: moneyColor(row.dayProfit) },
     { text: fmtMoney(row.monthProfit), color: moneyColor(row.monthProfit) },
     { text: fmtMoney(row.cumProfit), color: moneyColor(row.cumProfit) },
-    { text: truncateText(row.remark, 26), color: COLORS.muted },
+    { text: truncateText(row.remark, 30), color: COLORS.muted },
   ])
 
   const windowRow: CellSpec[] = [
@@ -336,6 +344,7 @@ function buildShopSpec(workbook: TkWorkbook, sheet: TkShopSheet): TableVisualSpe
     { text: fmtInt(w.secQty) },
     { text: fmtMoney(w.secAvgProfit), color: moneyColor(w.secAvgProfit) },
     { text: fmtMoney(w.secProfit), color: moneyColor(w.secProfit) },
+    { text: fmtInt(w.otherQty) },
     { text: fmtMoney(w.dayProfit), color: moneyColor(w.dayProfit) },
     { text: '—', align: 'center', color: COLORS.muted },
     { text: '—', align: 'center', color: COLORS.muted },
@@ -352,6 +361,7 @@ function buildShopSpec(workbook: TkWorkbook, sheet: TkShopSheet): TableVisualSpe
     { text: fmtInt(a.secQty) },
     { text: fmtMoney(a.secAvgProfit), color: moneyColor(a.secAvgProfit, COLORS.navyText) },
     { text: fmtMoney(a.secProfit), color: moneyColor(a.secProfit, COLORS.navyText) },
+    { text: fmtInt(a.otherQty) },
     { text: fmtMoney(a.dayProfit), color: moneyColor(a.dayProfit, COLORS.navyText) },
     { text: '—', align: 'center' },
     { text: fmtMoney(a.cumProfit), color: moneyColor(a.cumProfit, COLORS.navyText) },

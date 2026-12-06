@@ -80,6 +80,22 @@ function findShopSheet(workbook: ExcelJS.Workbook, meta: (typeof tkShopMetas)[nu
   )
 }
 
+function findRemarkColumn(sheet: ExcelJS.Worksheet, fallbackCol: number): number {
+  const maxCol = Math.max(fallbackCol + 2, sheet.columnCount)
+  for (let c = 1; c <= maxCol; c++) {
+    const h2 = parseManualText(sheet.getCell(2, c).value)
+    const h3 = parseManualText(sheet.getCell(3, c).value)
+    if (h2 === '备注' || h3 === '备注') return c
+  }
+  return fallbackCol
+}
+
+function stripAutoOtherRemark(remark: string | null): string | null {
+  if (!remark) return null
+  const cleaned = remark.replace(/(?:；|^)其他：.*$/, '').trim()
+  return cleaned || null
+}
+
 export async function parseTkWorkbookXlsx(buffer: ArrayBuffer): Promise<ImportedTkWorkbook> {
   const workbook = new ExcelJS.Workbook()
   await workbook.xlsx.load(buffer)
@@ -90,10 +106,11 @@ export async function parseTkWorkbookXlsx(buffer: ArrayBuffer): Promise<Imported
     workbook.worksheets.find((ws) => ws.name.includes('合并') || ws.name.includes('汇总'))
 
   if (summarySheet) {
+    const remarkCol = findRemarkColumn(summarySheet, 16)
     for (let r = 4; r <= summarySheet.rowCount; r++) {
       const day = parseIsoDay(summarySheet.getCell(r, 1).value)
       if (!day) continue
-      const remark = parseManualText(summarySheet.getCell(r, 16).value)
+      const remark = stripAutoOtherRemark(parseManualText(summarySheet.getCell(r, remarkCol).value))
       if (remark) summaryRemarks.push({ day, remark })
     }
   }
@@ -102,6 +119,7 @@ export async function parseTkWorkbookXlsx(buffer: ArrayBuffer): Promise<Imported
   for (const meta of tkShopMetas) {
     const sheet = findShopSheet(workbook, meta)
     if (!sheet) continue
+    const remarkCol = findRemarkColumn(sheet, 13)
     for (let r = 4; r <= sheet.rowCount; r++) {
       const day = parseIsoDay(sheet.getCell(r, 1).value)
       if (!day) continue
@@ -110,7 +128,7 @@ export async function parseTkWorkbookXlsx(buffer: ArrayBuffer): Promise<Imported
       const tinUnitProfit = parseManualNumber(sheet.getCell(r, 5).value)
       const secQty = parseManualInt(sheet.getCell(r, 7).value)
       const secProfit = parseManualNumber(sheet.getCell(r, 8).value)
-      const remark = parseManualText(sheet.getCell(r, 13).value)
+      const remark = stripAutoOtherRemark(parseManualText(sheet.getCell(r, remarkCol).value))
 
       if (
         manualOrders === null &&
@@ -164,7 +182,7 @@ export async function buildTkWorkbookXlsx(data: TkWorkbook): Promise<Uint8Array>
 
   // 1. Summary sheet
   const wsSum = wb.addWorksheet(tkSummaryMeta.sheetName)
-  wsSum.mergeCells('A1:P1')
+  wsSum.mergeCells('A1:Q1')
   wsSum.getCell('A1').value = tkSummaryMeta.title
   styleHeaderCell(wsSum.getCell('A1'), '1F3864', 'FFFFFF', 12, true)
   wsSum.getRow(1).height = 28
@@ -174,8 +192,9 @@ export async function buildTkWorkbookXlsx(data: TkWorkbook): Promise<Uint8Array>
     ['D2:F2', '铁皮画', 'D9E1F2', '1F3864'],
     ['G2:I2', '黄铜', 'E4ECF8', '1F3864'],
     ['J2:L2', '挂钟', 'D9E1F2', '1F3864'],
-    ['M2:O2', '利润统计（自动计算 · 单位：元）', 'BDD7EE', '1F3864'],
-    ['P2:P3', '备注', '2F5597', 'FFFFFF'],
+    ['M2:M2', '其他产品', 'E4ECF8', '1F3864'],
+    ['N2:P2', '利润统计（自动计算 · 单位：元）', 'BDD7EE', '1F3864'],
+    ['Q2:Q3', '备注', '2F5597', 'FFFFFF'],
   ]
   for (const [range, label, bg, fg] of sumGroups) {
     wsSum.mergeCells(range)
@@ -196,6 +215,7 @@ export async function buildTkWorkbookXlsx(data: TkWorkbook): Promise<Uint8Array>
     '件数\n（件）',
     '单件均利\n（元）',
     '总利润\n（元）',
+    '件数\n（件）',
     '单日总利润\n（元）',
     '月度利润\n（元）',
     '累计利润\n（元）',
@@ -203,7 +223,7 @@ export async function buildTkWorkbookXlsx(data: TkWorkbook): Promise<Uint8Array>
   sumSubHeaders.forEach((label, idx) => {
     const cell = wsSum.getCell(3, idx + 1)
     cell.value = label
-    const bg = idx < 3 ? 'E8EEF5' : idx >= 12 ? 'D9E8F5' : 'EDF2FA'
+    const bg = idx < 3 ? 'E8EEF5' : idx >= 13 ? 'D9E8F5' : 'EDF2FA'
     styleHeaderCell(cell, bg, '1F2937', 9.5, true)
   })
   wsSum.getRow(2).height = 22
@@ -223,6 +243,7 @@ export async function buildTkWorkbookXlsx(data: TkWorkbook): Promise<Uint8Array>
       row.clockQty,
       row.clockAvgProfit,
       row.clockProfit,
+      row.otherQty,
       row.dayProfit,
       row.monthProfit,
       row.cumProfit,
@@ -232,15 +253,15 @@ export async function buildTkWorkbookXlsx(data: TkWorkbook): Promise<Uint8Array>
       cell.font = {
         name: '微软雅黑',
         size: 10,
-        bold: col === 2 || col === 3 || (col >= 13 && col <= 15),
+        bold: col === 2 || col === 3 || (col >= 14 && col <= 16),
       }
       cell.border = headerBorder
       if (col === 1) cell.alignment = { horizontal: 'center', vertical: 'middle' }
-      else if (col === 16) cell.alignment = { horizontal: 'left', vertical: 'middle' }
+      else if (col === 17) cell.alignment = { horizontal: 'left', vertical: 'middle' }
       else cell.alignment = { horizontal: 'right', vertical: 'middle' }
-      if ([2, 3, 4, 7, 10].includes(col)) cell.numFmt = intFmt
-      if ([5, 6, 8, 9, 11, 12, 13, 14, 15].includes(col)) cell.numFmt = moneyFmt
-      if (col >= 13 && col <= 15) {
+      if ([2, 3, 4, 7, 10, 13].includes(col)) cell.numFmt = intFmt
+      if ([5, 6, 8, 9, 11, 12, 14, 15, 16].includes(col)) cell.numFmt = moneyFmt
+      if (col >= 14 && col <= 16) {
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEBF3FA' } }
       }
     })
@@ -259,6 +280,7 @@ export async function buildTkWorkbookXlsx(data: TkWorkbook): Promise<Uint8Array>
     sumTot.clockQty,
     sumTot.clockAvgProfit,
     sumTot.clockProfit,
+    sumTot.otherQty,
     sumTot.dayProfit,
     '—',
     sumTot.cumProfit,
@@ -266,10 +288,10 @@ export async function buildTkWorkbookXlsx(data: TkWorkbook): Promise<Uint8Array>
   ])
   totSumRow.eachCell({ includeEmpty: true }, (cell, col) => {
     styleHeaderCell(cell, 'DCE6F2', '1F3864', 10, true)
-    if (col === 16) cell.alignment = { horizontal: 'left', vertical: 'middle' }
-    else if (col !== 1 && col !== 14) cell.alignment = { horizontal: 'right', vertical: 'middle' }
-    if ([2, 3, 4, 7, 10].includes(col)) cell.numFmt = intFmt
-    if ([5, 6, 8, 9, 11, 12, 13, 15].includes(col)) cell.numFmt = moneyFmt
+    if (col === 17) cell.alignment = { horizontal: 'left', vertical: 'middle' }
+    else if (col !== 1 && col !== 15) cell.alignment = { horizontal: 'right', vertical: 'middle' }
+    if ([2, 3, 4, 7, 10, 13].includes(col)) cell.numFmt = intFmt
+    if ([5, 6, 8, 9, 11, 12, 14, 16].includes(col)) cell.numFmt = moneyFmt
   })
   wsSum.columns = [
     { width: 13 },
@@ -284,17 +306,18 @@ export async function buildTkWorkbookXlsx(data: TkWorkbook): Promise<Uint8Array>
     { width: 9.5 },
     { width: 11 },
     { width: 11.5 },
+    { width: 10 },
     { width: 13 },
     { width: 13 },
     { width: 13 },
-    { width: 29 },
+    { width: 34 },
   ]
 
   // 2. Three per-shop sheets
   for (const meta of tkShopMetas) {
     const sheetData = data.shops[meta.id]
     const ws = wb.addWorksheet(meta.sheetName)
-    ws.mergeCells('A1:M1')
+    ws.mergeCells('A1:N1')
     ws.getCell('A1').value = meta.title
     styleHeaderCell(ws.getCell('A1'), '1F3864', 'FFFFFF', 12, true)
     ws.getRow(1).height = 28
@@ -303,8 +326,9 @@ export async function buildTkWorkbookXlsx(data: TkWorkbook): Promise<Uint8Array>
       ['A2:C2', '每日基础数据', '2F5597', 'FFFFFF'],
       ['D2:F2', '铁皮画', 'D9E1F2', '1F3864'],
       ['G2:I2', meta.secondaryLabel, 'E4ECF8', '1F3864'],
-      ['J2:L2', '利润统计（自动计算 · 单位：元）', 'BDD7EE', '1F3864'],
-      ['M2:M3', '备注', '2F5597', 'FFFFFF'],
+      ['J2:J2', '其他产品', 'D9E1F2', '1F3864'],
+      ['K2:M2', '利润统计（自动计算 · 单位：元）', 'BDD7EE', '1F3864'],
+      ['N2:N3', '备注', '2F5597', 'FFFFFF'],
     ]
     for (const [range, label, bg, fg] of groups) {
       ws.mergeCells(range)
@@ -322,6 +346,7 @@ export async function buildTkWorkbookXlsx(data: TkWorkbook): Promise<Uint8Array>
       '件数\n（件）',
       '单件利润\n（元）',
       '总利润\n（元）',
+      '件数\n（件）',
       '单日总利润\n（元）',
       '月度利润\n（元）',
       '累计利润\n（元）',
@@ -329,7 +354,7 @@ export async function buildTkWorkbookXlsx(data: TkWorkbook): Promise<Uint8Array>
     subHeaders.forEach((label, idx) => {
       const cell = ws.getCell(3, idx + 1)
       cell.value = label
-      const bg = idx < 3 ? 'E8EEF5' : idx >= 9 ? 'D9E8F5' : 'EDF2FA'
+      const bg = idx < 3 ? 'E8EEF5' : idx >= 10 ? 'D9E8F5' : 'EDF2FA'
       styleHeaderCell(cell, bg, '1F2937', 9.5, true)
     })
     ws.getRow(2).height = 22
@@ -346,20 +371,21 @@ export async function buildTkWorkbookXlsx(data: TkWorkbook): Promise<Uint8Array>
         row.secQty,
         row.secUnitProfit,
         row.secProfit,
+        row.source === 'empty' ? null : row.otherQty,
         row.dayProfit,
         row.monthProfit,
         row.cumProfit,
         row.remark,
       ])
       r.eachCell({ includeEmpty: true }, (cell, col) => {
-        cell.font = { name: '微软雅黑', size: 10, bold: col >= 10 && col <= 12 }
+        cell.font = { name: '微软雅黑', size: 10, bold: col >= 11 && col <= 13 }
         cell.border = headerBorder
         if (col === 1) cell.alignment = { horizontal: 'center', vertical: 'middle' }
-        else if (col === 13) cell.alignment = { horizontal: 'left', vertical: 'middle' }
+        else if (col === 14) cell.alignment = { horizontal: 'left', vertical: 'middle' }
         else cell.alignment = { horizontal: 'right', vertical: 'middle' }
-        if ([2, 3, 4, 7].includes(col)) cell.numFmt = intFmt
-        if ([5, 6, 8, 9, 10, 11, 12].includes(col)) cell.numFmt = moneyFmt
-        if (col >= 10 && col <= 12) {
+        if ([2, 3, 4, 7, 10].includes(col)) cell.numFmt = intFmt
+        if ([5, 6, 8, 9, 11, 12, 13].includes(col)) cell.numFmt = moneyFmt
+        if (col >= 11 && col <= 13) {
           cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEBF3FA' } }
         }
       })
@@ -375,6 +401,7 @@ export async function buildTkWorkbookXlsx(data: TkWorkbook): Promise<Uint8Array>
       tot.secQty,
       tot.secAvgProfit,
       tot.secProfit,
+      tot.otherQty,
       tot.dayProfit,
       '—',
       tot.cumProfit,
@@ -382,10 +409,10 @@ export async function buildTkWorkbookXlsx(data: TkWorkbook): Promise<Uint8Array>
     ])
     totRow.eachCell({ includeEmpty: true }, (cell, col) => {
       styleHeaderCell(cell, 'DCE6F2', '1F3864', 10, true)
-      if (col === 13) cell.alignment = { horizontal: 'left', vertical: 'middle' }
-      else if (col !== 1 && col !== 11) cell.alignment = { horizontal: 'right', vertical: 'middle' }
-      if ([2, 3, 4, 7].includes(col)) cell.numFmt = intFmt
-      if ([5, 6, 8, 9, 10, 12].includes(col)) cell.numFmt = moneyFmt
+      if (col === 14) cell.alignment = { horizontal: 'left', vertical: 'middle' }
+      else if (col !== 1 && col !== 12) cell.alignment = { horizontal: 'right', vertical: 'middle' }
+      if ([2, 3, 4, 7, 10].includes(col)) cell.numFmt = intFmt
+      if ([5, 6, 8, 9, 11, 13].includes(col)) cell.numFmt = moneyFmt
     })
     ws.columns = [
       { width: 13 },
@@ -397,10 +424,11 @@ export async function buildTkWorkbookXlsx(data: TkWorkbook): Promise<Uint8Array>
       { width: 9.5 },
       { width: 11 },
       { width: 11.5 },
+      { width: 10 },
       { width: 13 },
       { width: 13 },
       { width: 13 },
-      { width: 29 },
+      { width: 34 },
     ]
   }
 

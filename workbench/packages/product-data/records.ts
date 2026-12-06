@@ -1,8 +1,8 @@
 import { type FulfillmentRule, fulfillmentRules } from '../order-sorting/fulfillment-rules'
 import { type AttributeRow, matchAttribute, productCode } from '../order-sorting/rules'
-import { salesSkuOwners } from '../store-sales/assignments'
+import { salesSkuOwners, salesTeamMembers } from '../store-sales/assignments'
 import { cSalesOwner, cSalesOwners, cSalesProductName, jimeiProductName } from '../store-sales/c-team'
-import { skuIsJimei } from '../store-sales/daily'
+import { dailySalesSkuTeam, skuIsJimei } from '../store-sales/daily'
 import { type ProductFactory, resolvedProductFactory } from './factory'
 import { productWeightColumn } from './measurements'
 import { readSalesProductIdentities } from './sales-identities'
@@ -55,12 +55,19 @@ export function productAttributeRows(records: StoredProductRecords | null): Attr
   return records ? (JSON.parse(records.rows_json) as AttributeRow[]) : []
 }
 
+function matchAttributeWithU4Fallback(sku: string, rows: AttributeRow[]) {
+  const direct = matchAttribute(sku, rows)
+  if (direct) return direct
+  if (/^H4/i.test(sku) && sku.length > 2) return matchAttribute(`HU${sku.slice(2)}`, rows)
+  return direct
+}
+
 export async function readProductSalesAttributes(db: D1Database, skus: Iterable<string>) {
   const rows = productAttributeRows(await readProductRecords(db))
   const records = new Map<string, { code: string; name: string; operator: string }>()
   for (const sku of new Set(skus)) {
     try {
-      const row = matchAttribute(sku, rows)
+      const row = matchAttributeWithU4Fallback(sku, rows)
       if (!row) continue
       const code = String(row[2]).trim()
       const name = typeof row[4] === 'string' ? row[4].trim() : ''
@@ -103,18 +110,23 @@ export async function resolveProductCatalogInfo(
   const result = new Map<string, ResolvedProductInfo>()
   if (!uniqueSkus.length) return result
 
-  const [stored, rules, prefixes, cOwners, ownerOf, accounts] = await Promise.all([
+  const [stored, rules, prefixes, cOwners, ownerOf, teamMembers, accounts] = await Promise.all([
     readProductRecords(db),
     fulfillmentRules(db),
     salesSkuTeamPrefixes(db, seller),
     cSalesOwners(db),
     salesSkuOwners(db, seller, uniqueSkus),
+    salesTeamMembers(db),
     db
       .prepare("SELECT id,username FROM accounts WHERE active=1 AND role IN ('operator','admin')")
       .all<{ id: string; username: string }>(),
   ])
   const rows = productAttributeRows(stored)
   const accountNames = new Map(accounts.results.map((a) => [a.id, a.username]))
+  const teamByAccount = new Map<string, SkuTeamPrefix['team']>()
+  for (const team of ['a', 'b', 'c'] as const) {
+    for (const accountId of teamMembers[team]) teamByAccount.set(accountId, team)
+  }
   const sortedRules = [...rules].sort((a, b) => b.code.length - a.code.length)
   const sortedCOwners = [...cOwners].sort((a, b) => b.prefix.length - a.prefix.length)
 
@@ -122,7 +134,7 @@ export async function resolveProductCatalogInfo(
   const salesAttr = new Map<string, { code: string; name: string; operator: string }>()
   for (const sku of uniqueSkus) {
     try {
-      const row = matchAttribute(sku, rows)
+      const row = matchAttributeWithU4Fallback(sku, rows)
       if (!row) continue
       attrBySku.set(sku, row)
       const code = String(row[2] ?? '').trim()
@@ -149,12 +161,19 @@ export async function resolveProductCatalogInfo(
           .trim()
           .toUpperCase()
       : ''
-    const isJimei = skuIsJimei(sku) || code.startsWith('HUJM') || upper.startsWith('HUJM')
+    const isJimei =
+      skuIsJimei(sku) ||
+      code.startsWith('HUJM') ||
+      code.startsWith('H4JM') ||
+      upper.startsWith('HUJM') ||
+      upper.startsWith('H4JM')
     const matchedPrefixTeam = matchSkuTeam(sku, prefixes)
+    const ownerAccountId = ownerOf(sku)
+    const ownerTeam = ownerAccountId ? teamByAccount.get(ownerAccountId) : undefined
     const fallbackC = !isJimei && isCGroupProduct(code, groupKey, matchedPrefixTeam)
     const team: SkuTeamPrefix['team'] | null = isJimei
       ? null
-      : (matchedPrefixTeam ?? (fallbackC ? 'c' : null))
+      : (matchedPrefixTeam ?? (fallbackC ? 'c' : (dailySalesSkuTeam(sku, ownerTeam) ?? null)))
     const entity: ResolvedProductInfo['entity'] = isJimei
       ? 'jimei'
       : team === 'c'
@@ -170,11 +189,16 @@ export async function resolveProductCatalogInfo(
       ? null
       : entity === 'c'
         ? cSalesOwner(sku, sortedCOwners)
-        : (accountNames.get(ownerOf(sku) ?? '') ?? null)
+        : (accountNames.get(ownerAccountId ?? '') ?? null)
     const operator = attrOwner ?? fallbackOwner ?? null
 
-    const matchedRule: FulfillmentRule | undefined = sortedRules.find((r) =>
-      isSkuInProductCode(code || upper, r.code),
+    const ruleTarget = code || upper
+    const matchedRule: FulfillmentRule | undefined = sortedRules.find(
+      (r) =>
+        isSkuInProductCode(ruleTarget, r.code) ||
+        (ruleTarget.startsWith('H4') &&
+          ruleTarget.length > 2 &&
+          isSkuInProductCode('HU' + ruleTarget.slice(2), r.code)),
     )
     const factory = row
       ? (resolvedProductFactory(row, matchedRule) ?? null)

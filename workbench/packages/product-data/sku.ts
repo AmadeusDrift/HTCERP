@@ -15,9 +15,10 @@ export function isCGroupProduct(code: string, group: string, team?: 'a' | 'b' | 
   return (
     !!code &&
     !code.startsWith('HUJM') &&
+    !code.startsWith('H4JM') &&
     (hasIndependentCGroupSorting(code) ||
       team === 'c' ||
       /^HUC(?:-|$)/.test(group) ||
-      (!group && !team && code.startsWith('HUC')))
+      (!group && !team && (code.startsWith('HUC') || code.startsWith('H4C'))))
   )
 }

@@ -34,9 +34,12 @@ type SummaryRow = {
   clockQty: number | null
   clockAvgProfit: number | null
   clockProfit: number | null
+  otherQty: number | null
   dayProfit: number | null
   monthProfit: number | null
   cumProfit: number | null
+  manualRemark?: string | null
+  autoOtherRemark?: string | null
   remark: string | null
 }
 
@@ -52,6 +55,7 @@ type SummaryTotals = {
   clockQty: number
   clockAvgProfit: number | null
   clockProfit: number
+  otherQty: number
   dayProfit: number
   cumProfit: number
 }
@@ -73,6 +77,8 @@ type ShopRow = {
   dayProfit: number | null
   monthProfit: number | null
   cumProfit: number | null
+  manualRemark?: string | null
+  autoOtherRemark?: string | null
   remark: string | null
 }
 
@@ -85,6 +91,7 @@ type ShopTotals = {
   secQty: number
   secAvgProfit: number | null
   secProfit: number
+  otherQty: number
   dayProfit: number
   cumProfit: number
 }
@@ -152,7 +159,7 @@ type LedgerResponse = {
 }
 
 type EditState =
-  | { target: 'summary'; day: string; remark: string }
+  | { target: 'summary'; day: string; remark: string; autoOtherRemark?: string | null }
   | {
       target: 'shop'
       shop: ShopName
@@ -163,6 +170,7 @@ type EditState =
       tinUnitProfit: string
       secUnitProfit: string
       remark: string
+      autoOtherRemark?: string | null
       applyForward: boolean
     }
 
@@ -440,9 +448,8 @@ export function TkSales() {
       {importXlsx.isError && <ErrorBox error={importXlsx.error} />}
       {data.unmatchedItems.length > 0 && (
         <Notice>
-          存在未归类到「铁皮画 / 黄铜 / 挂钟」的抓取商品：
-          {data.unmatchedItems.map((item) => `${item.shop}「${item.name}」×${item.count}`).join('、')}
-          。它们已计入总件数，请核对品类关键词。
+          其他产品已自动计入「其他产品」列，并将当天抓取品名写入对应日期的备注中（共{' '}
+          {fmtInt(data.summary.allTotals.otherQty)} 件）。
         </Notice>
       )}
 
@@ -466,6 +473,9 @@ export function TkSales() {
             铁皮画 {fmtInt(data.summary.windowTotals.tinQty)} · 黄铜{' '}
             {fmtInt(data.summary.windowTotals.brassQty)} · 挂钟{' '}
             {fmtInt(data.summary.windowTotals.clockQty)}
+            {data.summary.windowTotals.otherQty > 0
+              ? ` · 其他 ${fmtInt(data.summary.windowTotals.otherQty)}`
+              : ''}
           </span>
         </div>
         <div className="tk-kpi-card">
@@ -561,6 +571,7 @@ export function TkSales() {
                   <th>铁皮画</th>
                   <th>黄铜</th>
                   <th>挂钟</th>
+                  <th>其他产品</th>
                   <th>单日利润</th>
                   <th>月度利润</th>
                   <th>累计利润</th>
@@ -592,6 +603,7 @@ export function TkSales() {
                       profit={row.clockProfit}
                       unitLabel="均利"
                     />
+                    <td>{fmtInt(row.otherQty)}</td>
                     <td className={`profit${(row.dayProfit ?? 0) < 0 ? ' neg' : ''}`}>
                       {fmtMoney(row.dayProfit)}
                     </td>
@@ -613,7 +625,8 @@ export function TkSales() {
                             setEditing({
                               target: 'summary',
                               day: row.day,
-                              remark: row.remark ?? '',
+                              remark: row.manualRemark ?? '',
+                              autoOtherRemark: row.autoOtherRemark ?? null,
                             })
                           }
                         >
@@ -646,6 +659,7 @@ export function TkSales() {
                     profit={data.summary.windowTotals.clockProfit}
                     unitLabel="均利"
                   />
+                  <td>{fmtInt(data.summary.windowTotals.otherQty)}</td>
                   <td className="profit">{fmtMoney(data.summary.windowTotals.dayProfit)}</td>
                   <td className="muted">—</td>
                   <td className="muted">—</td>
@@ -676,6 +690,7 @@ export function TkSales() {
                     profit={data.summary.allTotals.clockProfit}
                     unitLabel="均利"
                   />
+                  <td>{fmtInt(data.summary.allTotals.otherQty)}</td>
                   <td className="profit">{fmtMoney(data.summary.allTotals.dayProfit)}</td>
                   <td className="muted">—</td>
                   <td className="profit">{fmtMoney(data.summary.allTotals.cumProfit)}</td>
@@ -694,6 +709,7 @@ export function TkSales() {
                     <th>总件数</th>
                     <th>铁皮画</th>
                     <th>{activeShop.meta.secondaryLabel}</th>
+                    <th>其他产品</th>
                     <th>单日利润</th>
                     <th>月度利润</th>
                     <th>累计利润</th>
@@ -717,6 +733,7 @@ export function TkSales() {
                         unitProfit={row.secUnitProfit}
                         profit={row.secProfit}
                       />
+                      <td>{row.source === 'empty' ? '—' : fmtInt(row.otherQty)}</td>
                       <td className={`profit${(row.dayProfit ?? 0) < 0 ? ' neg' : ''}`}>
                         {fmtMoney(row.dayProfit)}
                       </td>
@@ -746,7 +763,8 @@ export function TkSales() {
                                   row.tinUnitProfit !== null ? String(row.tinUnitProfit) : '',
                                 secUnitProfit:
                                   row.secUnitProfit !== null ? String(row.secUnitProfit) : '',
-                                remark: row.remark ?? '',
+                                remark: row.manualRemark ?? '',
+                                autoOtherRemark: row.autoOtherRemark ?? null,
                                 applyForward: false,
                               })
                             }
@@ -774,6 +792,7 @@ export function TkSales() {
                       profit={activeShop.windowTotals.secProfit}
                       unitLabel="均利"
                     />
+                    <td>{fmtInt(activeShop.windowTotals.otherQty)}</td>
                     <td className="profit">{fmtMoney(activeShop.windowTotals.dayProfit)}</td>
                     <td className="muted">—</td>
                     <td className="muted">—</td>
@@ -798,6 +817,7 @@ export function TkSales() {
                       profit={activeShop.allTotals.secProfit}
                       unitLabel="均利"
                     />
+                    <td>{fmtInt(activeShop.allTotals.otherQty)}</td>
                     <td className="profit">{fmtMoney(activeShop.allTotals.dayProfit)}</td>
                     <td className="muted">—</td>
                     <td className="profit">{fmtMoney(activeShop.allTotals.cumProfit)}</td>
@@ -1060,7 +1080,14 @@ export function TkSales() {
                 </label>
               </>
             )}
-            <Field label="备注">
+            <Field
+              label="手工备注"
+              hint={
+                editing.autoOtherRemark
+                  ? `当日系统已自动附加「${editing.autoOtherRemark}」，无需重复填写。`
+                  : undefined
+              }
+            >
               <input
                 value={editing.remark}
                 onChange={(event) => setEditing({ ...editing, remark: event.target.value })}
