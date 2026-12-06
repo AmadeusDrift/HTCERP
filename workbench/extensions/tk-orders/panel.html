@@ -10,7 +10,7 @@
       <h1>TK 订单采集</h1>
       <p class="subtitle">自动登录定制后台 · 每日定时抓三店 · 回传 ERP 推企微</p>
     </div>
-    <span id="version" class="pill">v0.3.0</span>
+    <span id="version" class="pill">v0.3.1</span>
   </header>
 
   <section class="checklist" aria-label="就绪状态">
@@ -26,6 +26,15 @@
     <button id="sync" type="button" class="btn-primary">立即采集三店并上传 ERP</button>
     <a class="btn-link" href="https://htcerp.app/tk-sales" target="_blank" rel="noreferrer">打开 ERP 销量页</a>
   </div>
+
+  <details id="step-pair" class="card">
+    <summary>① 连接海天城 ERP（配对码）</summary>
+    <form id="pair" class="card-body" novalidate>
+      <label for="code">ERP 一次性配对码</label>
+      <input id="code" type="password" placeholder="从 ERP「TK 销量汇总」生成并粘贴" autocomplete="off" aria-describedby="status">
+      <button id="pair-button" type="submit">连接 ERP</button>
+    </form>
+  </details>
 
   <details id="step-login" class="card" open>
     <summary>② 定制后台自动登录账号（商户号 / 账号 / 密码）</summary>
@@ -69,15 +78,6 @@
         <button type="button" class="btn-chip" data-time="12:00">12:00</button>
       </div>
       <p id="schedule-status" class="hint">开启后浏览器到点会自动打开后台采集页完成抓取与上传。如需电脑休眠/未开浏览器也能自动拉起，运行安装包里的 Setup-AutoRun.cmd。</p>
-    </form>
-  </details>
-
-  <details id="step-pair" class="card">
-    <summary>① 连接海天城 ERP（配对码）</summary>
-    <form id="pair" class="card-body" novalidate>
-      <label for="code">ERP 一次性配对码</label>
-      <input id="code" type="password" placeholder="从 ERP「TK 销量汇总」生成并粘贴" autocomplete="off" aria-describedby="status">
-      <button id="pair-button" type="submit">连接 ERP</button>
     </form>
   </details>
 

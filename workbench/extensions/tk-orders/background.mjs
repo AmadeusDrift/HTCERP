@@ -1,7 +1,9 @@
 import {shouldRunScheduled, loadCredentials} from './collector.mjs';
 
 const alarm = 'tk-order-sync';
-void chrome.storage.local.setAccessLevel({accessLevel: 'TRUSTED_CONTEXTS'}).catch(() => {});
+void Promise.resolve()
+  .then(() => chrome.storage.local.setAccessLevel?.({accessLevel: 'TRUSTED_CONTEXTS'}))
+  .catch(() => {});
 
 async function ensureAlarm() {
   if (!await chrome.alarms.get(alarm)) {

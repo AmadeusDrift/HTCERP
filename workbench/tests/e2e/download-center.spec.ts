@@ -329,15 +329,15 @@ test('侧边栏以「下载专区」替换「软件发布页」，页内按报�
   await expect(page.getByText('U4-WIN10 · 在线')).toBeVisible()
   expect(calls.some((c) => c.startsWith('/api/operations-exports/captain'))).toBe(false)
 
-  // 三个插件与采集工具均集中在插件板块，TK 采集插件对齐 v0.3.0
+  // 三个插件与采集工具均集中在插件板块，TK 采集插件对齐 v0.3.1
   await expect(page.getByRole('link', { name: '下载插件 v0.8.2' })).toHaveAttribute(
     'href',
     '/downloads/SellerFlex-Batch-Inventory-v0.8.2.zip',
   )
-  await expect(page.getByText('v0.3.0', { exact: true })).toBeVisible()
+  await expect(page.getByText('v0.3.1', { exact: true })).toBeVisible()
   await expect(page.getByRole('link', { name: '下载 TK 采集插件' })).toHaveAttribute(
     'href',
-    '/downloads/TK-Order-Collector-v0.3.0.zip',
+    '/downloads/TK-Order-Collector-v0.3.1.zip',
   )
   await expect(page.getByRole('link', { name: '下载 U4 采集端 0.4.3' })).toHaveAttribute(
     'href',

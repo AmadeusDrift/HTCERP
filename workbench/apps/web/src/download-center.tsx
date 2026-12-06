@@ -44,11 +44,11 @@ const pluginPackages: PluginPackage[] = [
   {
     id: 'tk-collector',
     name: 'TK 采集插件',
-    version: 'v0.3.0',
+    version: 'v0.3.1',
     kind: '浏览器扩展',
     description:
       '用于采集 TK 三店订单并回传至 ERP，支持一键配置开机自启与企微表格图推送；安装后在「TK 销量汇总」生成一次性配对码并连接工作台。',
-    href: '/downloads/TK-Order-Collector-v0.3.0.zip',
+    href: '/downloads/TK-Order-Collector-v0.3.1.zip',
     downloadLabel: '下载 TK 采集插件',
     links: [{ label: 'TK 销量汇总', href: '/tk-sales' }],
   },

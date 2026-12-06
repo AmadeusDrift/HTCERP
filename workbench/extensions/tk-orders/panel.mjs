@@ -174,7 +174,12 @@ async function readState(loadInputs = false) {
 }
 
 async function relayPair(code) {
-  const tabs = await chrome.tabs.query({url: erpPage + '*'});
+  let tabs = [];
+  try {
+    tabs = await chrome.tabs.query({url: erpPage + '*'});
+  } catch {
+    return null;
+  }
   const tab = tabs.find(item => item.status === 'complete' && typeof item.url === 'string' &&
     new URL(item.url).pathname === '/tk-sales');
   if (tab?.id === undefined) return null;
@@ -182,7 +187,7 @@ async function relayPair(code) {
   try {
     result = await chrome.tabs.sendMessage(tab.id, {action: 'tk-pair-on-erp', code}, {frameId: 0});
   } catch (error) {
-    if (/receiving end does not exist/i.test(error.message)) return null;
+    if (/receiving end does not exist/i.test(error?.message || '')) return null;
     throw new Error('pair-tab-closed');
   }
   if (result?.error) throw new Error(result.error);
@@ -209,15 +214,21 @@ async function pair(code) {
   try {
     await pairFromPanel(code, {relay: relayPair, direct: directPair, save: async token => {
       status.textContent = 'ERP 已接受配对，正在保存…';
-      await chrome.storage.local.setAccessLevel({accessLevel: 'TRUSTED_CONTEXTS'});
       await chrome.storage.local.set({token, status: {}});
+      await Promise.resolve()
+        .then(() => chrome.storage.local.setAccessLevel?.({accessLevel: 'TRUSTED_CONTEXTS'}))
+        .catch(() => {});
     }});
     codeField.value = '';
     stepPair.open = false;
+    setBadge(badgeErp, '已连接', 'ok');
+    sync.disabled = false;
+    status.textContent = '已连接 ERP，请继续填写第 ② 步定制后台账号或直接采集。';
     actionActive = false;
-    await readState(false);
+    await readState(false).catch(() => {});
   } catch (error) {
-    status.textContent = errors[error.message] || '配对未完成，请重新打开插件再试。';
+    status.textContent =
+      errors[error?.message] || `配对未完成（${error?.message || 'unknown'}），请重新打开插件再试。`;
   } finally {
     pairButton.disabled = false;
     actionActive = false;

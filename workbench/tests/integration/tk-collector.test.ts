@@ -242,3 +242,38 @@ it('fills login form via placeholder/type fallback and accepts auto-scheduled co
   expect(inputs.map((i) => i.current)).toEqual(['M01', 'user1', 'secret'])
   expect(submitBtn.click).toHaveBeenCalledOnce()
 })
+
+it('persists credentials even when storage.local.setAccessLevel throws or is unavailable', async () => {
+  const store: Record<string, unknown> = {}
+  const prevChrome = (globalThis as Record<string, unknown>).chrome
+  ;(globalThis as Record<string, unknown>).chrome = {
+    storage: {
+      local: {
+        get: async (keys: string[]) => Object.fromEntries(keys.map((k) => [k, store[k]])),
+        set: async (patch: Record<string, unknown>) => {
+          Object.assign(store, patch)
+        },
+        setAccessLevel: () => Promise.reject(new Error('Context cannot call setAccessLevel')),
+      },
+    },
+    runtime: {
+      sendNativeMessage: () => {
+        throw new Error('native messaging unavailable')
+      },
+    },
+  }
+  try {
+    // @ts-expect-error Native extension ES module has no TypeScript declarations.
+    const { loadCredentials, saveCredentials } = await import('../../extensions/tk-orders/collector.mjs')
+    expect(await loadCredentials()).toBeNull()
+    await saveCredentials({ merchant: ' M01 ', username: ' user1 ', password: 'secret' })
+    expect(await loadCredentials()).toEqual({
+      merchant: 'M01',
+      username: 'user1',
+      password: 'secret',
+      source: 'extension',
+    })
+  } finally {
+    ;(globalThis as Record<string, unknown>).chrome = prevChrome
+  }
+})

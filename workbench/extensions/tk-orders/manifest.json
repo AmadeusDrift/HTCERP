@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "TK 订单采集",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "minimum_chrome_version": "114",
   "description": "自动登录定制后台，每日定时采集三家 TikTok 店铺订单并同步到海天城 ERP，触发企微 4 张表格图推送。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAp+RLLfM2R1dyqsawkg+EprLVx4Q6cUzERV8KMYBqXCBaZ8VfXAy3jByNxZqiwpKvlpL53XM3X9TyT/9Jji14C2nEZgjDP6VoE22ugsw+OQcGKkcSw+uZQjqH9mEQk2+7uv7ecMal3iDzowsghzbZWtiHaxqrHDyeKHMphSAccfKl+KKOFVQCH/9fnyMfisi7PmwG3V8voAI1w6oKhT2nGXtRWiFMz+gyuJ6UMcx62XVu4dx34s7L7BiNMBeOboQgHWphcX1sl95nzTbsoVqBaWeXPn9O9q19jcNullfeniFzhv+fVLlo5K/1jyPuCYO37K/4ldjbtZULxHh81ZM++wIDAQAB",

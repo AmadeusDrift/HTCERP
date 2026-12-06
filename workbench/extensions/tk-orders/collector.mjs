@@ -5,7 +5,7 @@ export const erpPage = 'https://htcerp.app/tk-sales';
 export const ordersUrl = 'http://htccustom.com/admin/orders';
 export const loginUrl = 'http://htccustom.com/user/login?redirect=%2Fadmin%2Forders';
 export const credentialHost = 'com.htcerp.tk_orders';
-export const extensionVersion = '0.3.0';
+export const extensionVersion = '0.3.1';
 const pause = (ms = 500) => new Promise(resolve => setTimeout(resolve, ms));
 const knownErrors = new Set(['source-timeout', 'source-unavailable', 'manual-verification', 'login-required',
   'login-backoff', 'credentials-missing', 'login-fields-mismatch', 'login-page-mismatch', 'login-unavailable',
@@ -23,7 +23,7 @@ export async function loadCredentials() {
     };
   }
   const nativeCreds = await closeAfter(
-    chrome.runtime.sendNativeMessage(credentialHost, {action: 'get-login'}),
+    Promise.resolve().then(() => chrome.runtime.sendNativeMessage?.(credentialHost, {action: 'get-login'})),
     4000,
     'credentials-missing',
   ).catch(() => null);
@@ -39,7 +39,6 @@ export async function loadCredentials() {
 }
 
 export async function saveCredentials({merchant, username, password}) {
-  await chrome.storage.local.setAccessLevel?.({accessLevel: 'TRUSTED_CONTEXTS'}).catch(() => {});
   await chrome.storage.local.set({
     loginCredentials: {
       merchant: merchant.trim(),
@@ -49,6 +48,9 @@ export async function saveCredentials({merchant, username, password}) {
     },
     lastLoginAttempt: 0,
   });
+  await Promise.resolve()
+    .then(() => chrome.storage.local.setAccessLevel?.({accessLevel: 'TRUSTED_CONTEXTS'}))
+    .catch(() => {});
 }
 
 async function send(tab, action, details = {}) {
