@@ -151,3 +151,94 @@ it('waits for new orders after the page number changes and refuses an incomplete
     }),
   ).rejects.toThrow('incomplete')
 })
+
+it('handles duplicate third-party order IDs and non-sku brass items without failing collection', async () => {
+  const dupId = '577730792925468888'
+  const rows = [
+    `订单号: 2001\n第三方单号: ${dupId}\n店铺: tiktok/Xizu Home`,
+    `复古黄铜摆件\n数量：1\n(共 1 件)\n创建时间：2026-12-05 09:00:00`,
+    `订单号: 2002\n第三方单号: ${dupId}\n店铺: tiktok/Xizu Home`,
+    `铝板画20*30CM\nsku: ABC-1 规格：20x30cm\n数量：2\n(共 2 件)\n创建时间：2026-12-05 09:00:00`,
+  ]
+  const entries = await collectShop('Xizu Home', {
+    select: vi.fn(),
+    snapshot: async () => ({ page: 1, total: 2, next: false, rows }),
+    next: vi.fn(),
+    pause: vi.fn(),
+  })
+  expect(entries).toHaveLength(1)
+  expect(entries[0].items).toHaveLength(2)
+  expect(entries[0].items[0]).toMatchObject({ name: '复古黄铜摆件', quantity: 1 })
+  expect(entries[0].items[1]).toMatchObject({ sku: 'ABC-1', quantity: 2 })
+})
+
+it('fills login form via placeholder/type fallback and accepts auto-scheduled collector.html?auto=1 sender', () => {
+  class FallbackInput {
+    constructor(
+      public placeholder: string,
+      public type = 'text',
+    ) {}
+    id = ''
+    name = ''
+    disabled = false
+    current = ''
+    set value(value: string) {
+      this.current = value
+    }
+    getClientRects() {
+      return [1]
+    }
+    dispatchEvent() {}
+  }
+  type Reply = { error?: string; result?: unknown }
+  const inputs = [
+    new FallbackInput('请输入商户号', 'text'),
+    new FallbackInput('请输入手机号/用户名', 'text'),
+    new FallbackInput('请输入密码', 'password'),
+  ]
+  const submitBtn = {
+    type: 'submit',
+    textContent: '登录',
+    disabled: false,
+    click: vi.fn(),
+    getClientRects: () => [1],
+  }
+  const listener =
+    vi.fn<(work: (message: unknown, sender: unknown, reply: (reply: Reply) => void) => void) => void>()
+  const location = new URL('http://htccustom.com/user/login')
+  runInNewContext(
+    readFileSync(new URL('../../extensions/tk-orders/source.js', import.meta.url), 'utf8'),
+    {
+      location,
+      URLSearchParams,
+      self: null,
+      top: null,
+      Event,
+      HTMLInputElement: FallbackInput,
+      document: {
+        getElementById: () => null,
+        querySelectorAll: (selector: string) => (selector.includes('button') ? [submitBtn] : inputs),
+      },
+      chrome: {
+        runtime: {
+          id: 'test-extension',
+          getURL: (file: string) => `chrome-extension://test-extension/${file}`,
+          onMessage: { addListener: listener },
+        },
+      },
+    },
+  )
+  const reply = vi.fn<(reply: Reply) => void>()
+  listener.mock.calls[0][0](
+    {
+      channel: 'tk-order-source',
+      action: 'submit',
+      credentials: { merchant: 'M01', username: 'user1', password: 'secret' },
+    },
+    { id: 'test-extension', url: 'chrome-extension://test-extension/collector.html?auto=1' },
+    reply,
+  )
+  expect(reply.mock.calls[0][0].error).toBeUndefined()
+  expect(inputs.map((i) => i.current)).toEqual(['M01', 'user1', 'secret'])
+  expect(submitBtn.click).toHaveBeenCalledOnce()
+})

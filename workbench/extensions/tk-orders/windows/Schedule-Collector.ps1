@@ -15,5 +15,5 @@ $tkPrincipal = New-ScheduledTaskPrincipal -UserId $tkAccount -LogonType Interact
 $tkAction = New-ScheduledTaskAction -Execute $tkBrowserFile.FullName -Argument ('--profile-directory="{0}" about:blank' -f $Profile)
 $tkTrigger = New-ScheduledTaskTrigger -Daily -At $tkTime
 $tkSettings = New-ScheduledTaskSettingsSet -WakeToRun -StartWhenAvailable -RunOnlyIfNetworkAvailable -MultipleInstances IgnoreNew
-Register-ScheduledTask -TaskName $tkName -Action $tkAction -Trigger $tkTrigger -Settings $tkSettings -Principal $tkPrincipal | Out-Null
+Register-ScheduledTask -TaskName $tkName -Action $tkAction -Trigger $tkTrigger -Settings $tkSettings -Principal $tkPrincipal -Force | Out-Null
 Write-Output "Registered $tkName at $At (Windows local time)."

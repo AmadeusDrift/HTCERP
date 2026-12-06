@@ -4,6 +4,7 @@ import { PublicError } from '../contracts/errors'
 export type NotificationService = keyof typeof labels
 export interface GroupNotificationBindings {
   DB: D1Database
+  ARCHIVE?: R2Bucket
   CONNECTIONS_KEY?: string
   WECOM_GROUP_WEBHOOKS?: string
   INFRINGEMENT_SCAN_START?: string
@@ -24,6 +25,7 @@ export const labels = {
   'daily-sales-c': 'C 组专项销量',
   'daily-sales-ab': 'AB 组专项销量',
   'daily-sales-extra': '全公司与 C 组销量',
+  'tk-sales': 'TK 三店销量图片日报',
 }
 export const salesServices = [
   'daily-sales',

@@ -103,14 +103,33 @@ test('真实商品的筛选、翻页和视图在详情返回后保留，反馈�
   )
 })
 
-test('选品工作台可以收起并重新展开，再进入子页面', async ({ page }) => {
-  await page.goto('/')
+test('侧边栏按首页、业务、选品工作台排序，选品工作台默认折叠且可展开进入子页面', async ({ page }) => {
+  await page.goto('/home')
+  const moduleNav = page.locator('.module-nav')
+  const topOrder = await moduleNav
+    .locator('> nav:not(#selection-nav) > a, > button.nav-group')
+    .allInnerTexts()
+  expect(topOrder.map((text) => text.trim())).toEqual([
+    '首页',
+    '业绩表',
+    'TK 销量汇总',
+    '产品资料管理',
+    '差评专区',
+    '订单分拣',
+    '选品工作台',
+    '下载专区',
+    '设置',
+  ])
   const group = page.getByRole('button', { name: '选品工作台', exact: true })
   const tasks = page
     .getByRole('navigation', { name: '选品工作台' })
     .getByRole('link', { name: '任务中心' })
-  await expect(tasks).toBeVisible()
+  await expect(group).toHaveAttribute('aria-expanded', 'false')
+  await expect(tasks).toBeHidden()
   await group.click()
+  await expect(group).toHaveAttribute('aria-expanded', 'true')
+  await expect(tasks).toBeVisible()
+  await group.press('Enter')
   await expect(group).toHaveAttribute('aria-expanded', 'false')
   await expect(tasks).toBeHidden()
   await group.press('Enter')

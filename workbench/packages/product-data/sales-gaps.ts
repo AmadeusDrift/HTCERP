@@ -21,11 +21,30 @@ type Observation = { sku: string; units: number; seenAt: string; source: Source 
 export type PendingSalesProduct = {
   sku: string
   code: string
+  seriesKey: string
+  team: 'a' | 'b' | 'c' | 'jimei' | null
   name: string | null
   units: number
   seenAt: string
   missingName: boolean
   missingOwner: boolean
+}
+
+const variantTailPattern =
+  /-(?:BLACK|WHITE|GRAY|GREY|RED|BLUE|GREEN|PINK|YELLOW|ORANGE|PURPLE|BROWN|BEIGE|NAVY|GOLD|SILVER|CLEAR|MIX|MULTI|COLOR|XS|S|M|L|XL|2XL|3XL|4XL|5XL|XXL|XXXL|\d{1,5}[A-Z]?|[A-Z]\d{1,4}|[A-Z])$/i
+
+export function deriveSeriesKey(sku: string, matchedCode?: string | null): string {
+  const explicit = matchedCode?.trim().toUpperCase()
+  if (explicit) return explicit
+  let base = productCode(sku.trim().toUpperCase())
+    .replace(/-J[1I]T(?:-[A-Z0-9._-]+)?$/i, '')
+    .replace(/\.JA(?:-[A-Z0-9._-]+)?$/i, '')
+  for (let step = 0; step < 3; step++) {
+    const next = base.replace(variantTailPattern, '')
+    if (next === base || next.length < 4) break
+    base = next
+  }
+  return base || sku.trim().toUpperCase()
 }
 
 function reportProducts(id: string, report: DailySalesReport) {
@@ -138,16 +157,24 @@ export async function pendingSalesProducts(
       !attr?.operator &&
       (skuIsJimei(sku) ||
         (sources.has('c') || team === 'c' ? !cSalesOwner(sku, cOwners) : !!team || !ownerOf(sku)))
-    if (missingName || missingOwner)
+    if (missingName || missingOwner) {
+      const resolvedCode = attr?.code || productCode(sku.toUpperCase())
+      const entityTeam: PendingSalesProduct['team'] =
+        skuIsJimei(sku) || resolvedCode.startsWith('HUJM')
+          ? 'jimei'
+          : (team ?? (sources.has('c') ? 'c' : null))
       pending.push({
         sku,
         units,
         seenAt,
         missingName,
         missingOwner,
-        code: attr?.code || productCode(sku.toUpperCase()),
+        code: resolvedCode,
+        seriesKey: deriveSeriesKey(sku, attr?.code),
+        team: entityTeam,
         name: identity?.name || attr?.name || knownNames.find(Boolean) || null,
       })
+    }
   }
   return pending.sort(
     (a, b) => b.seenAt.localeCompare(a.seenAt) || b.units - a.units || a.sku.localeCompare(b.sku),

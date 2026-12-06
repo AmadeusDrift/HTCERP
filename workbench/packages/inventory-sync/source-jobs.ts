@@ -1,6 +1,7 @@
 import type { WorkflowStep } from 'cloudflare:workers'
 import { AmazonUS } from '../amazon/adapter'
 import type { OpsBindings } from '../operations/model'
+import { ingestCatalogSnapshotsFromR2 } from '../store-sales/catalog-snapshots'
 import { InventoryAutomatic } from './automatic'
 import { pruneCatalog, publishCatalog, startCatalog } from './catalog'
 import { archiveOrderInputs } from './catalog-input'
@@ -359,6 +360,17 @@ export async function inventoryPatrolWorkflow(
         }))
         await publishCatalog(env.DB, id, run.catalog, verified[0], verified[1], pages)
       } else await store.publish(id)
+    })
+    // Keep catalog snapshot (open-date, FBA stock, price, volume) automatically updated from archived R2 reports.
+    await step.do('source-catalog-snapshot', retry, async () => {
+      const shop: 'U2' | 'U4' = injected?.remote ? 'U4' : 'U2'
+      await ingestCatalogSnapshotsFromR2(env.DB, env.ARCHIVE, {
+        shop,
+        seller: run.seller,
+        runId: id,
+        inventoryKey: `inventory-source/${id}/inventory/raw.tsv`,
+        listingsKey: `inventory-source/${id}/listings/raw.tsv`,
+      }).catch(() => null)
     })
     // Checkpoint every bounded candidate page. A partial seed cannot authorize execution.
     if (!injected?.remote) {

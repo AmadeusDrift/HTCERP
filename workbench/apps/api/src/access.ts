@@ -38,7 +38,7 @@ export function requiredRole(method: string, path: string): Role {
   if (method === 'POST' && /^\/api\/order-sorting\/pack\/days\/[^/]+\/dispatch(?:\/skip)?$/.test(path))
     return 'operator'
   if (
-    /^\/api\/order-sorting\/(?:config|fulfillment-rules(?:\/pending\/[^/]+)?|product-data\/(?:pending-sales|team-prefixes|team-owners|sales-attributions|sku-identities))$/.test(
+    /^\/api\/order-sorting\/(?:config|fulfillment-rules(?:\/pending\/[^/]+)?|product-data\/(?:item|pending-sales|team-prefixes|team-owners|sales-attributions|sku-identities))$/.test(
       path,
     )
   )
@@ -51,6 +51,7 @@ export function requiredRole(method: string, path: string): Role {
     return 'admin'
   if (method === 'POST' && /^\/api\/order-sorting\/(preview|picking-preview|run)$/.test(path))
     return 'operator'
+  if (method === 'POST' && path === '/api/tk-sales/ledger/entry') return 'operator'
   if (method === 'POST' && /^\/api\/weekly-feedback\/(?:run|action)$/.test(path)) return 'operator'
   if (method === 'POST' && path === '/api/title-audit/preview') return 'viewer'
   if (method === 'POST' && ['/api/title-audit/run', '/api/title-audit/terms'].includes(path))

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { PublicError } from '../contracts/errors'
+import { affectedSaleDates, rebuildDailyFactsForDates } from './daily-facts'
 
 export type PerformanceFact = {
   orderId: string
@@ -288,5 +289,9 @@ export async function savePerformanceFacts(
       }),
     )
     await db.batch(pairs.flat())
+  }
+  const dates = affectedSaleDates(lines.map((line) => line.purchasedAt))
+  if (dates.length) {
+    await rebuildDailyFactsForDates(db, identity, dates, observed.data)
   }
 }

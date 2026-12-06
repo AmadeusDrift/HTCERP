@@ -1,47 +1,176 @@
 import {closeAfter, pairFromPanel} from './pairing.mjs';
-import {credentialHost, erpPage} from './collector.mjs';
+import {
+  erpPage,
+  extensionVersion,
+  loadCredentials,
+  localClock,
+  saveCredentials,
+  testAutoLogin,
+} from './collector.mjs';
 
 const byId = id => document.getElementById(id);
 const status = byId('status');
+const detailEl = byId('detail');
 const time = byId('time');
+const scheduleEnabled = byId('schedule-enabled');
+const scheduleStatus = byId('schedule-status');
 const sync = byId('sync');
 const pairButton = byId('pair-button');
 const codeField = byId('code');
-const configure = byId('configure');
+const merchantField = byId('merchant');
+const usernameField = byId('username');
+const passwordField = byId('password');
+const togglePassword = byId('toggle-password');
+const autoFillLogin = byId('auto-fill-login');
+const saveLoginBtn = byId('save-login');
+const testLoginBtn = byId('test-login');
 const loginStatus = byId('login-status');
+const badgeErp = byId('badge-erp');
+const badgeLogin = byId('badge-login');
+const badgeSchedule = byId('badge-schedule');
+const stepPair = byId('step-pair');
+const stepLogin = byId('step-login');
+const lastSummary = byId('last-summary');
+const lastShops = byId('last-shops');
+const versionLabel = byId('version');
+if (versionLabel) versionLabel.textContent = `v${extensionVersion}`;
+
 const errors = {
-  'erp-unpaired': '请先在 ERP 生成配对码。',
-  'erp-unauthorized': 'ERP 连接已失效，请使用新的配对码。',
+  'erp-unpaired': '请先在第 ① 步粘贴 ERP 配对码完成连接。',
+  'erp-unauthorized': 'ERP 连接已失效，请到 ERP 重新生成配对码连接。',
   'erp-rejected': 'ERP 没有接受本次请求，请检查连接状态。',
   'erp-offline': '连不上 ERP，请检查网络后重试。',
+  'erp-upload-timeout': '三店已读取，上传 ERP 超时，请在 ERP 核对。',
   'pair-expired': '配对码无效或已过期，请到 ERP 重新生成。',
   'pair-timeout': '10 秒内没有收到 ERP 的配对结果。请刷新「TK 销量汇总」，再试一次。',
   'pair-network': '配对请求没有完成。请在同一个浏览器打开「TK 销量汇总」，刷新后重试。',
   'pair-tab-closed': 'ERP 页面在配对时关闭或刷新了，请先确认 ERP 是否显示已配对。',
   'pair-save-timeout': 'ERP 已接受配对，插件保存超时。请重新打开插件确认连接状态。',
-  'credentials-missing': '请在采集电脑上配置定制后台登录资料。',
-  'manual-verification': '后台需要人工完成验证。',
-  'login-required': '定制后台没有进入订单页，请检查账号和登录状态。',
-  'login-backoff': '刚尝试过登录，请检查账号或稍后再试。',
-  'order-list-changed': '采集期间订单列表发生变化，系统会重试。',
+  'source-unavailable': '定制后台订单页未加载，请检查网络或先测试自动登录。',
+  'source-timeout': '定制后台页面长时间未响应。',
+  'credentials-missing': '还没有填写定制后台账号，请先在第 ② 步填好商户号、账号和密码并保存。',
+  'manual-verification': '定制后台弹出验证码，请在打开的登录页完成验证后重试。',
+  'login-required': '自动登录后未进入订单页，请检查商户号/账号/密码是否正确。',
+  'login-backoff': '刚尝试过自动登录，请点「立即采集」手动重试或检查账号。',
+  'login-page-mismatch': '定制后台登录页地址不符，请点「测试自动登录」查看页面。',
+  'login-fields-mismatch': '定制后台登录输入框未匹配到，请复制诊断信息排查。',
+  'login-unavailable': '定制后台登录按钮暂不可用。',
+  'shop-unavailable': '没有切到目标店铺，请打开采集进度页查看详细日志。',
+  'page-unavailable': '订单页读取未完成，请打开采集进度页查看详细日志。',
+  'order-list-changed': '采集期间订单列表发生变化，请重试。',
+  incomplete: '读取条数与列表总数不一致，请重试。',
 };
+
 let actionActive = false;
 
-function draw(result, loadTime = false) {
-  if (result.error) throw new Error(result.error);
-  if (loadTime) time.value = result.schedule || '';
-  const report = result.status;
-  sync.disabled = !result.paired;
-  status.textContent = !result.paired ? '等待连接 ERP。'
-    : report?.state === 'running' ? '正在采集三家店铺…'
-    : report?.state === 'synced' ? `上次同步了 ${report.orders} 条订单。`
-    : report?.state === 'failed' ? errors[report.code] || '本次采集未完成，请稍后重试。'
-    : '已连接 ERP，可以开始采集。';
+function setBadge(el, text, tone) {
+  if (!el) return;
+  el.textContent = text;
+  el.className = `badge ${tone}`;
 }
 
-async function readState(loadTime = false) {
-  const {token, schedule, status} = await closeAfter(chrome.storage.local.get(['token', 'schedule', 'status']), 5000, 'addon-timeout');
-  if (!actionActive) draw({paired: Boolean(token), schedule, status}, loadTime);
+function nextRunDescription(enabled, scheduleTime, successDay) {
+  if (!enabled || !scheduleTime) return '未开启每日定时采集。勾选上方开关并保存时间即可自动运行。';
+  const clock = localClock();
+  const alreadyDoneToday = successDay === clock.day;
+  const isToday = !alreadyDoneToday && clock.time < scheduleTime;
+  const label = isToday ? `今天 ${scheduleTime}` : `明天 ${scheduleTime}`;
+  return `已开启 · 下次预计自动采集：${label}（香港时间）。浏览器开启时会自动弹后台页完成采集并关闭。`;
+}
+
+function draw(result, loadInputs = false) {
+  if (result.error) throw new Error(result.error);
+  const report = result.status || {};
+  const enabled = result.scheduleEnabled ?? Boolean(result.schedule);
+  const scheduleTime = result.schedule || '09:00';
+
+  if (loadInputs) {
+    time.value = scheduleTime;
+    scheduleEnabled.checked = enabled;
+    autoFillLogin.checked = result.autoFillLogin !== false;
+    if (result.loginCredentials) {
+      merchantField.value = result.loginCredentials.merchant || '';
+      usernameField.value = result.loginCredentials.username || '';
+      passwordField.value = result.loginCredentials.password || '';
+    }
+    if (!result.paired) stepPair.open = true;
+    if (result.hasCredentials) stepLogin.open = false;
+  }
+
+  setBadge(badgeErp, result.paired ? '已连接' : '未配对', result.paired ? 'ok' : 'warn');
+  setBadge(
+    badgeLogin,
+    result.hasCredentials ? (result.credSource === 'native' ? '本机已配' : '已保存') : '未填写',
+    result.hasCredentials ? 'ok' : 'warn',
+  );
+  setBadge(
+    badgeSchedule,
+    enabled && result.schedule ? `每日 ${result.schedule}` : '未开启',
+    enabled && result.schedule ? 'ok' : 'neutral',
+  );
+
+  scheduleStatus.textContent = nextRunDescription(enabled, result.schedule, report.successDay);
+  sync.disabled = !result.paired;
+  testLoginBtn.disabled = !result.hasCredentials;
+
+  const lastTime = report.syncedAt
+    ? new Date(report.syncedAt).toLocaleString('zh-CN', {timeZone: 'Asia/Hong_Kong'})
+    : '';
+  status.textContent = !result.paired
+    ? '第 ① 步：请先从 ERP 生成配对码并在下方连接 ERP。'
+    : !result.hasCredentials
+      ? '已连接 ERP。请在第 ② 步填好定制后台的商户号、账号和密码，即可自动登录采集。'
+      : report.state === 'running'
+        ? '正在采集中，请查看采集进度页…'
+        : report.state === 'synced'
+          ? `上次同步成功：共 ${report.orders} 单（${lastTime}）。`
+          : report.state === 'failed'
+            ? errors[report.code] || `上次采集未完成（${report.code || 'unknown'}）。`
+            : '一切就绪：可以点下方「立即采集」，或等待每日定时自动运行。';
+
+  if (detailEl) {
+    if (report.state === 'failed' && report.detail) {
+      detailEl.textContent = report.detail;
+      detailEl.hidden = false;
+    } else {
+      detailEl.textContent = '';
+      detailEl.hidden = true;
+    }
+  }
+
+  if (Array.isArray(report.shopCounts) && report.shopCounts.length) {
+    lastSummary.hidden = false;
+    lastShops.replaceChildren(
+      ...report.shopCounts.map(item => {
+        const li = document.createElement('li');
+        li.textContent = `${item.name}：${item.count} 单`;
+        return li;
+      }),
+    );
+  } else {
+    lastSummary.hidden = true;
+  }
+}
+
+async function readState(loadInputs = false) {
+  const stored = await closeAfter(
+    chrome.storage.local.get(['token', 'schedule', 'scheduleEnabled', 'autoFillLogin', 'loginCredentials', 'status']),
+    5000,
+    'addon-timeout',
+  );
+  const creds = await loadCredentials();
+  if (!actionActive) {
+    draw({
+      paired: Boolean(stored.token),
+      schedule: stored.schedule || '',
+      scheduleEnabled: stored.scheduleEnabled,
+      autoFillLogin: stored.autoFillLogin,
+      loginCredentials: stored.loginCredentials || null,
+      hasCredentials: Boolean(creds),
+      credSource: creds?.source || null,
+      status: stored.status,
+    }, loadInputs);
+  }
 }
 
 async function relayPair(code) {
@@ -84,7 +213,9 @@ async function pair(code) {
       await chrome.storage.local.set({token, status: {}});
     }});
     codeField.value = '';
-    draw({paired: true});
+    stepPair.open = false;
+    actionActive = false;
+    await readState(false);
   } catch (error) {
     status.textContent = errors[error.message] || '配对未完成，请重新打开插件再试。';
   } finally {
@@ -92,37 +223,106 @@ async function pair(code) {
     actionActive = false;
   }
 }
+
 byId('pair').addEventListener('submit', event => {
   event.preventDefault();
   if (actionActive) return;
   const code = codeField.value.replace(/[\s\u200B-\u200D\uFEFF]/g, '').toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(code)) {
     codeField.setAttribute('aria-invalid', 'true');
-    status.textContent = '请从 ERP 复制完整的配对码，再点「连接 ERP」。';
+    status.textContent = '请从 ERP 复制完整的 64 位配对码，再点「连接 ERP」。';
     codeField.focus();
     return;
   }
   codeField.removeAttribute('aria-invalid');
   void pair(code);
 });
+
+togglePassword.addEventListener('click', () => {
+  const show = passwordField.type === 'password';
+  passwordField.type = show ? 'text' : 'password';
+  togglePassword.textContent = show ? '隐藏' : '显示';
+});
+
+byId('login-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (actionActive) return;
+  const merchant = merchantField.value.trim();
+  const username = usernameField.value.trim();
+  const password = passwordField.value;
+  if (!merchant || !username || !password) {
+    loginStatus.textContent = '请把商户号、账号和密码三项都填完整再保存。';
+    return;
+  }
+  actionActive = true;
+  saveLoginBtn.disabled = true;
+  try {
+    await saveCredentials({merchant, username, password});
+    await chrome.storage.local.set({autoFillLogin: autoFillLogin.checked});
+    loginStatus.textContent = '已保存账号密码。你可以点「测试自动登录」验证填表登录。';
+    actionActive = false;
+    await readState(false);
+  } catch {
+    loginStatus.textContent = '保存失败，请重试。';
+  } finally {
+    saveLoginBtn.disabled = false;
+    actionActive = false;
+  }
+});
+
+autoFillLogin.addEventListener('change', async () => {
+  await chrome.storage.local.set({autoFillLogin: autoFillLogin.checked}).catch(() => {});
+});
+
+testLoginBtn.addEventListener('click', async () => {
+  if (actionActive) return;
+  actionActive = true;
+  testLoginBtn.disabled = true;
+  loginStatus.textContent = '正在打开定制后台测试自动填表登录…';
+  try {
+    await testAutoLogin(msg => { loginStatus.textContent = msg; });
+  } catch (error) {
+    loginStatus.textContent = errors[error.message] || `自动登录未完成（${error.message}），请检查账密或手动验证。`;
+  } finally {
+    testLoginBtn.disabled = false;
+    actionActive = false;
+  }
+});
+
+for (const chip of document.querySelectorAll('.btn-chip[data-time]')) {
+  chip.addEventListener('click', () => {
+    time.value = chip.dataset.time;
+    scheduleEnabled.checked = true;
+  });
+}
+
 byId('schedule').addEventListener('submit', async event => {
   event.preventDefault();
   if (actionActive) return;
   actionActive = true;
   try {
-    await closeAfter(chrome.storage.local.set({schedule: time.value}), 5000, 'addon-timeout');
-    if (!await chrome.alarms.get('tk-order-sync')) await chrome.alarms.create('tk-order-sync', {periodInMinutes: 1});
-    status.textContent = time.value ? '已保存每日采集时间。' : '已暂停定时采集。';
+    const enabled = scheduleEnabled.checked && Boolean(time.value);
+    await closeAfter(
+      chrome.storage.local.set({schedule: time.value, scheduleEnabled: enabled}),
+      5000,
+      'addon-timeout',
+    );
+    if (!await chrome.alarms.get('tk-order-sync')) {
+      await chrome.alarms.create('tk-order-sync', {periodInMinutes: 1});
+    }
+    actionActive = false;
+    await readState(false);
   } catch {
-    status.textContent = '采集时间没有保存，请重试。';
+    scheduleStatus.textContent = '定时设置保存失败，请重试。';
   } finally {
     actionActive = false;
   }
 });
+
 sync.addEventListener('click', async () => {
   if (actionActive) return;
   actionActive = true;
-  status.textContent = '正在打开采集进度页…';
+  status.textContent = '正在打开详细采集进度页…';
   try {
     await closeAfter(chrome.tabs.create({url: chrome.runtime.getURL('collector.html'), active: true}), 5000, 'addon-timeout');
   } catch {
@@ -131,23 +331,12 @@ sync.addEventListener('click', async () => {
     actionActive = false;
   }
 });
-configure.addEventListener('click', async () => {
-  configure.disabled = true;
-  loginStatus.textContent = '正在打开本机登录设置…';
-  try {
-    const result = await closeAfter(chrome.runtime.sendNativeMessage(credentialHost, {action: 'configure'}), 5000, 'addon-timeout').catch(() => null);
-    loginStatus.textContent = result?.opened === 'true'
-      ? '已打开本机窗口，请在窗口里填写并保存。'
-      : '请先运行安装包里的 Install-Login.cmd，然后再点这里。';
-  } catch {
-    loginStatus.textContent = '无法打开本机窗口。请重新加载插件，或运行安装包里的 Install-Login.cmd。';
-  } finally {
-    configure.disabled = false;
-  }
-});
+
 void readState(true).catch(() => {
   if (!actionActive) status.textContent = '暂时无法读取本机的 ERP 连接状态。';
 });
 chrome.storage.onChanged.addListener(changes => {
-  if (!actionActive && (changes.status || changes.token)) void readState().catch(() => {});
+  if (!actionActive && (changes.status || changes.token || changes.loginCredentials || changes.schedule || changes.scheduleEnabled)) {
+    void readState(false).catch(() => {});
+  }
 });

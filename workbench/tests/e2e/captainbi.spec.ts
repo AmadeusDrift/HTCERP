@@ -1,6 +1,111 @@
 import { expect, type Page, test } from '@playwright/test'
 import type { CaptainReport, CaptainStatus, CaptainStore } from '../../apps/web/src/models'
+import type { PerformanceWorkbenchResponse } from '../../packages/store-sales/performance-workbench'
 import { chooseOption } from './choose-option'
+
+function emptyWorkbench(): PerformanceWorkbenchResponse {
+  const emptyEntity = (entity: 'c' | 'jimei', label: string) => ({
+    entity,
+    label,
+    units: 0,
+    cancelledUnits: 0,
+    salesUsd: 0,
+    salesCny: 0,
+    avgPriceUsd: null,
+    grossProfitCny: 0,
+    grossMarginRate: null,
+    costCoveredSalesUsd: 0,
+    missingCostSkuCount: 0,
+    missingCostUnits: 0,
+    jitUnits: 0,
+    jitShare: 0,
+    sellableQty: 0,
+    inboundQty: 0,
+    reservedQty: 0,
+    inventoryValueCny: 0,
+    activeSkuCount: 0,
+    zeroSaleInStockCount: 0,
+  })
+  return {
+    generatedAt: checkedAt,
+    yesterday: day,
+    range: { preset: '7d', from: '2026-10-25', to: day, days: 7 },
+    filters: { shop: 'all', entity: 'all' },
+    settings: {
+      id: 1,
+      effectiveFrom: '2026-01-01',
+      usdToCny: 7.2,
+      referralFeeRate: 0.15,
+      defaultFulfillmentFeeUsd: 2.5,
+      storageFeeUsdPerCuft: 0.78,
+      newProductDays: 30,
+      newProductDailyTarget: 3,
+      safetyDays: 14,
+      urgentDays: 7,
+      leadTimeDays: 10,
+      overstockDays: 90,
+      slowSaleAgeDays: 45,
+      feeMonitorSeries: [],
+      updatedBy: 'system',
+      updatedAt: checkedAt,
+    },
+    weeklyFees: [],
+    shops: [
+      {
+        shop: 'U2',
+        configured: false,
+        seller: null,
+        status: 'idle',
+        coverageFrom: null,
+        through: null,
+        catalogUpdatedAt: null,
+      },
+      {
+        shop: 'U4',
+        configured: false,
+        seller: null,
+        status: 'not_configured',
+        coverageFrom: null,
+        through: null,
+        catalogUpdatedAt: null,
+      },
+    ],
+    totals: {
+      units: 0,
+      cancelledUnits: 0,
+      salesUsd: 0,
+      salesCny: 0,
+      avgPriceUsd: null,
+      grossProfitCny: 0,
+      grossMarginRate: null,
+      costCoveredSalesUsd: 0,
+      missingCostSkuCount: 0,
+      missingCostUnits: 0,
+      missingCostSalesUsd: 0,
+      jitUnits: 0,
+      jitShare: 0,
+      sellableQty: 0,
+      inboundQty: 0,
+      reservedQty: 0,
+      inventoryValueCny: 0,
+      activeSkuCount: 0,
+      zeroSaleInStockCount: 0,
+      alertCounts: { stockout: 0, urgent: 0, safety: 0, overstock: 0 },
+    },
+    entities: {
+      c: emptyEntity('c', 'C组'),
+      jimei: emptyEntity('jimei', '集美'),
+    },
+    dailyTrend: [],
+    operators: [],
+    productGroups: [],
+    skuRows: [],
+    jitMonitor: [],
+    inventoryAlerts: [],
+    newProducts: [],
+    monthlyReview: [],
+  }
+}
 
 const api = '/api/connections/captainbi'
 const checkedAt = '2026-11-02T07:30:00.000Z'
@@ -66,6 +171,7 @@ async function fixture(page: Page, baseURL: string, configured = false, role = '
           usage: {},
         },
       })
+    if (path === '/api/performance/workbench') return route.fulfill({ json: emptyWorkbench() })
     if (path === '/api/store-sales') {
       calls.push({ path })
       return route.fulfill({
@@ -206,7 +312,7 @@ test('整店报表逐页手动同步、断点重试并与 Haul 核对，切换�
   baseURL,
 }, testInfo) => {
   const app = await fixture(page, baseURL!, true)
-  await page.goto('/performance')
+  await page.goto('/performance?view=legacy')
   const source = page.getByRole('combobox', { name: '业绩数据来源' })
   await expect(source).toContainText('Amazon SP-API')
   await expect(page.getByRole('heading', { name: '团队备货占比' })).toBeVisible()
@@ -277,6 +383,10 @@ test('普通成员访问船长深链接时继续使用原有设置和直连业�
   await expect(page.getByRole('heading', { name: '团队调度与预算' })).toBeVisible()
   await expect(page.getByRole('button', { name: '船长 BI' })).toHaveCount(0)
   await page.goto('/performance?source=captainbi&store=11')
+  await expect(page.getByRole('heading', { level: 1, name: '业绩工作台' })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: '业绩数据来源' })).toHaveCount(0)
+  await expect(page.getByRole('combobox', { name: '船长 BI 店铺' })).toHaveCount(0)
+  await page.goto('/performance?view=legacy&source=captainbi&store=11')
   await expect(page.getByRole('heading', { name: '我的业绩' })).toBeVisible()
   await expect(page.getByRole('combobox', { name: '业绩数据来源' })).toHaveCount(0)
   expect(app.calls.filter((call) => call.path.startsWith(api))).toEqual([])

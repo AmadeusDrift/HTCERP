@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import type { MonthlyCostSheetRow } from '../../../packages/product-data/monthly-cost-workbook'
+import { FileDropZone } from './file-drop-zone'
 import { download } from './order-sorting-files'
-import { Dialog, ErrorBox, Field, request } from './ui'
+import { Dialog, ErrorBox, request } from './ui'
 
 const path = '/order-sorting/product-data/monthly-costs'
 const pageSize = 25
@@ -126,23 +127,20 @@ export function ProductMonthlyCostImport({
       }}
     >
       <div className="panel-body product-monthly-cost-form">
-        <Field
+        <FileDropZone
           label="成本工作簿"
+          ariaLabel="成本工作簿"
           hint="使用下载的 .xlsx 模板，每行一个店铺、SKU 和月份，单次最多 5,000 行。"
-        >
-          <input
-            type="file"
-            accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            disabled={!!busy}
-            onChange={(event) => {
-              setFile(event.currentTarget.files?.[0] ?? null)
-              event.currentTarget.value = ''
-              setPreview(null)
-              setError(null)
-            }}
-          />
-        </Field>
-        {file && <p className="product-cost-file-name">{file.name}</p>}
+          accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          file={file}
+          disabled={!!busy}
+          resetOnChange
+          onSelect={(nextFile) => {
+            setFile(nextFile)
+            setPreview(null)
+            setError(null)
+          }}
+        />
         <div className="actions">
           <button
             type="button"

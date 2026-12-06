@@ -134,18 +134,40 @@ test('会话失效后显示重新登录提示，保留页面地址', async ({ pa
   auth.expire()
   const menu = page.getByRole('button', { name: '打开导航' })
   if (await menu.isVisible()) await menu.click()
+  await page.getByRole('button', { name: '选品工作台', exact: true }).click()
   await page.getByRole('link', { name: '任务中心', exact: true }).click()
   await expect(page.getByRole('heading', { name: '登录工作台' })).toBeVisible()
   await expect(page.getByText('登录已过期，请重新登录。')).toBeVisible()
   await expect(page).toHaveURL((u) => u.pathname === '/login' && u.searchParams.get('next') === '/tasks')
 })
 
+test('未登录访问根路径登录后默认进入首页，访问新增业务页登录后保留原地址', async ({ page, baseURL }) => {
+  await sessionTest(page, null)
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: '登录工作台' })).toBeVisible()
+  await expect(page).toHaveURL(new URL('/login', baseURL).href)
+  await page.getByLabel('账号', { exact: true }).fill(viewer.username)
+  await page.getByLabel('密码', { exact: true }).fill(samplePassword)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(page).toHaveURL(new URL('/home', baseURL).href)
+  await expect(page.getByRole('heading', { name: '首页', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '退出登录' }).click()
+  await page.goto('/product-data')
+  await expect(page).toHaveURL(
+    (u) => u.pathname === '/login' && u.searchParams.get('next') === '/product-data',
+  )
+  await page.getByLabel('账号', { exact: true }).fill(viewer.username)
+  await page.getByLabel('密码', { exact: true }).fill(samplePassword)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(page).toHaveURL(new URL('/product-data', baseURL).href)
+})
+
 test('本机开发会话自动进入工作台，登录返回地址不能跳出工作台', async ({ page, baseURL }) => {
   await sessionTest(page, { ...admin, local: true })
   for (const next of ['//outside.invalid', '/api/auth/setup', '/\t/[']) {
     await page.goto('/login?next=' + encodeURIComponent(next))
-    await expect(page).toHaveURL(new URL('/', baseURL).href)
-    await expect(page.getByRole('heading', { name: '发现商品', exact: true })).toBeVisible()
+    await expect(page).toHaveURL(new URL('/home', baseURL).href)
+    await expect(page.getByRole('heading', { name: '首页', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: '退出登录' })).toHaveCount(0)
   }
 })

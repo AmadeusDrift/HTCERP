@@ -200,7 +200,7 @@ export async function dailySalesWorkflow(
       ? null
       : additional
         ? additionalSalesWindow(tick, true)
-        : scheduledSalesWindow(tick)
+        : scheduledSalesWindow(tick, true)
   if (tick !== undefined && !slot) throw new Error('Invalid daily sales slot')
   const abOnly = slot && 'abOnly' in slot && slot.abOnly
   const { start, end } = slot ?? dailySalesWindow(date)

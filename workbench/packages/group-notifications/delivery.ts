@@ -20,6 +20,7 @@ interface DeliveryInput {
   accountId: string | null
   content: string
   image?: string | null
+  phase?: 'text' | 'image'
   trial?: boolean
 }
 
@@ -43,11 +44,12 @@ function messageText(content: string, link?: string) {
 
 export function enqueueDelivery(db: D1Database, input: DeliveryInput) {
   const now = new Date().toISOString()
+  const phase = input.phase ?? 'text'
   return db
     .prepare(`INSERT INTO notification_deliveries
-    (id,service,group_id,account_id,trial,content,image,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)
-    ON CONFLICT(id) DO UPDATE SET group_id=excluded.group_id,account_id=excluded.account_id,content=excluded.content,image=excluded.image
-    WHERE notification_deliveries.status='queued' AND notification_deliveries.phase='text'`)
+    (id,service,group_id,account_id,trial,content,image,phase,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET group_id=excluded.group_id,account_id=excluded.account_id,content=excluded.content,image=excluded.image,phase=excluded.phase
+    WHERE notification_deliveries.status='queued' AND notification_deliveries.phase=excluded.phase`)
     .bind(
       input.id,
       input.service,
@@ -56,6 +58,7 @@ export function enqueueDelivery(db: D1Database, input: DeliveryInput) {
       Number(!!input.trial),
       input.content,
       input.image ?? null,
+      phase,
       now,
       now,
     )
@@ -292,12 +295,32 @@ function deliveryImages(images: string | null): string[] {
   return !images ? [] : images.startsWith('[') ? JSON.parse(images) : [images]
 }
 
-async function imageMessage(source: string | null) {
+async function encodeWecomImage(image: Uint8Array<ArrayBuffer>) {
+  if (!image.length) throw new Error('empty image')
+  const digest = new Uint8Array(await crypto.subtle.digest('MD5', image))
+  const md5 = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')
+  let base64 = ''
+  const blockSize = 24 * 1024 // Whole groups of three bytes can be encoded independently.
+  for (let offset = 0; offset < image.length; offset += blockSize)
+    base64 += btoa(String.fromCharCode(...image.subarray(offset, offset + blockSize)))
+  return { msgtype: 'image', image: { base64, md5 } }
+}
+
+async function imageMessage(env: GroupNotificationBindings, source: string | null) {
+  const maxBytes = 2 * 1024 * 1024
+  if (source?.startsWith('r2:')) {
+    const key = source.slice(3)
+    if (!key || !env.ARCHIVE) throw new Error('missing archive image')
+    const object = await env.ARCHIVE.get(key)
+    if (!object || object.size > maxBytes) throw new Error('invalid archive image')
+    const image = new Uint8Array(await object.arrayBuffer())
+    if (image.length > maxBytes) throw new Error('image too large')
+    return encodeWecomImage(image)
+  }
   const url = safeImage(source)
   if (!url || new URL(url).port || new URL(url).username || new URL(url).password)
     throw new Error('invalid image')
   const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(10000) })
-  const maxBytes = 2 * 1024 * 1024
   const contentType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
   if (
     !response.ok ||
@@ -319,15 +342,7 @@ async function imageMessage(source: string | null) {
     bytes.set(value, size)
     size += value.length
   }
-  const image = bytes.subarray(0, size)
-  if (!image.length) throw new Error('empty image')
-  const digest = new Uint8Array(await crypto.subtle.digest('MD5', image))
-  const md5 = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')
-  let base64 = ''
-  const blockSize = 24 * 1024 // Whole groups of three bytes can be encoded independently.
-  for (let offset = 0; offset < size; offset += blockSize)
-    base64 += btoa(String.fromCharCode(...image.subarray(offset, offset + blockSize)))
-  return { msgtype: 'image', image: { base64, md5 } }
+  return encodeWecomImage(bytes.subarray(0, size))
 }
 
 interface PendingDelivery {
@@ -351,7 +366,7 @@ const eligibleMention = `EXISTS(
   WHERE a.id=d.account_id AND a.active=1 AND a.role IN ('operator','admin')
   AND gm.group_id=d.group_id AND gm.enabled=1)`
 const salesService = `d.service IN (${salesServiceSql})`
-const eligibleRecipient = `(${salesService} OR (d.service='infringement' AND d.trial=0) OR ${eligibleMention})`
+const eligibleRecipient = `(${salesService} OR d.service='tk-sales' OR (d.service='infringement' AND d.trial=0) OR ${eligibleMention})`
 
 async function sendPhase(env: GroupNotificationBindings, id: string) {
   const db = env.DB
@@ -387,7 +402,7 @@ async function sendPhase(env: GroupNotificationBindings, id: string) {
     const mentioned = salesServices.some((service) => service === row.service) ? '@all' : row.userid
     payload =
       row.phase === 'image'
-        ? await imageMessage(images[0] ?? null)
+        ? await imageMessage(env, images[0] ?? null)
         : {
             msgtype: 'text',
             text: {
@@ -403,7 +418,13 @@ async function sendPhase(env: GroupNotificationBindings, id: string) {
       .prepare(`UPDATE notification_deliveries SET attempts=attempts+1,
       status=CASE WHEN attempts>=2 THEN 'failed' ELSE 'queued' END,error=?,updated_at=?
       WHERE id=? AND phase='image' AND status='queued'`)
-      .bind('商品主图读取失败，请检查原图是否可访问。', new Date().toISOString(), id)
+      .bind(
+        images[0]?.startsWith('r2:')
+          ? '报表图片读取失败，请重新生成后重试。'
+          : '商品主图读取失败，请检查原图是否可访问。',
+        new Date().toISOString(),
+        id,
+      )
       .run()
     return false
   }
@@ -419,7 +440,7 @@ async function sendPhase(env: GroupNotificationBindings, id: string) {
     .prepare(`UPDATE notification_deliveries AS d SET status='sending',updated_at=?
     WHERE id=? AND group_id=? AND phase=? AND status='queued'
     AND ${eligibleRecipient}
-    AND (${salesService} OR (CASE WHEN ${eligibleMention}
+    AND (${salesService} OR d.service='tk-sales' OR (CASE WHEN ${eligibleMention}
       THEN (SELECT m.userid FROM weekly_feedback_members m WHERE m.account_id=d.account_id) END) IS ?)
     AND EXISTS(SELECT 1 FROM notification_groups g
       WHERE g.id=d.group_id AND g.enabled=1

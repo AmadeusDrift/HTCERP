@@ -79,8 +79,10 @@ const monthlyCostReadPath =
 const monthlyCostImportPath = /^\/api\/order-sorting\/product-data\/monthly-costs\/import(?:-preview)?$/
 const monthlyCostReadLimit = sizeLimit(220_000)
 const monthlyCostImportLimit = sizeLimit(8_000_000)
+const tkOrdersLimit = sizeLimit(5_000_000)
 app.use('/api/*', (c, next) => {
-  if (c.req.path === '/api/tk-order-device/orders') return dispatchLimit(c, next)
+  if (c.req.path === '/api/tk-order-device/orders') return tkOrdersLimit(c, next)
+  if (c.req.path === '/api/tk-sales/import-xlsx') return monthlyCostImportLimit(c, next)
   if (
     /^\/api\/remote-amazon-device\/(?:jobs\/[a-f\d-]{36}\/(report|orders)|reads\/[a-f\d-]{36}\/result)$/i.test(
       c.req.path,

@@ -799,6 +799,7 @@ export function FulfillmentRulesPanel({
 }) {
   const { edit, session } = useAccess()
   const { params } = useLocation()
+  const queryClient = useQueryClient()
   const recent = useData<RecentDates>(packPath + '/recent-dates', edit)
   const [selectedDate, setSelectedDate] = useState('')
   const recentDates = recent.data ?? []
@@ -817,10 +818,88 @@ export function FulfillmentRulesPanel({
   const [view, setView] = useState<'catalog' | 'pending'>(() =>
     params.get('rulesScope') === 'orders' ? 'pending' : 'catalog',
   )
+  const [inlineDraft, setInlineDraft] = useState<{
+    code: string
+    factory: ProductFactory | ''
+    craft: (typeof crafts)[number] | ''
+    pod: boolean
+    excluded: boolean
+    piecesPerSale: number
+    version?: string
+  } | null>(null)
+  const [inlineBusy, setInlineBusy] = useState(false)
+  const [inlineError, setInlineError] = useState<Error | null>(null)
+  const [inlineMsg, setInlineMsg] = useState('')
   if (!edit) return null
   const term = search.trim().toUpperCase()
   const allRules = rules.data ?? []
   const catalog = productRuleRows(products ?? [], allRules, prefixes ?? [])
+
+  function openInlineEdit(
+    code: string,
+    rule?: FulfillmentRule,
+    fallbackFactory?: ProductFactory | null,
+    suggestion?: Pick<FulfillmentRule, 'factory' | 'craft' | 'pod'>,
+  ) {
+    setInlineError(null)
+    setInlineMsg('')
+    const targetCode = rule?.code ?? code
+    const base = rule ?? suggestion
+    setInlineDraft({
+      code: targetCode,
+      factory: (base?.factory ?? fallbackFactory ?? '') as ProductFactory | '',
+      craft: (base?.craft ?? '') as (typeof crafts)[number] | '',
+      pod: Boolean(base?.pod),
+      excluded: Boolean(rule?.excluded),
+      piecesPerSale: rule?.piecesPerSale ?? 1,
+      version: rule?.version,
+    })
+  }
+
+  async function saveInlineRule() {
+    if (!inlineDraft) return
+    setInlineBusy(true)
+    setInlineError(null)
+    setInlineMsg('')
+    try {
+      const payload = inlineDraft.excluded
+        ? {
+            code: inlineDraft.code,
+            factory: null,
+            craft: null,
+            pod: false,
+            excluded: true,
+            version: inlineDraft.version,
+          }
+        : {
+            code: inlineDraft.code,
+            factory: inlineDraft.factory || null,
+            craft: inlineDraft.craft || null,
+            pod: inlineDraft.pod || (inlineDraft.factory === '高璐工厂' && inlineDraft.craft === 'UV'),
+            excluded: false,
+            piecesPerSale:
+              inlineDraft.factory === '高璐工厂'
+                ? Math.max(1, Math.round(inlineDraft.piecesPerSale || 1))
+                : 1,
+            version: inlineDraft.version,
+          }
+      await request(fulfillmentRulePath, payload)
+      setInlineDraft(null)
+      setInlineMsg(`已保存 ${inlineDraft.code} 的分拣规则。`)
+      await Promise.all([
+        rules.refetch(),
+        queryClient.invalidateQueries({
+          predicate: ({ queryKey }) => String(queryKey[0]).startsWith(fulfillmentRulePath + '/pending/'),
+        }),
+      ])
+    } catch (failure) {
+      setInlineError(
+        failure instanceof Error ? failure : new Error('保存分拣规则失败，请核对工厂与工艺。'),
+      )
+    } finally {
+      setInlineBusy(false)
+    }
+  }
   const filtered = Boolean(term || factoryFilter || craftFilter || statusFilter)
   const list = catalog.filter(
     ({ code, terms, rule, factory }) =>
@@ -841,7 +920,10 @@ export function FulfillmentRulesPanel({
   return (
     <Panel title="C 组分拣规则" className="product-rules">
       <div className="panel-body stack">
-        <ErrorBox error={view === 'pending' ? recent.error || pending.error : rules.error} />
+        <ErrorBox
+          error={inlineError || (view === 'pending' ? recent.error || pending.error : rules.error)}
+        />
+        {inlineMsg && <Notice success>{inlineMsg}</Notice>}
         <fieldset className="product-segment" aria-label="分拣规则列表">
           <button type="button" aria-pressed={view === 'catalog'} onClick={() => setView('catalog')}>
             按产品查规则
@@ -937,7 +1019,77 @@ export function FulfillmentRulesPanel({
         )}
         {view === 'catalog' && (
           <>
-            <fieldset className="product-filter-bar" aria-label="规则筛选">
+            <div className="unified-filter-header">
+              <fieldset className="unified-pill-strip" aria-label="分拣规则快速筛选">
+                <button
+                  type="button"
+                  aria-pressed={!statusFilter && !factoryFilter}
+                  onClick={() => {
+                    setStatusFilter('')
+                    setFactoryFilter('')
+                    setPage(0)
+                  }}
+                >
+                  全部 <strong>{catalog.length}</strong>
+                </button>
+                <button
+                  type="button"
+                  className="tone-warn"
+                  aria-pressed={statusFilter === 'missing'}
+                  onClick={() => {
+                    setStatusFilter(statusFilter === 'missing' ? '' : 'missing')
+                    setFactoryFilter('')
+                    setPage(0)
+                  }}
+                >
+                  待补规则 <strong>{catalog.filter((item) => !item.rule).length}</strong>
+                </button>
+                {factories.map((factory) => {
+                  const count = catalog.filter((item) => item.factory === factory).length
+                  const active = factoryFilter === factory
+                  return (
+                    <button
+                      key={factory}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        setFactoryFilter(active ? '' : factory)
+                        setStatusFilter('')
+                        setPage(0)
+                      }}
+                    >
+                      {factory.replace('工厂', '')} <strong>{count}</strong>
+                    </button>
+                  )
+                })}
+                <button
+                  type="button"
+                  aria-pressed={statusFilter === 'pod'}
+                  onClick={() => {
+                    setStatusFilter(statusFilter === 'pod' ? '' : 'pod')
+                    setFactoryFilter('')
+                    setPage(0)
+                  }}
+                >
+                  含八点半{' '}
+                  <strong>
+                    {catalog.filter((item) => item.rule?.pod && !item.rule.excluded).length}
+                  </strong>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={statusFilter === 'excluded'}
+                  onClick={() => {
+                    setStatusFilter(statusFilter === 'excluded' ? '' : 'excluded')
+                    setFactoryFilter('')
+                    setPage(0)
+                  }}
+                >
+                  已排除 <strong>{catalog.filter((item) => item.rule?.excluded).length}</strong>
+                </button>
+              </fieldset>
+            </div>
+            <fieldset className="product-filter-bar unified-inline-bar" aria-label="规则筛选">
               <label className="product-filter-search">
                 搜索分拣规则{' '}
                 <span>
@@ -1042,44 +1194,202 @@ export function FulfillmentRulesPanel({
                       <tbody>
                         {list
                           .slice(currentPage * 25, (currentPage + 1) * 25)
-                          .map(({ code, name, rule, factory }) => (
-                            <tr key={code}>
-                              <td className="product-code">{code}</td>
-                              <td>{name || '—'}</td>
-                              <td>{factory ?? '—'}</td>
-                              <td>{rule?.craft ?? '—'}</td>
-                              <td>{!rule || rule.excluded ? '—' : (rule.piecesPerSale ?? 1)}</td>
-                              <td>
-                                {!rule ? (
-                                  <span className="product-gap-tag">待补规则</span>
-                                ) : (
-                                  <>
-                                    <span
-                                      className="dispatch-state"
-                                      data-state={rule.pod ? 'pending' : undefined}
+                          .map(({ code, name, rule, factory }) => {
+                            const editing = inlineDraft?.code === (rule?.code ?? code)
+                            const gaoluUv =
+                              editing &&
+                              !inlineDraft.excluded &&
+                              inlineDraft.factory === '高璐工厂' &&
+                              inlineDraft.craft === 'UV'
+                            return (
+                              <tr key={code} className={editing ? 'is-inline-editing' : undefined}>
+                                <td className="product-code">{code}</td>
+                                <td>{name || '—'}</td>
+                                <td>
+                                  {editing ? (
+                                    <select
+                                      aria-label={`选择 ${code} 工厂`}
+                                      disabled={inlineBusy || inlineDraft.excluded}
+                                      value={inlineDraft.factory}
+                                      onChange={(event) => {
+                                        const nextFactory = event.target.value as ProductFactory | ''
+                                        setInlineDraft({
+                                          ...inlineDraft,
+                                          factory: nextFactory,
+                                          piecesPerSale:
+                                            nextFactory === '高璐工厂' ? inlineDraft.piecesPerSale : 1,
+                                        })
+                                      }}
                                     >
-                                      {rule.excluded ? '已排除' : rule.pod ? '八点半' : '已有规则'}
-                                    </span>
-                                    {rule.code !== code && (
-                                      <small className="sorting-filename">匹配 {rule.code}</small>
+                                      <option value="">选择工厂</option>
+                                      {factories.map((f) => (
+                                        <option key={f} value={f}>
+                                          {f}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  ) : (
+                                    (factory ?? <span className="muted">未设置</span>)
+                                  )}
+                                </td>
+                                <td>
+                                  {editing ? (
+                                    <select
+                                      aria-label={`选择 ${code} 工艺`}
+                                      disabled={inlineBusy || inlineDraft.excluded}
+                                      value={inlineDraft.craft}
+                                      onChange={(event) => {
+                                        const nextCraft = event.target.value as
+                                          | (typeof crafts)[number]
+                                          | ''
+                                        setInlineDraft({
+                                          ...inlineDraft,
+                                          craft: nextCraft,
+                                          pod:
+                                            nextCraft === 'UV' ||
+                                            (nextCraft === '帆布画' && inlineDraft.pod),
+                                        })
+                                      }}
+                                    >
+                                      <option value="">选择工艺</option>
+                                      {crafts.map((c) => (
+                                        <option key={c} value={c}>
+                                          {c}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  ) : (
+                                    (rule?.craft ?? <span className="muted">—</span>)
+                                  )}
+                                </td>
+                                <td>
+                                  {editing ? (
+                                    inlineDraft.excluded ? (
+                                      '—'
+                                    ) : (
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        step={1}
+                                        className="inline-qty-input"
+                                        aria-label={`${code} 采购件数`}
+                                        disabled={inlineBusy || inlineDraft.factory !== '高璐工厂'}
+                                        value={inlineDraft.piecesPerSale}
+                                        onChange={(event) =>
+                                          setInlineDraft({
+                                            ...inlineDraft,
+                                            piecesPerSale: Math.max(1, event.target.valueAsNumber || 1),
+                                          })
+                                        }
+                                      />
+                                    )
+                                  ) : !rule || rule.excluded ? (
+                                    '—'
+                                  ) : (
+                                    (rule.piecesPerSale ?? 1)
+                                  )}
+                                </td>
+                                <td>
+                                  {editing ? (
+                                    <div className="inline-rule-flags">
+                                      <label>
+                                        <input
+                                          type="checkbox"
+                                          disabled={
+                                            inlineBusy ||
+                                            inlineDraft.excluded ||
+                                            gaoluUv ||
+                                            (inlineDraft.craft !== 'UV' &&
+                                              inlineDraft.craft !== '帆布画')
+                                          }
+                                          checked={!inlineDraft.excluded && (inlineDraft.pod || gaoluUv)}
+                                          onChange={(event) =>
+                                            setInlineDraft({ ...inlineDraft, pod: event.target.checked })
+                                          }
+                                        />
+                                        八点半
+                                      </label>
+                                      <label>
+                                        <input
+                                          type="checkbox"
+                                          disabled={inlineBusy}
+                                          checked={inlineDraft.excluded}
+                                          onChange={(event) =>
+                                            setInlineDraft({
+                                              ...inlineDraft,
+                                              excluded: event.target.checked,
+                                            })
+                                          }
+                                        />
+                                        排除
+                                      </label>
+                                    </div>
+                                  ) : !rule ? (
+                                    <span className="product-gap-tag">待补规则</span>
+                                  ) : (
+                                    <>
+                                      <span
+                                        className="dispatch-state"
+                                        data-state={rule.pod ? 'pending' : undefined}
+                                      >
+                                        {rule.excluded ? '已排除' : rule.pod ? '八点半' : '已有规则'}
+                                      </span>
+                                      {rule.code !== code && (
+                                        <small className="sorting-filename">匹配 {rule.code}</small>
+                                      )}
+                                    </>
+                                  )}
+                                </td>
+                                <td>
+                                  <div className="actions product-row-actions">
+                                    {editing ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          className="primary"
+                                          disabled={
+                                            inlineBusy ||
+                                            (!inlineDraft.excluded &&
+                                              (!inlineDraft.factory || !inlineDraft.craft))
+                                          }
+                                          onClick={() => void saveInlineRule()}
+                                        >
+                                          {inlineBusy ? '保存中…' : '保存'}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="secondary"
+                                          disabled={inlineBusy}
+                                          onClick={() => setInlineDraft(null)}
+                                        >
+                                          取消
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <button
+                                          type="button"
+                                          className="secondary"
+                                          disabled={!canMaintain || inlineBusy}
+                                          onClick={() => openInlineEdit(code, rule, factory)}
+                                        >
+                                          {rule ? '改规则' : '配规则'}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="secondary"
+                                          disabled={!canMaintain || inlineBusy}
+                                          onClick={() => onMaintain(rule?.code ?? code)}
+                                        >
+                                          完整资料
+                                        </button>
+                                      </>
                                     )}
-                                  </>
-                                )}
-                              </td>
-                              <td>
-                                <button
-                                  type="button"
-                                  className="secondary"
-                                  disabled={!canMaintain}
-                                  onClick={() => onMaintain(rule?.code ?? code)}
-                                >
-                                  {rule?.code && rule.code !== code
-                                    ? '维护匹配规则产品'
-                                    : '维护产品资料'}
-                                </button>
-                              </td>
-                            </tr>
-                          ))}
+                                  </div>
+                                </td>
+                              </tr>
+                            )
+                          })}
                       </tbody>
                     </table>
                     {!list.length && (

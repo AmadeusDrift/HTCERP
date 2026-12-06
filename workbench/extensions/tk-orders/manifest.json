@@ -1,16 +1,35 @@
 {
   "manifest_version": 3,
   "name": "TK 订单采集",
-  "version": "0.1.3",
+  "version": "0.3.0",
   "minimum_chrome_version": "114",
-  "description": "采集三家 TikTok 店铺的订单并同步到海天城 ERP。",
+  "description": "自动登录定制后台，每日定时采集三家 TikTok 店铺订单并同步到海天城 ERP，触发企微 4 张表格图推送。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAp+RLLfM2R1dyqsawkg+EprLVx4Q6cUzERV8KMYBqXCBaZ8VfXAy3jByNxZqiwpKvlpL53XM3X9TyT/9Jji14C2nEZgjDP6VoE22ugsw+OQcGKkcSw+uZQjqH9mEQk2+7uv7ecMal3iDzowsghzbZWtiHaxqrHDyeKHMphSAccfKl+KKOFVQCH/9fnyMfisi7PmwG3V8voAI1w6oKhT2nGXtRWiFMz+gyuJ6UMcx62XVu4dx34s7L7BiNMBeOboQgHWphcX1sl95nzTbsoVqBaWeXPn9O9q19jcNullfeniFzhv+fVLlo5K/1jyPuCYO37K/4ldjbtZULxHh81ZM++wIDAQAB",
   "permissions": ["alarms", "storage", "nativeMessaging"],
-  "host_permissions": ["http://htccustom.com/*", "https://htcerp.app/*"],
+  "host_permissions": [
+    "http://htccustom.com/*",
+    "https://htccustom.com/*",
+    "http://www.htccustom.com/*",
+    "https://www.htccustom.com/*",
+    "https://htcerp.app/*"
+  ],
   "background": {"service_worker": "background.mjs", "type": "module"},
   "action": {"default_popup": "panel.html"},
   "content_scripts": [
-    {"matches": ["http://htccustom.com/user/login*", "http://htccustom.com/admin/*"], "js": ["source.js"], "run_at": "document_idle"},
+    {
+      "matches": [
+        "http://htccustom.com/user/login*",
+        "http://htccustom.com/admin/*",
+        "https://htccustom.com/user/login*",
+        "https://htccustom.com/admin/*",
+        "http://www.htccustom.com/user/login*",
+        "http://www.htccustom.com/admin/*",
+        "https://www.htccustom.com/user/login*",
+        "https://www.htccustom.com/admin/*"
+      ],
+      "js": ["source.js"],
+      "run_at": "document_idle"
+    },
     {"matches": ["https://htcerp.app/tk-sales*"], "js": ["erp-pair.js"], "run_at": "document_idle"}
   ]
 }

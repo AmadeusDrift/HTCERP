@@ -1,0 +1,1 @@
+These font subset files (`noto-sans-sc-regular.bin` and `noto-sans-sc-bold.bin`) are subsetted from Google Noto Sans SC (NotoSansSC-VF.ttf), licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).

@@ -1,6 +1,6 @@
 import { Boxes, ClipboardList, Download } from 'lucide-react'
 import { useState } from 'react'
-import { ErrorBox, Loading, Panel, useAccess, useData, useWrite } from './ui'
+import { Badge, ErrorBox, Loading, Panel, useAccess, useData, useWrite } from './ui'
 import './performance-exports.css'
 
 type Status = {
@@ -17,6 +17,7 @@ type Status = {
   today: string
   yesterday: string
 }
+
 const beijing = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai',
   month: '2-digit',
@@ -76,110 +77,135 @@ function CsvButton({ url, label }: { url: string | null; label: string }) {
   )
 }
 
-function AmazonExports({ selectedDay }: { selectedDay: string | null }) {
+function U2ExportsCard() {
   const result = useData<Status>('/operations-exports/status', true, 60000)
   const [chosen, choose] = useState<string | null>(null)
   const s = result.data
-  const day = chosen ?? selectedDay ?? s?.last ?? ''
+  const day = chosen ?? s?.last ?? ''
   const valid = (d: string) => !!s?.first && d >= s.first && d <= s.last
   return (
-    <>
+    <Panel
+      title="U2 · 亚马逊直连"
+      className="perf-export-card"
+      extra={
+        s ? (
+          <Badge tone="teal">{s.shop}</Badge>
+        ) : result.isError ? (
+          <Badge tone="red">读取失败</Badge>
+        ) : (
+          <Badge tone="neutral">读取中</Badge>
+        )
+      }
+    >
       {result.isError ? (
-        <ErrorBox error={result.error} retry={() => void result.refetch()} />
+        <div className="panel-body">
+          <ErrorBox error={result.error} retry={() => void result.refetch()} />
+        </div>
       ) : !s ? (
         <Loading />
       ) : (
         <div className="perf-export-rows">
-          <div className="perf-export-filters">
-            亚马逊直连店铺 · <strong>{s.shop}</strong>
-          </div>
-          <div className="perf-export-row">
-            <ClipboardList size={19} />
-            <div className="perf-export-info">
-              <strong>Haul 订单明细</strong>
-              <small>
-                {s.through
-                  ? '同步至 ' + beijing.format(new Date(s.through)) + '（北京时间）'
-                  : '等待订单同步'}
-              </small>
-            </div>
-            <div className="perf-export-date">
-              <label>
-                美西经营日
-                <input
-                  type="date"
-                  value={day}
-                  min={s.first}
-                  max={s.last}
-                  onChange={(e) => choose(e.target.value)}
-                />
-              </label>
-              {[
-                [s.today, '今天'],
-                [s.yesterday, '昨天'],
-              ].map(([d, text]) => (
-                <button
-                  className="btn"
-                  type="button"
-                  key={text}
-                  disabled={!valid(d)}
-                  aria-pressed={day === d}
-                  onClick={() => choose(d)}
-                >
-                  {text}
-                </button>
-              ))}
-            </div>
-            <CsvButton
-              key={day}
-              label="下载订单 CSV"
-              url={valid(day) ? '/api/operations-exports/orders.csv?day=' + day : null}
-            />
-          </div>
-          <div className="perf-export-row">
-            <Boxes size={19} />
-            <div className="perf-export-info">
-              <strong>FBA 库存报表</strong>
-              <small>
-                {s.inventoryRefreshState === 'running' || s.inventoryRefreshState === 'queued'
-                  ? '正在更新完整报告，可下载当前缓存'
-                  : s.inventoryRefreshState === 'failed'
-                    ? '本轮完整报告未完成，可下载最近可用缓存'
-                    : null}
-              </small>
-              {s.inventoryStockThrough && (
+          <div className="perf-export-item">
+            <div className="perf-export-item-top">
+              <ClipboardList size={19} aria-hidden="true" />
+              <div className="perf-export-info">
+                <strong>Haul 订单明细</strong>
                 <small>
-                  补库可售增量已查至 {beijing.format(new Date(s.inventoryStockThrough))}（香港时间）
+                  {s.through
+                    ? '同步至 ' + beijing.format(new Date(s.through)) + '（北京时间）'
+                    : '等待订单同步'}
                 </small>
-              )}
-              {s.snapshot ? (
-                <>
-                  <small>
-                    {s.inventoryReportCreatedAt
-                      ? '亚马逊创建于 ' +
-                        beijing.format(new Date(s.inventoryReportCreatedAt)) +
-                        '（北京时间）'
-                      : '报告创建时间未记录'}
-                  </small>
-                  <small>
-                    {s.inventoryCachedAt
-                      ? 'ERP 缓存于 ' + beijing.format(new Date(s.inventoryCachedAt)) + '（北京时间） · '
-                      : '已缓存 · '}
-                    {(s.size / 1048576).toFixed(1)} MB
-                  </small>
-                </>
-              ) : (
-                <small>等待库存报告缓存</small>
-              )}
+              </div>
+              <div className="perf-export-actions">
+                <CsvButton
+                  key={day}
+                  label="下载订单 CSV"
+                  url={valid(day) ? '/api/operations-exports/orders.csv?day=' + day : null}
+                />
+              </div>
             </div>
-            <CsvButton
-              label="下载库存 CSV"
-              url={s.snapshot ? '/api/operations-exports/inventory.csv' : null}
-            />
+            <div className="perf-export-item-controls">
+              <div className="perf-export-date">
+                <label>
+                  美西经营日
+                  <input
+                    type="date"
+                    value={day}
+                    min={s.first}
+                    max={s.last}
+                    onChange={(e) => choose(e.target.value)}
+                  />
+                </label>
+                {[
+                  [s.today, '今天'],
+                  [s.yesterday, '昨天'],
+                ].map(([d, text]) => (
+                  <button
+                    className="btn"
+                    type="button"
+                    key={text}
+                    disabled={!valid(d)}
+                    aria-pressed={day === d}
+                    onClick={() => choose(d)}
+                  >
+                    {text}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+          <div className="perf-export-item">
+            <div className="perf-export-item-top">
+              <Boxes size={19} aria-hidden="true" />
+              <div className="perf-export-info">
+                <strong>FBA 库存报表</strong>
+                {(s.inventoryRefreshState === 'running' ||
+                  s.inventoryRefreshState === 'queued' ||
+                  s.inventoryRefreshState === 'failed') && (
+                  <small>
+                    {s.inventoryRefreshState === 'failed'
+                      ? '本轮完整报告未完成，可下载最近可用缓存'
+                      : '正在更新完整报告，可下载当前缓存'}
+                  </small>
+                )}
+                {s.inventoryStockThrough && (
+                  <small>
+                    补库可售增量已查至 {beijing.format(new Date(s.inventoryStockThrough))}（香港时间）
+                  </small>
+                )}
+                {s.snapshot ? (
+                  <>
+                    <small>
+                      {s.inventoryReportCreatedAt
+                        ? '亚马逊创建于 ' +
+                          beijing.format(new Date(s.inventoryReportCreatedAt)) +
+                          '（北京时间）'
+                        : '报告创建时间未记录'}
+                    </small>
+                    <small>
+                      {s.inventoryCachedAt
+                        ? 'ERP 缓存于 ' +
+                          beijing.format(new Date(s.inventoryCachedAt)) +
+                          '（北京时间） · '
+                        : '已缓存 · '}
+                      {(s.size / 1048576).toFixed(1)} MB
+                    </small>
+                  </>
+                ) : (
+                  <small>等待库存报告缓存</small>
+                )}
+              </div>
+              <div className="perf-export-actions">
+                <CsvButton
+                  label="下载库存 CSV"
+                  url={s.snapshot ? '/api/operations-exports/inventory.csv' : null}
+                />
+              </div>
+            </div>
           </div>
         </div>
       )}
-    </>
+    </Panel>
   )
 }
 
@@ -192,174 +218,197 @@ type U4Status = {
   orders: { ready: boolean; waiting: boolean }
 }
 
-function U4Exports({ selectedDay }: { selectedDay: string | null }) {
+function U4ExportsCard() {
   const { admin } = useAccess()
   const [day, selectDay] = useState<string | null>(null)
   const path = '/operations-exports/u4'
-  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Los_Angeles' }).format(new Date())
-  const requestedDay = day ?? (selectedDay && selectedDay < today ? selectedDay : null)
-  const request = requestedDay
-    ? path + '/status?day=' + encodeURIComponent(requestedDay)
-    : path + '/status'
-  const info = useData<U4Status>(request, true, 15000)
+  const requestPath = day ? path + '/status?day=' + encodeURIComponent(day) : path + '/status'
+  const info = useData<U4Status>(requestPath, true, 15000)
   const pair = useWrite<{ code: string; expiresAt: number }>()
   const sync = useWrite(() => void info.refetch())
   const status = info.data
-  if (info.isError)
-    return (
-      <ErrorBox
-        error={info.error}
-        retry={() => {
-          selectDay('')
-          void info.refetch()
-        }}
-      />
-    )
-  if (!status) return <Loading />
-  const code = !status.device && pair.data && pair.data.expiresAt > Date.now() ? pair.data : null
+  const code =
+    status && !status.device && pair.data && pair.data.expiresAt > Date.now() ? pair.data : null
   const send = (kind: 'orders' | 'inventory') =>
     sync.mutate({
       path: '/connections/remote-amazon/jobs',
-      body: { deviceId: status.device?.id, kind, ...(kind === 'orders' && { day: status.day }) },
+      body: { deviceId: status?.device?.id, kind, ...(kind === 'orders' && { day: status?.day }) },
     })
-  const canSync = admin && !!status.device?.id && status.device.protocolVersion >= 2
+  const canSync = admin && !!status?.device?.id && status.device.protocolVersion >= 2
+
   return (
-    <div className="perf-export-rows">
-      <div className="perf-export-filters">
-        <strong>U4 · 异地采集</strong>
-        <span>
-          {status.device
-            ? `${status.device.name} · ${status.device.online ? '在线' : '离线'}`
-            : '等待配对'}
-        </span>
-        {admin && !status.device && (
-          <button
-            className="btn"
-            disabled={pair.isPending}
-            type="button"
-            onClick={() =>
-              pair.mutate({ path: '/connections/remote-amazon/pair', body: { shop: 'U4' } })
-            }
-          >
-            生成 U4 配对码
-          </button>
-        )}
-      </div>
-      {code && (
-        <div className="perf-export-filters perf-export-date">
-          <label>
-            U4 配对码 · 10 分钟有效
-            <input
-              className="perf-pair-code"
-              value={code.code}
-              readOnly
-              onFocus={(e) => e.target.select()}
-            />
-          </label>
+    <Panel
+      title="U4 · 异地采集"
+      className="perf-export-card"
+      extra={
+        status ? (
+          <Badge tone={status.device ? (status.device.online ? 'teal' : 'amber') : 'neutral'}>
+            {status.device
+              ? `${status.device.name} · ${status.device.online ? '在线' : '离线'}`
+              : '等待配对'}
+          </Badge>
+        ) : info.isError ? (
+          <Badge tone="red">读取失败</Badge>
+        ) : (
+          <Badge tone="neutral">读取中</Badge>
+        )
+      }
+    >
+      {info.isError ? (
+        <div className="panel-body">
+          <ErrorBox
+            error={info.error}
+            retry={() => {
+              selectDay(null)
+              void info.refetch()
+            }}
+          />
         </div>
-      )}
-      {admin && (
-        <div className="perf-export-filters">
-          <a className="btn" href="/downloads/HTCERP-U4-AmazonCollector-v0.4.3.zip" download>
-            下载 U4 采集端 0.4.3
-          </a>
-        </div>
-      )}
-      <div className="perf-export-row">
-        <ClipboardList size={19} />
-        <div className="perf-export-info">
-          <strong>U4 Haul 订单明细</strong>
-          <small>
-            {status.orders.waiting
-              ? '订单采集中'
-              : status.orders.ready
-                ? '该日订单已回传'
-                : '该日订单等待同步'}
-          </small>
-        </div>
-        <div className="perf-export-date">
-          <label>
-            U4 美西经营日
-            <input
-              type="date"
-              value={status.day}
-              max={status.yesterday}
-              onChange={(e) => selectDay(e.target.value)}
-            />
-          </label>
-        </div>
-        {canSync && (
-          <button
-            className="btn"
-            type="button"
-            disabled={sync.isPending || status.orders.waiting}
-            onClick={() => send('orders')}
-          >
-            采集 U4 订单
-          </button>
-        )}
-        <CsvButton
-          key={status.day}
-          label="下载 U4 订单 CSV"
-          url={status.orders.ready ? '/api' + path + '/orders.csv?day=' + status.day : null}
-        />
-      </div>
-      <div className="perf-export-row">
-        <Boxes size={19} />
-        <div className="perf-export-info">
-          <strong>U4 FBA 库存报表</strong>
-          {status.inventory?.createdAt && (
-            <small>
-              亚马逊创建于 {beijing.format(new Date(status.inventory.createdAt))}（北京时间）
-            </small>
+      ) : !status ? (
+        <Loading />
+      ) : (
+        <>
+          <div className="perf-export-rows">
+            <div className="perf-export-item">
+              <div className="perf-export-item-top">
+                <ClipboardList size={19} aria-hidden="true" />
+                <div className="perf-export-info">
+                  <strong>U4 Haul 订单明细</strong>
+                  <small>
+                    {status.orders.waiting
+                      ? '订单采集中'
+                      : status.orders.ready
+                        ? '该日订单已回传'
+                        : '该日订单等待同步'}
+                  </small>
+                </div>
+                <div className="perf-export-actions">
+                  {canSync && (
+                    <button
+                      className="btn"
+                      type="button"
+                      disabled={sync.isPending || status.orders.waiting}
+                      onClick={() => send('orders')}
+                    >
+                      采集 U4 订单
+                    </button>
+                  )}
+                  <CsvButton
+                    key={status.day}
+                    label="下载 U4 订单 CSV"
+                    url={status.orders.ready ? '/api' + path + '/orders.csv?day=' + status.day : null}
+                  />
+                </div>
+              </div>
+              <div className="perf-export-item-controls">
+                <div className="perf-export-date">
+                  <label>
+                    U4 美西经营日
+                    <input
+                      type="date"
+                      value={status.day}
+                      max={status.yesterday}
+                      onChange={(e) => selectDay(e.target.value)}
+                    />
+                  </label>
+                </div>
+              </div>
+            </div>
+            <div className="perf-export-item">
+              <div className="perf-export-item-top">
+                <Boxes size={19} aria-hidden="true" />
+                <div className="perf-export-info">
+                  <strong>U4 FBA 库存报表</strong>
+                  {status.inventory?.createdAt && (
+                    <small>
+                      亚马逊创建于 {beijing.format(new Date(status.inventory.createdAt))}（北京时间）
+                    </small>
+                  )}
+                  <small>
+                    {status.inventory
+                      ? '最近回传于 ' +
+                        beijing.format(new Date(status.inventory.cachedAt)) +
+                        '（北京时间）'
+                      : '等待异地库存报告'}
+                  </small>
+                  {status.inventoryWaiting && <small>库存采集已排队</small>}
+                </div>
+                <div className="perf-export-actions">
+                  {canSync && (
+                    <button
+                      className="btn"
+                      type="button"
+                      disabled={sync.isPending || status.inventoryWaiting}
+                      onClick={() => send('inventory')}
+                    >
+                      采集 U4 库存
+                    </button>
+                  )}
+                  <CsvButton
+                    label="下载 U4 库存 CSV"
+                    url={status.inventory ? '/api' + path + '/inventory.csv' : null}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+          {admin && (!status.device || code) && (
+            <div className="panel-end perf-u4-pairing">
+              {!status.device && (
+                <button
+                  className="btn"
+                  disabled={pair.isPending}
+                  type="button"
+                  onClick={() =>
+                    pair.mutate({ path: '/connections/remote-amazon/pair', body: { shop: 'U4' } })
+                  }
+                >
+                  生成 U4 配对码
+                </button>
+              )}
+              {code && (
+                <div className="perf-export-date">
+                  <label>
+                    U4 配对码 · 10 分钟有效
+                    <input
+                      className="perf-pair-code"
+                      value={code.code}
+                      readOnly
+                      onFocus={(e) => e.target.select()}
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
           )}
-          <small>
-            {status.inventory
-              ? '最近回传于 ' + beijing.format(new Date(status.inventory.cachedAt)) + '（北京时间）'
-              : '等待异地库存报告'}
-          </small>
-          {status.inventoryWaiting && <small>库存采集已排队</small>}
-        </div>
-        {canSync && (
-          <button
-            className="btn"
-            type="button"
-            disabled={sync.isPending || status.inventoryWaiting}
-            onClick={() => send('inventory')}
-          >
-            采集 U4 库存
-          </button>
-        )}
-        <CsvButton
-          label="下载 U4 库存 CSV"
-          url={status.inventory ? '/api' + path + '/inventory.csv' : null}
-        />
-      </div>
-      {pair.isError && <ErrorBox error={pair.error} />}
-      {sync.isError && <ErrorBox error={sync.error} />}
-    </div>
+          {(pair.isError || sync.isError) && (
+            <div className="panel-body stack">
+              {pair.isError && <ErrorBox error={pair.error} />}
+              {sync.isError && <ErrorBox error={sync.error} />}
+            </div>
+          )}
+        </>
+      )}
+    </Panel>
   )
 }
 
 type Shop = { id: number; title: string; overlap: number }
 type CacheInfo = { pages: number; complete: boolean; mode?: 'amazon-cache' | 'paused' }
+
 function CaptainStoreReports({
   stores,
   yesterday,
-  initialDay,
-  initialStore,
   showAmazon,
 }: {
   stores: Shop[]
   yesterday: string
-  initialDay: string | null
-  initialStore: string | null
   showAmazon: () => void
 }) {
   const { admin } = useAccess()
-  const [shop, selectShop] = useState(Number(initialStore) || 0)
+  const [shop, selectShop] = useState(0)
   const store = stores.find((s) => s.id === shop) ?? stores[0]
-  const [day, setDay] = useState(initialDay && initialDay <= yesterday ? initialDay : yesterday)
+  const [day, setDay] = useState(yesterday)
   if (!store) return <p className="panel-body">尚无已授权的船长美国站店铺。</p>
   return (
     <>
@@ -394,6 +443,7 @@ function CaptainStoreReports({
     </>
   )
 }
+
 function CaptainDay({
   store,
   day,
@@ -419,13 +469,13 @@ function CaptainDay({
   return (
     <>
       {(['orders', 'inventory'] as const).map((kind) => {
-        const cached = info.data[kind],
-          orders = kind === 'orders',
-          label = orders ? '订单' : '库存'
+        const cached = info.data[kind]
+        const orders = kind === 'orders'
+        const label = orders ? '订单' : '库存'
         if (cached.mode) {
           return (
             <div className="perf-export-row" key={kind}>
-              <Boxes size={19} />
+              <Boxes size={19} aria-hidden="true" />
               <div className="perf-export-info">
                 <strong>船长 FBA 库存</strong>
                 <small>
@@ -442,7 +492,11 @@ function CaptainDay({
         }
         return (
           <div className="perf-export-row" key={kind}>
-            {orders ? <ClipboardList size={19} /> : <Boxes size={19} />}
+            {orders ? (
+              <ClipboardList size={19} aria-hidden="true" />
+            ) : (
+              <Boxes size={19} aria-hidden="true" />
+            )}
             <div className="perf-export-info">
               <strong>{orders ? '船长整店订单' : '船长 FBA 库存变动'}</strong>
               <small>
@@ -474,94 +528,38 @@ function CaptainDay({
     </>
   )
 }
-function CaptainExports({
-  day,
-  store,
-  showAmazon,
-}: {
-  day: string | null
-  store: string | null
-  showAmazon: () => void
-}) {
+
+function CaptainExportsPanel({ showAmazon }: { showAmazon: () => void }) {
   const directory = useData<{ stores: Shop[]; yesterday: string }>('/operations-exports/captain/stores')
-  if (directory.isError)
-    return <ErrorBox error={directory.error} retry={() => void directory.refetch()} />
-  return directory.data ? (
-    <CaptainStoreReports
-      {...directory.data}
-      initialDay={day}
-      initialStore={store}
-      showAmazon={showAmazon}
-    />
-  ) : (
-    <Loading />
-  )
-}
-export function PerformanceExports({
-  selectedDay,
-  captainView,
-  initialStore,
-  onAmazonShopChange,
-}: {
-  selectedDay: string | null
-  captainView: boolean
-  initialStore: string | null
-  onAmazonShopChange?: (shop: 'U2' | 'U4') => void
-}) {
-  const [source, setSource] = useState(captainView ? 'captain' : 'amazon')
-  const [amazonShop, setAmazonShop] = useState<'U2' | 'U4'>(initialStore === '6535' ? 'U4' : 'U2')
   return (
-    <Panel
-      title="运营报表下载"
-      className="perf-exports"
-      extra={
-        <fieldset className="perf-export-date" aria-label="报表数据来源">
-          <button
-            type="button"
-            className="btn"
-            aria-pressed={source === 'amazon'}
-            onClick={() => setSource('amazon')}
-          >
-            亚马逊 SP-API
-          </button>
-          <button
-            type="button"
-            className="btn"
-            aria-pressed={source === 'captain'}
-            onClick={() => setSource('captain')}
-          >
-            船长 BI
-          </button>
-        </fieldset>
-      }
-    >
-      {source === 'amazon' ? (
-        <>
-          <fieldset className="perf-export-filters perf-export-date" aria-label="亚马逊店铺">
-            {(['U2', 'U4'] as const).map((shop) => (
-              <button
-                className="btn"
-                key={shop}
-                type="button"
-                aria-pressed={amazonShop === shop}
-                onClick={() => {
-                  setAmazonShop(shop)
-                  onAmazonShopChange?.(shop)
-                }}
-              >
-                {shop}
-              </button>
-            ))}
-          </fieldset>
-          {amazonShop === 'U4' ? (
-            <U4Exports selectedDay={selectedDay} />
-          ) : (
-            <AmazonExports selectedDay={selectedDay} />
-          )}
-        </>
+    <Panel title="船长 BI 报表导出" className="perf-exports">
+      {directory.isError ? (
+        <div className="panel-body">
+          <ErrorBox error={directory.error} retry={() => void directory.refetch()} />
+        </div>
+      ) : directory.data ? (
+        <CaptainStoreReports {...directory.data} showAmazon={showAmazon} />
       ) : (
-        <CaptainExports day={selectedDay} store={initialStore} showAmazon={() => setSource('amazon')} />
+        <Loading />
       )}
     </Panel>
+  )
+}
+
+export function OperationsReportDownloads({
+  source,
+  onSourceChange,
+}: {
+  source: 'amazon' | 'captain'
+  onSourceChange: (next: 'amazon' | 'captain') => void
+}) {
+  if (source === 'captain') {
+    return <CaptainExportsPanel showAmazon={() => onSourceChange('amazon')} />
+  }
+  return (
+    <div className="perf-export-grid">
+      <U2ExportsCard />
+      <U4ExportsCard />
+    </div>
   )
 }

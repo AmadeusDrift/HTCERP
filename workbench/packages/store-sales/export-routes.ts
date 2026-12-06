@@ -128,17 +128,21 @@ exportRoutes.get('/status', async (c) => {
   let size = 0
   let inventoryReportCreatedAt: string | null = null
   let inventoryCachedAt: string | null = null
-  for (const candidate of await inventoryCandidates(c.env, identity, inventory.latest)) {
-    const file =
-      (await c.env.ARCHIVE.head(candidate.key)) ??
-      (candidate.lowCost ? await c.env.ARCHIVE.head(candidate.rawKey) : null)
-    if (file) {
-      snapshot = new Date(candidate.timestamp).toISOString()
-      inventoryReportCreatedAt = candidate.createdAt ? snapshot : null
-      inventoryCachedAt = file.uploaded.toISOString()
-      size = file.size
-      break
-    }
+  const candidates = await inventoryCandidates(c.env, identity, inventory.latest)
+  const resolved = await Promise.all(
+    candidates.map(async (candidate) => {
+      const file =
+        (await c.env.ARCHIVE.head(candidate.key)) ??
+        (candidate.lowCost ? await c.env.ARCHIVE.head(candidate.rawKey) : null)
+      return file ? { candidate, file } : null
+    }),
+  )
+  const firstFound = resolved.find((item): item is NonNullable<typeof item> => item !== null)
+  if (firstFound) {
+    snapshot = new Date(firstFound.candidate.timestamp).toISOString()
+    inventoryReportCreatedAt = firstFound.candidate.createdAt ? snapshot : null
+    inventoryCachedAt = firstFound.file.uploaded.toISOString()
+    size = firstFound.file.size
   }
   const state = await c.env.DB.prepare(
     'SELECT through_at,coverage_from FROM performance_sync_state WHERE seller=? AND connection_revision=?',

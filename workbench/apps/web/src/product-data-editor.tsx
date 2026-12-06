@@ -11,7 +11,9 @@ import {
   measurementMm,
   productAttributeColumns,
   productMeasurements,
+  productWeightColumn,
   splitLegacyProductMeasurements,
+  weightGrams,
 } from '../../../packages/product-data/measurements'
 import type { PendingSalesProduct } from '../../../packages/product-data/sales-gaps'
 import { isCGroupProduct, isSkuInProductCode } from '../../../packages/product-data/sku'
@@ -151,6 +153,12 @@ export function ProductDataEditor({
       }
       next[index] = value
     }
+    const parsedWeight = weightGrams(next[productWeightColumn])
+    if (parsedWeight === undefined) {
+      setError(new Error('重量请输入大于 0 的数值，单位 g。'))
+      return
+    }
+    next[productWeightColumn] = parsedWeight
     const price = next[7]
     if (
       typeof price === 'string' &&
@@ -411,10 +419,11 @@ export function ProductDataEditor({
                 <ProductPrintDimensions heat value={heatDimensions} onChange={setHeatDimensions} />
               )}
               <fieldset className="product-editor-dimensions">
-                <legend>尺寸</legend>
+                <legend>尺寸与重量</legend>
                 {productMeasurements.map(({ index, label }) => (
                   <div key={index}>{field(index, `${label}（mm）`, { numeric: true })}</div>
                 ))}
+                <div>{field(productWeightColumn, '重量（g）', { numeric: true })}</div>
               </fieldset>
               <div className="product-editor-grid">{field(5, '规格描述', { wide: true })}</div>
               <div className="product-editor-grid">

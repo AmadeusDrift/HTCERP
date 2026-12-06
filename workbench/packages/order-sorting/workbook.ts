@@ -2,8 +2,11 @@ import type { CellValue, Cell as ExcelCell, Workbook, Worksheet } from 'exceljs'
 import {
   measurementMm,
   productMeasurements,
+  productWeightColumn,
+  productWeightHeader,
   setProductAttribute,
   splitLegacyProductMeasurements,
+  weightGrams,
 } from '../product-data/measurements'
 import {
   crystalPrintHeader,
@@ -98,6 +101,7 @@ const optionalAttributeHeaders = [
   { index: 11, header: crystalPrintHeader },
   { index: 12, header: heatPrintAreaHeader },
   ...measurementHeaders,
+  { index: productWeightColumn, header: productWeightHeader },
 ]
 
 export async function parseAttributes(
@@ -130,8 +134,20 @@ export function attributeWorkbookRows(book: Workbook): { rows: AttributeRow[]; c
         throw new Error(`属性清单 ${cell.address} 水晶标尺寸格式不正确`)
       if (index === 12 && present && !parseHeatPrintArea(raw))
         throw new Error(`属性清单 ${cell.address} 烫画印花区域格式不正确`)
-      const next = index >= 13 ? measurementMm(raw) : present ? raw : null
-      if (next === undefined) throw new Error(`属性清单 ${cell.address} 请输入大于 0 的尺寸，单位 mm`)
+      const next =
+        index === productWeightColumn
+          ? weightGrams(raw)
+          : index >= 13
+            ? measurementMm(raw)
+            : present
+              ? raw
+              : null
+      if (next === undefined)
+        throw new Error(
+          index === productWeightColumn
+            ? `属性清单 ${cell.address} 请输入大于 0 的重量，单位 g`
+            : `属性清单 ${cell.address} 请输入大于 0 的尺寸，单位 mm`,
+        )
       setProductAttribute(row, index, next)
     }
     if (row.some((cell) => cell != null && cell !== '') && !String(row[2] ?? '').trim())
@@ -251,7 +267,7 @@ export async function exportAttributes(
   const outputRows = split ? rows.map((row) => splitLegacyProductMeasurements(row)) : rows
   const columns = optionalAttributeHeaders.filter(
     ({ index, header }) =>
-      (split && index >= 13) ||
+      (split && index >= 13 && index <= 16) ||
       value(sheet.getCell(1, index + 1)) === header ||
       outputRows.some((row) => row[index] != null),
   )

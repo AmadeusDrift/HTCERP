@@ -90,6 +90,11 @@ orderSortingRoutes.get('/history', async (c) => {
     ),
   )
 })
+orderSortingRoutes.post('/product-data/item', async (c) =>
+  c.json(
+    await new OrderSorting(c.env).saveItem(c.var.actor.role, await c.req.json(), c.var.actor.email),
+  ),
+)
 orderSortingRoutes.post('/config', async (c) =>
   c.json(
     await new OrderSorting(c.env).configure(c.var.actor.role, await c.req.json(), c.var.actor.email),

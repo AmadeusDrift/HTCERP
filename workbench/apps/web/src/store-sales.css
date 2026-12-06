@@ -1,38 +1,3 @@
-.sidebar .module-nav {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding-block: 10px;
-}
-.module-nav > nav:not(#selection-nav) {
-  padding-inline: 9px;
-}
-.sidebar .module-nav .nav-group {
-  width: calc(100% - 18px);
-  margin: 3px 9px;
-  min-height: 43px;
-  padding-inline: 14px;
-  justify-content: flex-start;
-  gap: 12px;
-}
-.module-nav .nav-group > svg:first-child {
-  transform: none;
-  stroke-width: 1.65;
-}
-.module-nav .nav-group > svg:last-child {
-  margin-left: auto;
-}
-.module-nav #selection-nav {
-  padding-left: 27px;
-}
-.module-nav > nav:not(#selection-nav) > a {
-  font-weight: 650;
-}
-.sidebar .brand small {
-  white-space: nowrap;
-  letter-spacing: 0.7px;
-}
-
 .store-sales {
   display: flex;
   flex-direction: column;

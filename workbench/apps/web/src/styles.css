@@ -281,7 +281,8 @@ details > summary {
   display: block;
   color: #aebfce;
   font: 9px / 1.55 var(--ui-font);
-  letter-spacing: 1.5px;
+  letter-spacing: 0.7px;
+  white-space: nowrap;
   margin-top: 2px;
 }
 .auth-page {
@@ -346,25 +347,82 @@ details > summary {
   color: var(--muted);
   font-size: 11px;
 }
+.sidebar .module-nav {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-block: 10px;
+}
+.sidebar .nav-divider {
+  height: 1px;
+  margin: 10px 18px 8px;
+  background: #ffffff16;
+}
 .sidebar .nav-group {
+  position: relative;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  margin: 17px 9px 2px;
-  padding: 9px 13px;
+  justify-content: flex-start;
+  gap: 12px;
+  width: calc(100% - 18px);
+  min-height: 43px;
+  margin: 3px 9px;
+  padding: 0 14px;
   background: transparent;
   border: 0;
-  color: #f0f4f8;
+  border-radius: 4px;
+  color: #cbd2dc;
   font-weight: 650;
 }
-.sidebar .nav-group:hover {
-  background: #344454;
+.sidebar .nav-group > svg:first-child {
+  width: 17px;
+  stroke-width: 1.65;
+  flex: none;
 }
-.nav-group[aria-expanded="true"] svg {
+.sidebar .nav-group > .nav-dot {
+  margin-left: auto;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #aac2d9;
+  flex: none;
+}
+.sidebar .nav-group > svg:last-child {
+  margin-left: auto;
+  flex: none;
+  transition: transform 0.16s ease;
+}
+.sidebar .nav-group > .nav-dot + svg:last-child {
+  margin-left: 4px;
+}
+.sidebar .nav-group:hover {
+  background: #2a3541;
+  color: #fff;
+}
+.sidebar .nav-group[aria-expanded="true"] {
+  color: #f0f4f8;
+}
+.sidebar .nav-group[aria-expanded="true"] > svg:last-child {
   transform: rotate(90deg);
 }
+.sidebar .nav-group.active {
+  background: #344455;
+  color: #fff;
+}
+.sidebar .nav-group.active:before {
+  content: "";
+  position: absolute;
+  left: 0;
+  width: 3px;
+  height: 22px;
+  background: #9ab6d2;
+  border-radius: 0 2px 2px 0;
+}
 .sidebar nav {
-  padding: 0 9px 0 19px;
+  padding: 0 9px;
+}
+.sidebar #selection-nav {
+  padding: 0 9px 0 27px;
 }
 .sidebar nav a {
   display: flex;
@@ -375,12 +433,18 @@ details > summary {
   padding: 0 14px;
   color: #cbd2dc;
   border-radius: 4px;
-  font-weight: 500;
+  font-weight: 650;
   position: relative;
+}
+.sidebar #selection-nav a {
+  height: 36px;
+  font-size: 13px;
+  font-weight: 500;
 }
 .sidebar nav a svg {
   width: 17px;
   stroke-width: 1.65;
+  flex: none;
 }
 .sidebar nav a:hover {
   background: #2a3541;
@@ -2175,7 +2239,8 @@ dialog::backdrop {
     padding-inline: 15px;
     gap: 8px;
   }
-  .sidebar nav a {
+  .sidebar nav a,
+  .sidebar .nav-group {
     padding-inline: 12px;
   }
   .topbar {
@@ -2223,7 +2288,8 @@ dialog::backdrop {
     width: 29px;
     height: 29px;
   }
-  .sidebar nav a {
+  .sidebar nav a,
+  .sidebar .nav-group {
     font-size: 13px;
     gap: 8px;
   }
@@ -2785,7 +2851,9 @@ dialog::backdrop {
   .dialog-actions button,
   button.wb-select,
   .wb-select-menu .wb-select-option,
-  .sidebar nav a {
+  .sidebar nav a,
+  .sidebar #selection-nav a,
+  .sidebar .nav-group {
     min-height: 44px;
   }
   .products-table .row-btn,

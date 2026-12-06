@@ -6,6 +6,7 @@ import { marketplace } from '../weekly-feedback/model'
 import { feedbackOwnerRules, matchFeedbackOwner } from '../weekly-feedback/owner-rules'
 import { salesTeamMembers } from './assignments'
 import { dailySalesWindow } from './daily'
+import { type DailySkuFactRow, readDailyFactsRange } from './daily-facts'
 import {
   daysBefore,
   type PerformanceSkuList,
@@ -34,13 +35,22 @@ async function ownersFor(db: D1Database, seller: string, skus: string[]) {
   ).results
   const names = new Map(accounts.map((a) => [a.id, a.name]))
   const saved = new Map<string, Owner>()
-  for (let offset = 0; offset < skus.length; offset += 80) {
-    const batch = skus.slice(offset, offset + 80)
-    const { results } = await db
-      .prepare(`SELECT sku,account_id,source FROM weekly_feedback_owners
-      WHERE seller=? AND marketplace=? AND sku IN (${batch.map(() => '?').join(',')})`)
-      .bind(seller, marketplace, ...batch)
-      .all<{ sku: string; account_id: string; source: string }>()
+  const uniqueSkus = [...new Set(skus)]
+  const batches: string[][] = []
+  for (let offset = 0; offset < uniqueSkus.length; offset += 500) {
+    batches.push(uniqueSkus.slice(offset, offset + 500))
+  }
+  const ownerPages = await Promise.all(
+    batches.map((batch) =>
+      db
+        .prepare(`SELECT o.sku,o.account_id,o.source FROM weekly_feedback_owners o
+          JOIN json_each(?3) k ON k.value=o.sku
+          WHERE o.seller=?1 AND o.marketplace=?2`)
+        .bind(seller, marketplace, JSON.stringify(batch))
+        .all<{ sku: string; account_id: string; source: string }>(),
+    ),
+  )
+  for (const { results } of ownerPages) {
     for (const row of results) {
       const name = names.get(row.account_id)
       if (name) saved.set(row.sku, { id: row.account_id, name, source: row.source })
@@ -80,17 +90,29 @@ type GroupedLine = {
   line_count: number
   cancelled_units: number
 }
-async function dayLines(db: D1Database, identity: SourceIdentity, date: string) {
-  const { start, end } = dailySalesWindow(date)
-  return (
-    await db
-      .prepare(`SELECT sku,MAX(title) title,SUM(quantity) units,SUM(known_cents) cents,COUNT(*) line_count,
-    SUM(CASE WHEN cancelled=1 THEN quantity ELSE 0 END) cancelled_units
-    FROM performance_order_lines WHERE seller=? AND connection_revision=? AND purchased_at>=? AND purchased_at<?
-    GROUP BY sku,known_cents IS NULL`)
-      .bind(identity.seller, identity.revision, start, end)
-      .all<GroupedLine>()
-  ).results
+function factToGroupedLines(fact: DailySkuFactRow): GroupedLine[] {
+  const out: GroupedLine[] = []
+  if (fact.known_cents_lines > 0) {
+    out.push({
+      sku: fact.sku,
+      title: fact.title,
+      units: fact.known_cents_units,
+      cents: fact.known_cents_sum,
+      line_count: fact.known_cents_lines,
+      cancelled_units: fact.unknown_cents_lines > 0 ? 0 : fact.cancelled_units,
+    })
+  }
+  if (fact.unknown_cents_lines > 0) {
+    out.push({
+      sku: fact.sku,
+      title: fact.title,
+      units: fact.unknown_cents_units,
+      cents: null,
+      line_count: fact.unknown_cents_lines,
+      cancelled_units: fact.cancelled_units,
+    })
+  }
+  return out
 }
 
 export async function performanceReport(
@@ -165,14 +187,28 @@ export async function performanceReportForScope(
     sync,
   }
   if (!identity) return report
-  const groups = await Promise.all(
-    Array.from({ length: 7 }, async (_, offset) => {
-      const date = daysBefore(yesterday, offset)
-      const { start, end } = dailySalesWindow(date)
-      const [rows, complete] = await Promise.all([dayLines(db, identity, date), covers(start, end)])
-      return { date, rows, complete }
-    }),
-  )
+  const dateList = Array.from({ length: 7 }, (_, offset) => daysBefore(yesterday, offset))
+  const [facts, coverageList] = await Promise.all([
+    readDailyFactsRange(db, identity, dateList),
+    Promise.all(
+      dateList.map(async (date) => {
+        const { start, end } = dailySalesWindow(date)
+        return [date, await covers(start, end)] as const
+      }),
+    ),
+  ])
+  const coverageByDate = new Map(coverageList)
+  const factsByDate = new Map<string, GroupedLine[]>()
+  for (const fact of facts) {
+    const list = factsByDate.get(fact.sale_date) ?? []
+    list.push(...factToGroupedLines(fact))
+    factsByDate.set(fact.sale_date, list)
+  }
+  const groups = dateList.map((date) => ({
+    date,
+    rows: factsByDate.get(date) ?? [],
+    complete: coverageByDate.get(date) ?? false,
+  }))
   const skus = [...new Set(groups.flatMap((g) => g.rows.flatMap((r) => (r.sku ? [r.sku] : []))))]
   const [{ owners }, teamMembers] = await Promise.all([
     ownersFor(db, identity.seller, skus),

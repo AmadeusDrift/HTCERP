@@ -1,5 +1,4 @@
 import type { AttributeRow, Cell } from '../order-sorting/rules'
-import { productFactoryColumn } from './factory'
 
 export const productMeasurements = [
   { index: 13, label: '厚度' },
@@ -7,10 +6,23 @@ export const productMeasurements = [
   { index: 15, label: '宽' },
   { index: 16, label: '高' },
 ] as const
-export const productAttributeColumns = productFactoryColumn + 1
+export const productWeightColumn = 18
+export const productWeightHeader = '重量（g）'
+export const productAttributeColumns = productWeightColumn + 1
 
 const unit = /(?:mm|cm|毫米|厘米)$/i
 const numberWithUnit = /^(\d+(?:\.\d+)?|\.\d+)\s*(mm|cm|毫米|厘米)?$/i
+const weightWithUnit = /^(\d+(?:\.\d+)?|\.\d+)\s*(g|kg|克|千克|公斤)?$/i
+
+export function weightGrams(value: Cell | undefined): number | null | undefined {
+  if (value == null || value === '') return null
+  const text = String(value).trim()
+  if (!text) return null
+  const match = weightWithUnit.exec(text)
+  if (!match) return undefined
+  const grams = Number(match[1]) * (/^(?:kg|千克|公斤)$/i.test(match[2] ?? 'g') ? 1000 : 1)
+  return grams > 0 && Number.isFinite(grams) ? Number(grams.toPrecision(12)) : undefined
+}
 
 export function measurementMm(value: Cell | undefined, defaultUnit = 'mm'): number | null | undefined {
   if (value == null || value === '') return null

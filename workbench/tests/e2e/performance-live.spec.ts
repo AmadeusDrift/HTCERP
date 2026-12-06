@@ -1,4 +1,5 @@
 import { expect, type Page, test } from '@playwright/test'
+import type { PerformanceWorkbenchResponse } from '../../packages/store-sales/performance-workbench'
 import {
   type PerformanceSkuList,
   provisionalPolicy,
@@ -68,6 +69,122 @@ function liveReport(): StoreSales & { sync: NonNullable<StoreSales['sync']> } {
   }
 }
 
+function workbenchReport(): PerformanceWorkbenchResponse {
+  const summary = (entity: 'c' | 'jimei', label: string) => ({
+    entity,
+    label,
+    units: entity === 'c' ? 12 : 0,
+    cancelledUnits: 0,
+    salesUsd: entity === 'c' ? 45 : 0,
+    salesCny: entity === 'c' ? 324 : 0,
+    avgPriceUsd: entity === 'c' ? 3.75 : null,
+    grossProfitCny: entity === 'c' ? 96 : 0,
+    grossMarginRate: entity === 'c' ? 29.6 : null,
+    costCoveredSalesUsd: entity === 'c' ? 45 : 0,
+    missingCostSkuCount: 0,
+    missingCostUnits: 0,
+    jitUnits: entity === 'c' ? 5 : 0,
+    jitShare: entity === 'c' ? 41.7 : 0,
+    sellableQty: entity === 'c' ? 80 : 0,
+    inboundQty: 0,
+    reservedQty: 0,
+    inventoryValueCny: entity === 'c' ? 400 : 0,
+    activeSkuCount: entity === 'c' ? 2 : 0,
+    zeroSaleInStockCount: 0,
+  })
+  return {
+    generatedAt: '2026-11-16T08:05:00.000Z',
+    yesterday: '2026-11-15',
+    range: { preset: '7d', from: '2026-11-09', to: '2026-11-15', days: 7 },
+    filters: { shop: 'all', entity: 'all' },
+    settings: {
+      id: 1,
+      effectiveFrom: '2026-01-01',
+      usdToCny: 7.2,
+      referralFeeRate: 0.15,
+      defaultFulfillmentFeeUsd: 2.5,
+      storageFeeUsdPerCuft: 0.78,
+      newProductDays: 30,
+      newProductDailyTarget: 3,
+      safetyDays: 14,
+      urgentDays: 7,
+      leadTimeDays: 10,
+      overstockDays: 90,
+      slowSaleAgeDays: 45,
+      feeMonitorSeries: [],
+      updatedBy: 'system',
+      updatedAt: '2026-11-16T08:00:00.000Z',
+    },
+    weeklyFees: [],
+    shops: [
+      {
+        shop: 'U2',
+        configured: true,
+        seller: 'U2 主店',
+        status: 'complete',
+        coverageFrom: '2026-11-09T08:00:00.000Z',
+        through: '2026-11-16T08:00:00.000Z',
+        catalogUpdatedAt: '2026-11-16T08:00:00.000Z',
+      },
+      {
+        shop: 'U4',
+        configured: false,
+        seller: null,
+        status: 'not_configured',
+        coverageFrom: null,
+        through: null,
+        catalogUpdatedAt: null,
+      },
+    ],
+    totals: {
+      units: 12,
+      cancelledUnits: 0,
+      salesUsd: 45,
+      salesCny: 324,
+      avgPriceUsd: 3.75,
+      grossProfitCny: 96,
+      grossMarginRate: 29.6,
+      costCoveredSalesUsd: 45,
+      missingCostSkuCount: 0,
+      missingCostUnits: 0,
+      missingCostSalesUsd: 0,
+      jitUnits: 5,
+      jitShare: 41.7,
+      sellableQty: 80,
+      inboundQty: 0,
+      reservedQty: 0,
+      inventoryValueCny: 400,
+      activeSkuCount: 2,
+      zeroSaleInStockCount: 0,
+      alertCounts: { stockout: 0, urgent: 0, safety: 0, overstock: 0 },
+    },
+    entities: {
+      c: summary('c', 'C组'),
+      jimei: summary('jimei', '集美'),
+    },
+    dailyTrend: [],
+    operators: [
+      {
+        operator: '运营甲',
+        entity: 'c',
+        units: 12,
+        salesUsd: 45,
+        grossProfitCny: 96,
+        grossMarginRate: 29.6,
+        missingCostSkuCount: 0,
+        jitUnits: 5,
+        skuCount: 2,
+      },
+    ],
+    productGroups: [],
+    skuRows: [],
+    jitMonitor: [],
+    inventoryAlerts: [],
+    newProducts: [],
+    monthlyReview: [],
+  }
+}
+
 async function currentStore(page: Page, role: 'admin' | 'operator' = 'admin') {
   const state = {
     report: liveReport(),
@@ -111,6 +228,7 @@ async function currentStore(page: Page, role: 'admin' | 'operator' = 'admin') {
           },
         },
       })
+    if (url.pathname === '/api/performance/workbench') return route.fulfill({ json: workbenchReport() })
     if (url.pathname === '/api/store-sales')
       return route.fulfill({
         json:
@@ -154,10 +272,48 @@ async function currentStore(page: Page, role: 'admin' | 'operator' = 'admin') {
   return state
 }
 
+test('业绩表默认进入新版业绩工作台，保持纯粹并导流至下载专区与旧版视图', async ({ page }) => {
+  await currentStore(page)
+  await page.goto('/performance')
+  await expect(page.getByRole('heading', { level: 1, name: '业绩工作台' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '下载订单 CSV' })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: '前往下载专区' })).toHaveAttribute(
+    'href',
+    '/download-center',
+  )
+  await page.getByRole('button', { name: '导出与对账' }).click()
+  const dialog = page.getByRole('dialog', { name: '导出与船长 BI 对账工具' })
+  await expect(dialog.getByRole('link', { name: '前往下载专区（订单 / 库存报表）' })).toHaveAttribute(
+    'href',
+    '/download-center?tab=reports',
+  )
+  await expect(dialog.getByRole('link', { name: '船长 BI 报表下载' })).toHaveAttribute(
+    'href',
+    '/download-center?tab=reports&source=captain',
+  )
+  await expect(dialog.getByRole('link', { name: '打开船长 BI 对账视图' })).toHaveAttribute(
+    'href',
+    '/performance?source=captainbi',
+  )
+  await dialog.getByRole('link', { name: '旧版单日业绩与 SKU 负责人视图' }).click()
+  await expect(page).toHaveURL(
+    (url) => url.pathname === '/performance' && url.searchParams.get('view') === 'legacy',
+  )
+  await expect(page.getByRole('heading', { level: 1, name: '业绩表' })).toBeVisible()
+  await expect(page.getByRole('link', { name: '返回业绩工作台' })).toHaveAttribute(
+    'href',
+    '/performance',
+  )
+  await expect(page.getByRole('link', { name: '前往下载专区' })).toHaveAttribute(
+    'href',
+    '/download-center',
+  )
+})
+
 test('真实店铺首页显示部分金额、待接入刊登和真实历史链接', async ({ page }) => {
   await currentStore(page)
   await page.goto('/home')
-  await expect(page.getByText('当前店铺 · 美国站 Haul', { exact: true })).toBeVisible()
+  await expect(page.getByText('U2 · 美国站 Haul', { exact: true })).toBeVisible()
   await expect(page.getByText('店铺收纳架', { exact: true })).toBeVisible()
   await expect(page.getByText('该经营日尚未同步完整，以下为已读取订单的试算结果。')).toBeVisible()
   const metrics = page.getByRole('region', { name: '团队汇总' })
@@ -171,13 +327,16 @@ test('真实店铺首页显示部分金额、待接入刊登和真实历史链�
     .filter({ has: page.getByRole('heading', { name: '历史销售' }) })
   await expect(history.getByRole('link', { name: '查看业绩' }).nth(1)).toHaveAttribute(
     'href',
-    '/performance?date=2026-11-14',
+    '/performance?view=legacy&date=2026-11-14',
   )
   await history.getByRole('link', { name: '查看业绩' }).nth(1).click()
   await expect(page.getByRole('combobox', { name: '业绩经营日' })).toContainText('2026-11-14')
   await chooseOption(page.getByRole('combobox', { name: '业绩经营日' }), '2026-11-15')
   await expect(page).toHaveURL(
-    (url) => url.searchParams.get('date') === '2026-11-15' && !url.searchParams.has('view'),
+    (url) =>
+      url.searchParams.get('view') === 'legacy' &&
+      url.searchParams.get('date') === '2026-11-15' &&
+      !url.searchParams.has('preview'),
   )
   const quality = page
     .locator('section')
@@ -197,7 +356,7 @@ test('运营看到自己的业绩与商品，不能操作管理员功能', async
     day.operators = [{ name: '运营甲', summary: own }]
     day.products = day.products.filter((product) => product.operator === '运营甲')
   }
-  await page.goto('/performance')
+  await page.goto('/performance?view=legacy')
   const performance = page
     .locator('section')
     .filter({ has: page.getByRole('heading', { name: '我的业绩' }) })
@@ -235,7 +394,7 @@ test('管理员发起同步后显示分页进度并自动刷新完成状态', as
 
 test('SKU 管理搜索已同步订单并保存负责人，清除手工指定后恢复规则匹配', async ({ page }) => {
   const state = await currentStore(page)
-  await page.goto('/performance')
+  await page.goto('/performance?view=legacy')
   expect(state.skuQueries).toEqual([])
   await page.getByRole('button', { name: '管理 SKU 负责人' }).click()
   await expect(page.getByText(/仅显示当前店铺已同步订单中的 SKU/)).toBeVisible()
@@ -267,7 +426,7 @@ test('同步或负责人保存失败显示可重试错误，不伪报保存成�
   const state = await currentStore(page)
   state.syncError = true
   state.ownerError = true
-  await page.goto('/performance')
+  await page.goto('/performance?view=legacy')
   await page.getByRole('button', { name: '同步当前店铺订单' }).click()
   await expect(page.getByRole('alert')).toContainText('当前店铺连接需要重新授权。')
   await expect(page.getByRole('button', { name: '同步当前店铺订单' })).toBeEnabled()
@@ -308,7 +467,7 @@ test('昨天尚无订单数据时保留历史，不把更早日期标为昨日�
   await expect(page.getByText('店铺收纳架', { exact: true })).toHaveCount(0)
   await expect(page.getByRole('link', { name: '查看业绩' })).toHaveAttribute(
     'href',
-    '/performance?date=2026-11-14',
+    '/performance?view=legacy&date=2026-11-14',
   )
 })
 
@@ -345,16 +504,21 @@ test('管理员样张保留排序筛选和样张日期链接，返回后恢复�
   await expect(ranking.locator('tbody tr')).toHaveCount(1)
   await expect(page.getByRole('link', { name: '查看样张' }).nth(1)).toHaveAttribute(
     'href',
-    '/performance?view=preview&date=2026-11-14',
+    '/performance?view=legacy&preview=1&date=2026-11-14',
   )
   await page.getByRole('link', { name: '查看样张' }).nth(1).click()
   await chooseOption(page.getByRole('combobox', { name: '业绩经营日' }), '2026-11-15')
   await expect(page).toHaveURL(
-    (url) => url.searchParams.get('view') === 'preview' && url.searchParams.get('date') === '2026-11-15',
+    (url) =>
+      url.searchParams.get('view') === 'legacy' &&
+      url.searchParams.get('preview') === '1' &&
+      url.searchParams.get('date') === '2026-11-15',
   )
   await page.getByRole('link', { name: '返回店铺数据' }).click()
-  await expect(page).toHaveURL((url) => !url.searchParams.has('view'))
-  await expect(page.getByText('当前店铺 · 美国站 Haul', { exact: true })).toBeVisible()
+  await expect(page).toHaveURL(
+    (url) => url.searchParams.get('view') === 'legacy' && !url.searchParams.has('preview'),
+  )
+  await expect(page.getByText('U2 · 美国站 Haul', { exact: true })).toBeVisible()
   await expect(page.getByText('管理员模拟样张', { exact: true })).toHaveCount(0)
   expect(state.writes).toEqual([])
 })

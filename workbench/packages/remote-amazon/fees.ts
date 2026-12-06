@@ -1,6 +1,7 @@
 import type { WorkflowStep } from 'cloudflare:workers'
 import type { OpsBindings } from '../operations/model'
 import { feeDay, readShirtFees, remoteFeeSnapshotKey, type Snapshot } from '../store-sales/c-shirt-fees'
+import { syncWeeklyFeesFromR2Snapshots } from '../store-sales/performance-settings'
 import { remotePerformanceIdentity, remotePerformanceState } from './performance'
 import { remoteReadDevice } from './read-queue'
 
@@ -62,6 +63,7 @@ export async function remoteFeeWorkflow(env: OpsBindings, step: WorkflowStep, id
     await env.ARCHIVE.put(remoteFeeSnapshotKey(day, product), JSON.stringify(result), {
       onlyIf: { etagDoesNotMatch: '*' },
     })
+    await syncWeeklyFeesFromR2Snapshots(env.DB, env.ARCHIVE, 'U4', day).catch(() => null)
   })
   return { day, product, rows: result.rows.length }
 }

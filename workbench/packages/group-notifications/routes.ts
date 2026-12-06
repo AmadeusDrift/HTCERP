@@ -31,13 +31,14 @@ import {
 
 export const groupNotificationRoutes = new Hono<AppEnv>()
 const salesService = z.enum(salesServices)
-const service = z.enum(['feedback', 'infringement', ...salesService.options])
+const service = z.enum(['feedback', 'infringement', 'tk-sales', ...salesService.options])
 const destinationTables = {
   'daily-sales': 'daily_sales_destination',
   'daily-sales-c': 'daily_sales_c_destination',
   'daily-sales-ab': 'daily_sales_ab_destination',
   'daily-sales-extra': 'daily_sales_extra_destination',
-} satisfies Record<SalesNotificationService, string>
+  'tk-sales': 'tk_sales_destination',
+} satisfies Record<SalesNotificationService | 'tk-sales', string>
 const specialtySales = {
   'daily-sales-c': { field: 'cSkuUnits', ignoreAbOnly: true },
   'daily-sales-ab': { field: 'abSkuUnits', ignoreAbOnly: false },
@@ -73,6 +74,7 @@ const newGroupInput = z.union([
     cTeamSales: z.literal(true).optional(),
     abTeamSales: z.literal(true).optional(),
     extraSales: z.literal(true).optional(),
+    tkSales: z.literal(true).optional(),
   }),
 ])
 
@@ -132,15 +134,17 @@ groupNotificationRoutes.post('/groups', async (c) => {
       webhook.hint,
     )
   const sales =
-    'extraSales' in input && input.extraSales
-      ? 'daily-sales-extra'
-      : 'abTeamSales' in input && input.abTeamSales
-        ? 'daily-sales-ab'
-        : 'cTeamSales' in input && input.cTeamSales
-          ? 'daily-sales-c'
-          : 'dailySales' in input && input.dailySales
-            ? 'daily-sales'
-            : null
+    'tkSales' in input && input.tkSales
+      ? 'tk-sales'
+      : 'extraSales' in input && input.extraSales
+        ? 'daily-sales-extra'
+        : 'abTeamSales' in input && input.abTeamSales
+          ? 'daily-sales-ab'
+          : 'cTeamSales' in input && input.cTeamSales
+            ? 'daily-sales-c'
+            : 'dailySales' in input && input.dailySales
+              ? 'daily-sales'
+              : null
   const [added] = await db.batch([
     add,
     ...(sales

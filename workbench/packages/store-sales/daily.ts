@@ -63,29 +63,33 @@ export const skuIsJimei = (sku: string) => /j1t/i.test(sku)
 export const dailySalesSkuTeam = (sku: string, assignedTeam?: keyof DailySalesGroups) =>
   assignedTeam ?? (/ja/i.test(sku) ? 'b' : undefined)
 
-// UTC equivalents of 05:00, 08:00, 14:00, 20:00 and 23:00 Beijing time.
-const additionalSalesHours = new Set([21, 0, 6, 12, 15])
+// UTC equivalents of 05:00, 08:00, 14:00 and 20:00 Beijing time (11:00, 16:00 and 23:00 retired).
+const additionalSalesHours = new Set([21, 0, 6, 12])
 
 export function additionalSalesWindow(tick: number, includeRetiredCutoffs = false) {
   const end = new Date(tick)
   const hour = end.getUTCHours()
   // A workflow already created for an old cutoff can still resume.
-  const retired = includeRetiredCutoffs && (hour === 3 || hour === 8)
+  const retired = includeRetiredCutoffs && (hour === 3 || hour === 8 || hour === 15)
   if (end.getUTCMinutes() !== 0 || (!additionalSalesHours.has(hour) && !retired)) return null
   return cumulativeSalesWindow(end, (hour + 16) % 24 || 24)
 }
 
-export function scheduledSalesWindow(tick: number) {
+export function scheduledSalesWindow(tick: number, includeRetiredCutoffs = false) {
   const end = new Date(tick)
   const hour = end.getUTCHours() + end.getUTCMinutes() / 60
   // Beijing 08:00 is reserved for the AB ranking. All windows start at Beijing 16:00.
-  const hours = new Map([
-    [15, 7],
+  // Beijing 16:10 (UTC 08:00 cutoff) and 23:00 (UTC 15:00 cutoff) are retired.
+  const activeHours = new Map([
     [23, 15],
     [0, 16],
     [3.5, 19.5],
+  ])
+  const retiredHours = new Map([
+    [15, 7],
     [8, 24],
-  ]).get(hour)
+  ])
+  const hours = activeHours.get(hour) ?? (includeRetiredCutoffs ? retiredHours.get(hour) : undefined)
   if (hours === undefined) return null
   return { ...cumulativeSalesWindow(end, hours), ...(hour === 0 ? { abOnly: true } : {}) }
 }

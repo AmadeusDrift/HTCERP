@@ -1,4 +1,109 @@
 import { expect, test } from '@playwright/test'
+import type { PerformanceWorkbenchResponse } from '../../packages/store-sales/performance-workbench'
+
+function emptyWorkbench(): PerformanceWorkbenchResponse {
+  const emptyEntity = (entity: 'c' | 'jimei', label: string) => ({
+    entity,
+    label,
+    units: 0,
+    cancelledUnits: 0,
+    salesUsd: 0,
+    salesCny: 0,
+    avgPriceUsd: null,
+    grossProfitCny: 0,
+    grossMarginRate: null,
+    costCoveredSalesUsd: 0,
+    missingCostSkuCount: 0,
+    missingCostUnits: 0,
+    jitUnits: 0,
+    jitShare: 0,
+    sellableQty: 0,
+    inboundQty: 0,
+    reservedQty: 0,
+    inventoryValueCny: 0,
+    activeSkuCount: 0,
+    zeroSaleInStockCount: 0,
+  })
+  return {
+    generatedAt: '2026-12-04T10:00:00.000Z',
+    yesterday: '2026-12-03',
+    range: { preset: '7d', from: '2026-11-27', to: '2026-12-03', days: 7 },
+    filters: { shop: 'all', entity: 'all' },
+    settings: {
+      id: 1,
+      effectiveFrom: '2026-01-01',
+      usdToCny: 7.2,
+      referralFeeRate: 0.15,
+      defaultFulfillmentFeeUsd: 2.5,
+      storageFeeUsdPerCuft: 0.78,
+      newProductDays: 30,
+      newProductDailyTarget: 3,
+      safetyDays: 14,
+      urgentDays: 7,
+      leadTimeDays: 10,
+      overstockDays: 90,
+      slowSaleAgeDays: 45,
+      feeMonitorSeries: [],
+      updatedBy: 'system',
+      updatedAt: '2026-12-04T00:00:00.000Z',
+    },
+    weeklyFees: [],
+    shops: [
+      {
+        shop: 'U2',
+        configured: true,
+        seller: 'U2 模拟',
+        status: 'idle',
+        coverageFrom: null,
+        through: null,
+        catalogUpdatedAt: null,
+      },
+      {
+        shop: 'U4',
+        configured: false,
+        seller: null,
+        status: 'not_configured',
+        coverageFrom: null,
+        through: null,
+        catalogUpdatedAt: null,
+      },
+    ],
+    totals: {
+      units: 0,
+      cancelledUnits: 0,
+      salesUsd: 0,
+      salesCny: 0,
+      avgPriceUsd: null,
+      grossProfitCny: 0,
+      grossMarginRate: null,
+      costCoveredSalesUsd: 0,
+      missingCostSkuCount: 0,
+      missingCostUnits: 0,
+      missingCostSalesUsd: 0,
+      jitUnits: 0,
+      jitShare: 0,
+      sellableQty: 0,
+      inboundQty: 0,
+      reservedQty: 0,
+      inventoryValueCny: 0,
+      activeSkuCount: 0,
+      zeroSaleInStockCount: 0,
+      alertCounts: { stockout: 0, urgent: 0, safety: 0, overstock: 0 },
+    },
+    entities: {
+      c: emptyEntity('c', 'C组'),
+      jimei: emptyEntity('jimei', '集美'),
+    },
+    dailyTrend: [],
+    operators: [],
+    productGroups: [],
+    skuRows: [],
+    jitMonitor: [],
+    inventoryAlerts: [],
+    newProducts: [],
+    monthlyReview: [],
+  }
+}
 
 test('keeps U2 cached downloads apart from U4 pairing, queues and CSVs', async ({ page }) => {
   let paired = false
@@ -12,6 +117,7 @@ test('keeps U2 cached downloads apart from U4 pairing, queues and CSVs', async (
       return route.fulfill({
         json: { json: { id: 'fixture', username: 'admin', role: 'admin', local: false } },
       })
+    if (path === '/api/performance/workbench') return route.fulfill({ json: emptyWorkbench() })
     if (path === '/api/store-sales')
       return route.fulfill({
         json: { source: 'pending', yesterday: '2026-12-03', days: [], listingsStatus: 'pending' },
@@ -67,10 +173,23 @@ test('keeps U2 cached downloads apart from U4 pairing, queues and CSVs', async (
     return route.fulfill({ json: {} })
   })
   await page.goto('/performance')
-  await expect(page.getByText('U2 模拟')).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: '业绩工作台' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '下载订单 CSV' })).toHaveCount(0)
+
+  await page.goto('/performance?view=legacy')
+  await expect(page.getByText('U2 · 美国站 Haul')).toBeVisible()
+  await expect(page.getByRole('button', { name: '下载订单 CSV' })).toHaveCount(0)
   await page.getByRole('button', { name: 'U4', exact: true }).click()
-  await expect(page).toHaveURL(/\?shop=U4$/)
+  await expect(page).toHaveURL(
+    (url) => url.searchParams.get('view') === 'legacy' && url.searchParams.get('shop') === 'U4',
+  )
   await expect(page.getByText('U4 · 美国站 Haul')).toBeVisible()
+  await page.getByRole('button', { name: 'U2', exact: true }).click()
+  await expect(page.getByText('U2 · 美国站 Haul')).toBeVisible()
+
+  await page.getByRole('link', { name: '前往下载专区' }).click()
+  await expect(page).toHaveURL(/\/download-center$/)
+  await expect(page.getByText('U2 模拟')).toBeVisible()
   await expect(page.getByText('等待配对')).toBeVisible()
   await expect(page.getByRole('button', { name: '下载 U4 库存 CSV' })).toBeDisabled()
   await page.getByRole('button', { name: '生成 U4 配对码' }).click()
@@ -93,10 +212,8 @@ test('keeps U2 cached downloads apart from U4 pairing, queues and CSVs', async (
   expect(file.suggestedFilename()).toBe('U4-haul-orders.csv')
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(page.getByRole('button', { name: '采集 U4 订单' })).toBeVisible()
-  await page.getByRole('button', { name: 'U2', exact: true }).click()
   await expect(page.getByText('U2 模拟')).toBeVisible()
-  await expect(page.getByText('U2 · 美国站 Haul')).toBeVisible()
-  await expect(page.getByRole('button', { name: '采集 U4 库存' })).toHaveCount(0)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
 
 test('selects each title audit store and sends the manual job to the chosen store', async ({ page }) => {

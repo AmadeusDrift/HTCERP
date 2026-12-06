@@ -64,19 +64,16 @@ import {
   remoteFeeWorkflow,
   scheduleRemoteFeeReports,
 } from '../../../packages/remote-amazon/fees'
-import { scheduleRemoteInventoryExport } from '../../../packages/remote-amazon/inventory-export'
 import {
   remoteInventoryWorkflow,
   remotePatrolPrefix,
-  scheduleRemoteInventory,
 } from '../../../packages/remote-amazon/inventory-snapshot'
 import { scheduleRemotePerformance } from '../../../packages/remote-amazon/performance'
 import {
   remoteStockDeltaPrefix,
   remoteStockDeltaWorkflow,
-  scheduleRemoteStockDelta,
 } from '../../../packages/remote-amazon/stock-delta'
-import { shirtFeeTick } from '../../../packages/store-sales/c-shirt-fees'
+import { feeDay, shirtFeeTick } from '../../../packages/store-sales/c-shirt-fees'
 import { prepareCachedInventory } from '../../../packages/store-sales/cached-files'
 import { lastSalesDay } from '../../../packages/store-sales/daily'
 import {
@@ -95,6 +92,7 @@ import {
   scheduleAdditionalSales,
   scheduleDailySales,
 } from '../../../packages/store-sales/jobs'
+import { syncWeeklyFeesFromR2Snapshots } from '../../../packages/store-sales/performance-settings'
 import { launchPerformanceSync, performanceSyncWorkflow } from '../../../packages/store-sales/sync'
 import {
   auditWorkflow,
@@ -351,14 +349,21 @@ export class ResearchWorkflow extends WorkflowEntrypoint<OpsBindings, WorkflowIn
 export default {
   async scheduled(event: ScheduledController, env: OpsBindings, ctx: ExecutionContext) {
     if (event.cron === '*/5 * * * *') {
-      ctx.waitUntil(scheduleRemoteStockDelta(env, event.scheduledTime))
-      ctx.waitUntil(scheduleRemoteInventoryExport(env.DB, event.scheduledTime))
+      // U4 does not use inventory patrol, stock delta, or periodic inventory exports.
       ctx.waitUntil(scheduleRollingInventory(env, event.scheduledTime))
       ctx.waitUntil(prepareCachedRollingInventory(env))
       ctx.waitUntil(prepareCachedInventory(env))
       ctx.waitUntil(scheduleCaptainPage(env, event.scheduledTime))
-      ctx.waitUntil(shirtFeeTick(env, event.scheduledTime))
-      ctx.waitUntil(shirtFeeTick(env, event.scheduledTime, 'frame'))
+      ctx.waitUntil(
+        Promise.all([
+          shirtFeeTick(env, event.scheduledTime),
+          shirtFeeTick(env, event.scheduledTime, 'frame'),
+        ]).then(() =>
+          syncWeeklyFeesFromR2Snapshots(env.DB, env.ARCHIVE, 'U2', feeDay(event.scheduledTime)).catch(
+            () => null,
+          ),
+        ),
+      )
       // Half-hour sales slots are handled by the separate half-hour cron.
       if (new Date(event.scheduledTime).getUTCMinutes() % 30 !== 0)
         ctx.waitUntil(scheduleDailySales(env, event.scheduledTime))
@@ -385,7 +390,6 @@ export default {
     }
     if (event.cron === '*/30 * * * *') {
       ctx.waitUntil(scheduleRemotePerformance(env.DB, event.scheduledTime))
-      ctx.waitUntil(scheduleRemoteInventory(env, event.scheduledTime))
       ctx.waitUntil(scheduleRemoteTitleAudit(env, event.scheduledTime))
       ctx.waitUntil(scheduleRemoteWeeklyFeedback(env, event.scheduledTime))
       ctx.waitUntil(scheduleRemoteFeeReports(env, event.scheduledTime))

@@ -1064,12 +1064,13 @@ it('uses a full LA day for manual reports, including both DST transitions', () =
   })
 })
 
-it('starts the four Beijing slots only when a destination is enabled', async () => {
+it('starts only active Beijing slots (07:00, 08:00 AB, 11:30) and skips retired 16:10 and 23:00 slots', async () => {
   const { db, env } = investigationFixture()
   const create = vi.fn()
   const bindings = { ...env, RUNNER: { create } as unknown as typeof env.RUNNER }
   const tick = Date.parse('2026-11-14T08:00:00Z')
   const dailyTrigger = tick + 10 * 60000
+  const retiredEvening = tick + 7 * 3600000 // Beijing 23:00
   try {
     await scheduleDailySales(bindings, dailyTrigger)
     expect(create).not.toHaveBeenCalled()
@@ -1077,15 +1078,17 @@ it('starts the four Beijing slots only when a destination is enabled', async () 
       INSERT INTO notification_routes VALUES('daily-sales','sales','2026-11-14T00:00:00Z')`)
     await scheduleDailySales(bindings, tick - 1800000)
     await scheduleDailySales(bindings, tick)
+    await scheduleDailySales(bindings, dailyTrigger)
+    await scheduleDailySales(bindings, retiredEvening)
     await scheduleDailySales(bindings, tick + 5 * 60000)
     await scheduleDailySales(bindings, tick + 1800000)
     expect(create).not.toHaveBeenCalled()
-    const slots = [tick - 9 * 3600000, tick - 4.5 * 3600000, tick, tick + 7 * 3600000]
-    const triggers = slots.map((time) => (time === tick ? dailyTrigger : time))
-    for (const time of triggers) await scheduleDailySales(bindings, time + 34564)
+    const activeSlots = [tick - 9 * 3600000, tick - 4.5 * 3600000]
+    for (const time of [...activeSlots, dailyTrigger, retiredEvening])
+      await scheduleDailySales(bindings, time + 34564)
     expect(create.mock.calls.map(([argument]) => argument)).toEqual(
-      slots.map((time, index) => {
-        const id = index === 2 ? 'daily-sales-auto-2026-11-13' : 'daily-sales-slot-' + time
+      activeSlots.map((time) => {
+        const id = 'daily-sales-slot-' + time
         return { id, params: { runId: id, salesTick: time } }
       }),
     )
@@ -1096,19 +1099,21 @@ it('starts the four Beijing slots only when a destination is enabled', async () 
     db.exec(`INSERT INTO notification_groups(id,name,webhook_key,enabled) VALUES('ab','AB组专项','ab-fixture',1);
       DELETE FROM notification_routes WHERE service='daily-sales';
       INSERT INTO notification_routes VALUES('daily-sales-ab','ab','2026-11-13T00:00:00Z')`)
-    for (const time of [...triggers, morning]) await scheduleDailySales(bindings, time + 34564)
-    expect(create.mock.calls.map(([argument]) => argument.params.salesTick)).toEqual([tick, morning])
+    for (const time of [...activeSlots, dailyTrigger, retiredEvening, morning])
+      await scheduleDailySales(bindings, time + 34564)
+    expect(create.mock.calls.map(([argument]) => argument.params.salesTick)).toEqual([morning])
   } finally {
     db.close()
   }
 })
 
-it('uses five independent cutoffs and refreshes the sales cache only for an active additional bot', async () => {
+it('uses four active additional cutoffs (05:00, 08:00, 14:00, 20:00) and skips retired 11:00, 16:00 and 23:00', async () => {
   const { db, env } = investigationFixture()
   const create = vi.fn()
   const bindings = { ...env, RUNNER: { create } as unknown as typeof env.RUNNER }
   const closing = Date.parse('2026-11-14T08:00:00Z')
-  const cutoffs = [-11, -8, -2, 4, 7].map((hours) => closing + hours * 3600000)
+  const cutoffs = [-11, -8, -2, 4].map((hours) => closing + hours * 3600000)
+  const retiredEvening = closing + 7 * 3600000 // Beijing 23:00
   const fiveMinutes = 5 * 60000
   try {
     db.exec(`INSERT INTO notification_groups(id,name,webhook_key,enabled) VALUES
@@ -1130,6 +1135,7 @@ it('uses five independent cutoffs and refreshes the sales cache only for an acti
       closing - 4.5 * 3600000,
       closing,
       closing + 10 * 60000,
+      retiredEvening,
     ]) {
       await scheduleAdditionalSales(bindings, cutoff)
     }
@@ -1140,19 +1146,19 @@ it('uses five independent cutoffs and refreshes the sales cache only for an acti
       }),
     )
     expect(await needsSalesCacheRefresh(bindings, removedMorning)).toBe(false)
-    expect(await needsSalesCacheRefresh(bindings, closing)).toBe(true)
+    expect(await needsSalesCacheRefresh(bindings, closing)).toBe(false)
+    expect(await needsSalesCacheRefresh(bindings, retiredEvening)).toBe(false)
   } finally {
     db.close()
   }
 })
 
-it('uses one Beijing 16:00 start for all four windows and compares exactly 24 hours earlier', () => {
-  const slot = (value: string) => scheduledSalesWindow(Date.parse(value))
+it('uses one Beijing 16:00 start for active windows, retires 16:10/23:00, and still resolves retired cutoffs for resume', () => {
+  const slot = (value: string, includeRetired = false) =>
+    scheduledSalesWindow(Date.parse(value), includeRetired)
   for (const [end, yesterdayEnd, includeDaily] of [
-    ['2026-11-13T15:00:00.000Z', '2026-11-12T15:00:00.000Z', false],
     ['2026-11-13T23:00:00.000Z', '2026-11-12T23:00:00.000Z', false],
     ['2026-11-14T03:30:00.000Z', '2026-11-13T03:30:00.000Z', false],
-    ['2026-11-14T08:00:00.000Z', '2026-11-13T08:00:00.000Z', true],
   ] as const) {
     expect(slot(end)).toEqual({
       start: '2026-11-13T08:00:00.000Z',
@@ -1161,6 +1167,18 @@ it('uses one Beijing 16:00 start for all four windows and compares exactly 24 ho
       previous: { start: '2026-11-12T08:00:00.000Z', end: yesterdayEnd },
     })
   }
+  expect(slot('2026-11-13T15:00:00.000Z')).toBeNull()
+  expect(slot('2026-11-14T08:00:00.000Z')).toBeNull()
+  expect(slot('2026-11-13T15:00:00.000Z', true)).toMatchObject({
+    start: '2026-11-13T08:00:00.000Z',
+    end: '2026-11-13T15:00:00.000Z',
+    includeDaily: false,
+  })
+  expect(slot('2026-11-14T08:00:00.000Z', true)).toMatchObject({
+    start: '2026-11-13T08:00:00.000Z',
+    end: '2026-11-14T08:00:00.000Z',
+    includeDaily: true,
+  })
   expect(slot('2026-11-14T00:00:00Z')).toMatchObject({
     start: '2026-11-13T08:00:00.000Z',
     end: '2026-11-14T00:00:00.000Z',

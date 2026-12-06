@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { InventoryAutomatic } from './inventory-automatic'
 import { InventoryLiveTrial } from './inventory-live'
 import { InventoryReplenishmentSettings } from './inventory-replenishment-settings'
-import { ErrorBox, Field, Form, Loading, Notice, Panel, useData, useWrite } from './ui'
+import { ErrorBox, Field, Form, Loading, Notice, PageLink, Panel, useData, useWrite } from './ui'
 
 type Run = {
   id: string
@@ -156,10 +156,8 @@ export function InventorySync() {
             ERP”即可登记这台电脑。每台电脑独立连接，无需复制 Amazon 密钥。
           </p>
           <p>
-            <a href="/downloads/SellerFlex-Batch-Inventory-v0.8.2.zip" download>
-              下载插件 v0.8.2
-            </a>{' '}
-            · 解压后在浏览器扩展管理中加载；升级旧版请重新加载扩展，并刷新 ERP 和 Seller Flex 页面。
+            插件安装包已统一归入 <PageLink href="/download-center?tab=plugins">下载专区</PageLink>
+            ；解压后在浏览器扩展管理中加载，升级旧版请重新加载扩展，并刷新 ERP 和 Seller Flex 页面。
           </p>
           <Notice>
             当前执行电脑：{devices.find((d) => d.id === executor?.deviceId)?.name ?? '尚未选择'}。

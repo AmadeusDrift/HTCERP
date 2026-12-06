@@ -20,6 +20,7 @@ const files = [
   'panel.mjs',
   'README.md',
   'Install-Login.cmd',
+  'Setup-AutoRun.cmd',
   'windows/CredentialHost.cs',
   'windows/Install-CredentialHost.ps1',
   'windows/Schedule-Collector.ps1',

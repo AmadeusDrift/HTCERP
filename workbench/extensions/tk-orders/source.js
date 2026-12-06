@@ -2,40 +2,99 @@
   const ordersPath = '/admin/orders';
   const loginPath = '/user/login';
   const shopNames = ['Xizu Home', 'Zhiwe HOME', 'Hufa Home'];
-  if (location.origin !== 'http://htccustom.com' || self !== top) return;
+  if (!/^https?:\/\/(?:www\.)?htccustom\.com$/i.test(location.origin) || self !== top) return;
 
-  const visible = element => Boolean(element?.getClientRects().length);
-  function option(name) {
-    return [...document.querySelectorAll('span')].find(element =>
-      element.textContent.trim() === name && visible(element) && element.className.startsWith('item__'));
+  const visible = element => Boolean(element?.getClientRects?.().length);
+  const norm = value => String(value ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const classText = element => (typeof element?.className === 'string' ? element.className : '');
+
+  function findLoginElements() {
+    const inputs = [...document.querySelectorAll('input')].filter(el => visible(el) && !el.disabled);
+    const byId = id => {
+      const el = document.getElementById(id);
+      return el && visible(el) && !el.disabled ? el : null;
+    };
+    const matchInput = pattern => inputs.find(el =>
+      pattern.test([el.id, el.name, el.placeholder, el.getAttribute?.('aria-label')].filter(Boolean).join(' ')));
+
+    const password = byId('password') ||
+      inputs.find(el => el.type === 'password') ||
+      matchInput(/密码|password/i);
+    const merchant = byId('merchant_name') ||
+      matchInput(/商户|企业|公司|merchant|tenant/i);
+    const username = byId('username') ||
+      inputs.find(el => el !== password && el !== merchant &&
+        /手机|用户|账号|帐号|登录名|account|user|phone|mobile/i.test([el.id, el.name, el.placeholder].filter(Boolean).join(' '))) ||
+      inputs.find(el => el !== password && el !== merchant && (!el.type || el.type === 'text' || el.type === 'tel'));
+
+    const btnById = document.getElementById('loginButton');
+    const button = (btnById && visible(btnById)) ? btnById
+      : [...document.querySelectorAll('button, input[type="submit"]')].find(el =>
+        visible(el) && (el.type === 'submit' || /^(?:立即)?登\s*录$/i.test((el.textContent || el.value || '').trim())));
+
+    return {merchant, username, password, button};
   }
-  const checked = element => element?.className.includes('checked__');
-  const loginButton = () => document.getElementById('loginButton');
+
+  function hasChallenge() {
+    return [...document.querySelectorAll('input,iframe')].some(element =>
+      visible(element) && /验证码|滑块|captcha/i.test([element.placeholder, element.title, element.id].join(' ')));
+  }
+
+  function option(name) {
+    const target = norm(name);
+    const spans = [...document.querySelectorAll('span')];
+    const primary = spans.find(element =>
+      norm(element.textContent) === target && visible(element) && /(?:^|\s)item__/.test(classText(element)));
+    if (primary) return primary;
+    return [...document.querySelectorAll('span, a, button, li')].find(element =>
+      norm(element.textContent) === target && visible(element) &&
+      /(?:^|\s)(?:item__|checked__|ant-tag|tag|filter)/i.test(classText(element)));
+  }
+
+  const checked = element => {
+    if (!element) return false;
+    const cls = classText(element);
+    return /(?:checked__|ant-tag-checkable-checked|is-active|selected)/i.test(cls) ||
+      element.getAttribute?.('aria-checked') === 'true';
+  };
 
   function state() {
-    if (location.pathname === loginPath && visible(loginButton())) {
-      const challenge = [...document.querySelectorAll('input,iframe')].some(element =>
-        visible(element) && /验证码|滑块|captcha/i.test([element.placeholder, element.title, element.id].join(' ')));
-      return challenge ? 'challenge' : 'login';
+    const {button} = findLoginElements();
+    if (location.pathname === loginPath && visible(button)) {
+      return hasChallenge() ? 'challenge' : 'login';
     }
     if (location.pathname === ordersPath && visible(option('tiktok'))) return 'orders';
     return location.pathname.startsWith('/admin/') && location.pathname !== ordersPath ? 'signed-in' : 'loading';
   }
 
-  function submit(credentials) {
-    if (state() !== 'login' || new URLSearchParams(location.search).get('redirect') !== ordersPath) throw new Error('login-page-mismatch');
+  function fillInput(input, value) {
     const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    for (const [id, value] of [
-      ['merchant_name', credentials.merchant], ['username', credentials.username], ['password', credentials.password],
-    ]) {
-      const input = document.getElementById(id);
-      if (!visible(input) || input.disabled || typeof value !== 'string' || !value) throw new Error('login-fields-mismatch');
-      setValue.call(input, value);
-      input.dispatchEvent(new Event('input', {bubbles: true}));
-      input.dispatchEvent(new Event('change', {bubbles: true}));
+    setValue.call(input, value);
+    input.dispatchEvent(new Event('input', {bubbles: true}));
+    input.dispatchEvent(new Event('change', {bubbles: true}));
+    input.dispatchEvent(new Event('blur', {bubbles: true}));
+  }
+
+  function submit(credentials, {autoClick = true} = {}) {
+    const redirect = new URLSearchParams(location.search).get('redirect');
+    if (state() !== 'login' || (redirect !== null && redirect !== '' && redirect !== ordersPath)) {
+      throw new Error('login-page-mismatch');
     }
-    if (loginButton().disabled) throw new Error('login-unavailable');
-    loginButton().click();
+    const {merchant, username, password, button} = findLoginElements();
+    const pairs = [
+      [merchant, credentials.merchant, true],
+      [username, credentials.username, true],
+      [password, credentials.password, true],
+    ];
+    for (const [input, value, required] of pairs) {
+      if (required && (!visible(input) || input.disabled || typeof value !== 'string' || !value)) {
+        throw new Error('login-fields-mismatch');
+      }
+      if (input && typeof value === 'string' && value) fillInput(input, value);
+    }
+    if (!button || button.disabled) throw new Error('login-unavailable');
+    if (autoClick) button.click();
+    return {filled: true, clicked: autoClick};
   }
 
   function selectShop(shop) {
@@ -51,7 +110,7 @@
       target.click();
       return false;
     }
-    const another = shopNames.map(option).find(element => element !== target && checked(element));
+    const another = shopNames.map(option).find(element => element && element !== target && checked(element));
     if (another) {
       another.click();
       return false;
@@ -59,36 +118,91 @@
     return true;
   }
 
+  function findNextButton() {
+    const btn = document.querySelector(
+      'li[title="下一页"] button, li.ant-pagination-next button, .ant-pagination-next button, button[aria-label="Next Page"]',
+    );
+    if (!btn) return null;
+    if (btn.disabled || btn.closest('.ant-pagination-disabled')) return null;
+    return btn;
+  }
+
   function snapshot(shop) {
     if (state() === 'login' || state() === 'challenge') throw new Error('login-required');
     if (state() !== 'orders' || !checked(option(shop)) || document.querySelector('.ant-spin-spinning')) return null;
     const text = document.body.innerText;
-    const total = /总记录\s*[:：]\s*(\d+)\s*条/.exec(text)?.[1];
-    const noRows = /暂无数据|暂无订单|没有数据/.test(text);
+    const total = /(?:总记录|共)\s*[:：]?\s*(\d+)\s*条/.exec(text)?.[1];
+    const noRows = /暂无数据|暂无订单|没有数据|No Data/i.test(text);
     const rows = [...document.querySelectorAll('table tr')].map(row => row.innerText);
     if (total === undefined && (!noRows || rows.some(row => row.includes('第三方单号')))) return null;
-    const next = document.querySelector('li[title="下一页"] button');
+    const next = findNextButton();
     return {
-      page: Number(document.querySelector('.ant-pagination-item-active')?.getAttribute('title') || 1),
+      page: Number(document.querySelector('.ant-pagination-item-active')?.getAttribute('title') ||
+        document.querySelector('.ant-pagination-item-active')?.textContent?.trim() || 1),
       total: Number(total ?? 0),
-      next: Boolean(next && !next.disabled),
+      next: Boolean(next),
       rows,
     };
   }
 
+  function diagnose() {
+    const text = document.body?.innerText || '';
+    const totalMatch = /(?:总记录|共)\s*[:：]?\s*(\d+)\s*条/.exec(text)?.[0] || 'none';
+    const {merchant, username, password, button} = findLoginElements();
+    return {
+      path: location.pathname,
+      state: state(),
+      loginFields: [merchant ? 'm' : '-', username ? 'u' : '-', password ? 'p' : '-', button ? 'b' : '-'].join(''),
+      hasTiktok: visible(option('tiktok')),
+      tiktokChecked: checked(option('tiktok')),
+      visibleShops: shopNames.filter(name => visible(option(name))),
+      checkedShops: shopNames.filter(name => checked(option(name))),
+      tableRows: document.querySelectorAll('table tr').length,
+      totalText: totalMatch,
+      spinning: Boolean(document.querySelector('.ant-spin-spinning')),
+    };
+  }
+
+  // Optional auto-fill when user manually visits /user/login (asks background worker for stored creds safely)
+  async function tryPassiveAutofill() {
+    if (location.pathname !== loginPath) return;
+    if (typeof chrome?.runtime?.sendMessage !== 'function') return;
+    const lockKey = 'tk_autofill_last';
+    try {
+      const last = Number(sessionStorage.getItem(lockKey) || 0);
+      if (Date.now() - last < 15000) return;
+    } catch { /* ignore */ }
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if (state() === 'login') break;
+      await new Promise(resolve => setTimeout(resolve, 350));
+    }
+    if (state() !== 'login') return;
+    try {
+      const reply = await chrome.runtime.sendMessage({action: 'tk-request-autofill'});
+      if (!reply?.credentials) return;
+      try { sessionStorage.setItem(lockKey, String(Date.now())); } catch { /* ignore */ }
+      submit(reply.credentials, {autoClick: Boolean(reply.autoLogin)});
+    } catch {
+      // Ignore if autofill disabled or no credentials configured
+    }
+  }
+
   chrome.runtime.onMessage.addListener((message, sender, send) => {
-    const fromCollector = sender.url === chrome.runtime.getURL?.('collector.html') && Boolean(sender.url);
+    const collectorBase = chrome.runtime.getURL?.('collector.html') || '';
+    const fromCollector = Boolean(collectorBase) && (sender.url === collectorBase || sender.url?.startsWith(collectorBase + '?'));
     const fromWorker = !sender.tab && (!sender.url || sender.url === chrome.runtime.getURL?.('background.mjs'));
-    if (sender.id !== chrome.runtime.id || (!fromCollector && !fromWorker) || message?.channel !== 'tk-order-source') return;
+    const fromPanel = sender.url === chrome.runtime.getURL?.('panel.html') && Boolean(sender.url);
+    if (sender.id !== chrome.runtime.id || (!fromCollector && !fromWorker && !fromPanel) || message?.channel !== 'tk-order-source') return;
     try {
       let result;
       if (message.action === 'state') result = state();
-      else if (message.action === 'submit') submit(message.credentials);
+      else if (message.action === 'diagnose') result = diagnose();
+      else if (message.action === 'submit') result = submit(message.credentials, {autoClick: message.autoClick !== false});
       else if (message.action === 'select') result = selectShop(message.shop);
       else if (message.action === 'snapshot') result = snapshot(message.shop);
       else if (message.action === 'next' && state() === 'orders') {
-        const next = document.querySelector('li[title="下一页"] button');
-        if (!next || next.disabled) throw new Error('missing-page');
+        const next = findNextButton();
+        if (!next) throw new Error('missing-page');
         next.click();
       } else throw new Error('invalid-action');
       send({result});
@@ -96,4 +210,8 @@
       send({error: error.message});
     }
   });
+
+  if (typeof window !== 'undefined' && typeof setTimeout === 'function' && location.pathname === loginPath) {
+    setTimeout(() => void tryPassiveAutofill(), 400);
+  }
 })();

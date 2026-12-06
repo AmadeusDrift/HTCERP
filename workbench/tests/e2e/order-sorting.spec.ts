@@ -89,10 +89,11 @@ test('独立产品资料页维护母版和规则，旧分拣记录可以重新�
     timeout: 3000,
   })
   const listedProduct = page
-    .getByRole('table', { name: '产品资料清单' })
+    .getByRole('table', { name: '产品资料表' })
     .getByRole('row')
     .filter({ has: page.getByRole('cell', { name: code, exact: true }) })
-  await expect(listedProduct.getByRole('cell', { name: '待补工艺', exact: true })).toBeVisible()
+  await expect(listedProduct.locator('td.product-column-rule-craft')).toHaveText('—')
+  await page.getByRole('button', { name: '更多筛选' }).click()
   await page.getByLabel('材质筛选', { exact: true }).selectOption('陶瓷', { timeout: 2500 })
   await expect(mug).toBeVisible()
   await expect(page.getByRole('cell', { name: code, exact: true })).toHaveCount(0)
@@ -115,7 +116,7 @@ test('独立产品资料页维护母版和规则，旧分拣记录可以重新�
   await productEditor.getByLabel('宽（mm）', { exact: true }).fill('80')
   await productEditor.getByLabel('高（mm）', { exact: true }).fill('100')
   await productEditor.getByRole('button', { name: '保存产品资料', exact: true }).click()
-  await expect(page.getByRole('status')).toContainText('属性清单已保存')
+  await expect(page.getByRole('status')).toContainText('产品资料已保存')
   await productViews.getByRole('link', { name: '导入清单与模板' }).click()
   await page.getByLabel('导入分拣模板').setInputFiles({
     name: 'new-template.xlsx',
@@ -134,8 +135,9 @@ test('独立产品资料页维护母版和规则，旧分拣记录可以重新�
   await productEditor.getByRole('combobox', { name: '生产工厂', exact: true }).selectOption('高璐工厂')
   await productEditor.getByRole('button', { name: '保存产品资料', exact: true }).click()
   await expect(listedProduct.getByRole('cell', { name: '高璐工厂', exact: true })).toBeVisible()
-  await expect(listedProduct.getByRole('cell', { name: '待补工艺', exact: true })).toBeVisible()
+  await expect(listedProduct.locator('td.product-column-rule-craft')).toHaveText('—')
   await expect(mug.getByRole('cell', { name: '已维护陶瓷杯', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '规格尺寸', exact: true }).click()
   await expect(mug.getByRole('cell', { name: '3.5', exact: true })).toBeVisible()
   await expect(mug.getByRole('cell', { name: '90', exact: true })).toBeVisible()
   await productViews.getByRole('link', { name: 'C 组分拣规则', exact: true }).click()
@@ -145,8 +147,7 @@ test('独立产品资料页维护母版和规则，旧分拣记录可以重新�
     .filter({ has: page.getByRole('cell', { name: code, exact: true }) })
   await expect(uncoveredProduct.getByText('待补规则', { exact: true })).toBeVisible({ timeout: 3000 })
   await expect(uncoveredProduct.getByRole('cell', { name: '高璐工厂', exact: true })).toBeVisible()
-  await uncoveredProduct.getByRole('button', { name: '维护产品资料', exact: true }).click()
-  await expect(page).toHaveURL(/\/product-data$/)
+  await uncoveredProduct.getByRole('button', { name: '完整资料', exact: true }).click()
   const unifiedEditor = page.getByRole('dialog', { name: '编辑产品资料', exact: true })
   await expect(unifiedEditor.getByLabel('产品代码', { exact: true })).toHaveValue(code)
   await page.screenshot({ path: testInfo.outputPath('rule-editor.png') })
@@ -163,7 +164,7 @@ test('独立产品资料页维护母版和规则，旧分拣记录可以重新�
   await expect(page.getByLabel('同时加入八点半')).toBeDisabled()
   await page.getByLabel('每售一件采购件数').fill('2')
   await unifiedEditor.getByRole('button', { name: '保存产品资料', exact: true }).click()
-  await expect(page.getByRole('status')).toContainText('属性清单已保存')
+  await expect(page.getByRole('status')).toContainText('产品资料已保存')
   await productViews.getByRole('link', { name: 'C 组分拣规则', exact: true }).click()
   await page.getByRole('searchbox', { name: '搜索分拣规则' }).fill(code.slice(-8))
   await page.getByLabel('工艺筛选', { exact: true }).selectOption('水晶标')
@@ -174,14 +175,16 @@ test('独立产品资料页维护母版和规则，旧分拣记录可以重新�
   ).toBeVisible()
   await expect(uncoveredProduct.getByRole('cell', { name: '高璐工厂', exact: true })).toBeVisible()
   await productViews.getByRole('link', { name: '产品资料', exact: true }).click()
+  await page.getByRole('button', { name: '全部字段', exact: true }).click()
   await expect(listedProduct.getByRole('cell', { name: '高璐工厂', exact: true })).toBeVisible()
-  await expect(listedProduct.getByRole('cell', { name: 'UV', exact: true })).toBeVisible()
+  await expect(listedProduct.locator('td.product-column-rule-craft')).toContainText('UV')
+  await expect(listedProduct.locator('td.product-column-rule-craft')).toContainText('八点半')
   await expect(listedProduct.locator('td.product-column-rule-quantity')).toHaveText('2')
   await page.getByRole('button', { name: '编辑资料 ' + code, exact: true }).click()
   await expect(unifiedEditor.getByRole('combobox', { name: '工艺', exact: true })).toHaveValue('UV')
   await unifiedEditor.getByRole('button', { name: '取消', exact: true }).click()
   const state = await (await page.request.get('/api/order-sorting/state')).json()
-  expect(state.config.rows.find((row: unknown[]) => row[2] === 'HUAB-MKB').slice(13)).toEqual([
+  expect(state.config.rows.find((row: unknown[]) => row[2] === 'HUAB-MKB').slice(13, 18)).toEqual([
     3.5,
     90,
     80,
@@ -203,6 +206,8 @@ test('独立产品资料页维护母版和规则，旧分拣记录可以重新�
             {
               sku,
               code: newCode,
+              seriesKey: newCode,
+              team: 'c',
               units: 6,
               name: null,
               seenAt: '2026-12-03T08:00:00Z',
@@ -212,17 +217,20 @@ test('独立产品资料页维护母版和规则，旧分拣记录可以重新�
           ],
     }),
   )
-  await page.route('**/api/order-sorting/config', async (route) => {
+  await page.route('**/api/order-sorting/product-data/item', async (route) => {
     const response = await route.fetch()
     const body = route.request().postDataJSON()
-    resolved =
-      response.ok() &&
-      body.rows.some(
-        (row: unknown[]) => row[1] === '运营甲' && row[2] === newCode && row[4] === '新品挂件',
-      )
+    const row = body.row as unknown[] | null
+    resolved = Boolean(
+      response.ok() && row && row[1] === '运营甲' && row[2] === newCode && row[4] === '新品挂件',
+    )
     await route.fulfill({ response })
   })
   await page.getByRole('button', { name: /待补销量资料/ }).click()
+  await expect(
+    page.getByRole('region', { name: '按系列聚合的待补销量资料' }).getByText(newCode, { exact: true }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: '按 SKU 平铺' }).click()
   await expect(
     page.getByRole('table', { name: '待补销量资料' }).getByText(sku, { exact: true }),
   ).toBeVisible()
@@ -235,7 +243,7 @@ test('独立产品资料页维护母版和规则，旧分拣记录可以重新�
   await pendingEditor.getByRole('combobox', { name: '归属运营', exact: true }).selectOption('运营甲')
   await pendingEditor.getByRole('button', { name: '保存产品资料', exact: true }).click()
   await expect(page.getByText('暂无待补销量资料')).toBeVisible()
-  await page.getByRole('button', { name: '全部产品', exact: true }).click()
+  await page.getByRole('button', { name: /^全部产品/ }).click()
   await page.getByRole('searchbox', { name: '搜索产品', exact: true }).clear()
   await expect(page.getByRole('cell', { name: '新品挂件', exact: true })).toBeVisible()
   const legacy = await page.request.post('/api/order-sorting/run', {
@@ -294,7 +302,7 @@ test('独立产品资料页维护母版和规则，旧分拣记录可以重新�
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(page.locator('.sidebar')).toBeHidden()
   await expect(productViews.getByRole('link', { name: 'C 组分拣规则', exact: true })).toBeInViewport()
-  const dimensions = await page.locator('.sorting-attributes').evaluate((element) => ({
+  const dimensions = await page.locator('.product-table').evaluate((element) => ({
     table: element.scrollWidth,
     viewport: element.clientWidth,
     page: document.documentElement.scrollWidth,

@@ -10,6 +10,7 @@ import {
 } from '@tanstack/react-router'
 import {
   Bookmark,
+  Boxes,
   BriefcaseBusiness,
   CalendarDays,
   ChevronRight,
@@ -21,8 +22,12 @@ import {
   House,
   ListChecks,
   Menu,
+  MessageSquareWarning,
   Settings2,
+  ShieldAlert,
+  Sparkles,
   Table2,
+  TrendingUp,
   UserRound,
 } from 'lucide-react'
 import { StrictMode, useEffect, useState } from 'react'
@@ -33,15 +38,17 @@ import { Brand } from './brand'
 import { Candidates, Discovery } from './catalog'
 import { Daily } from './daily'
 import { ProductDetail } from './detail'
+import { DownloadCenter } from './download-center'
 import { FeedbackCenter } from './feedback'
 import { MarketClocks } from './market-clocks'
 import { roles, type Session } from './models'
 import { OrderSortingPage } from './order-sorting'
+import { StorePerformance } from './performance'
 import { Potential } from './potential'
 import { ProductDataPage } from './product-data'
 import { Research } from './research'
 import { Settings } from './settings'
-import { StoreHome, StorePerformance } from './store-sales'
+import { StoreHome } from './store-sales'
 import { Tasks } from './tasks'
 import { TitleAudit } from './title-audit'
 import { TkSales } from './tk-sales'
@@ -51,8 +58,8 @@ import './store-sales.css'
 
 const nav = [
   { url: '/', name: '发现商品', icon: Compass },
-  { url: '/title-audit', name: '文字侵权检测', icon: ListChecks },
-  { url: '/potential', name: '潜力新品', icon: ListChecks },
+  { url: '/title-audit', name: '文字侵权检测', icon: ShieldAlert },
+  { url: '/potential', name: '潜力新品', icon: Sparkles },
   { url: '/research', name: 'AI 研究台', icon: FlaskConical },
   { url: '/candidates', name: '候选与观察池', icon: Bookmark },
   { url: '/daily', name: '选品日报', icon: CalendarDays },
@@ -60,29 +67,24 @@ const nav = [
 ]
 const homeItem = { url: '/home', name: '首页', icon: House }
 const performanceItem = { url: '/performance', name: '业绩表', icon: Table2 }
-const tkSalesItem = { url: '/tk-sales', name: 'TK 销量汇总', icon: Table2 }
-const feedbackItem = { url: '/feedback', name: '差评专区', icon: ListChecks }
-const orderSortingItem = { url: '/order-sorting', name: '订单分拣', icon: Table2 }
+const tkSalesItem = { url: '/tk-sales', name: 'TK 销量汇总', icon: TrendingUp }
 const productDataItem = { url: '/product-data', name: '产品资料管理', icon: ClipboardList }
+const feedbackItem = { url: '/feedback', name: '差评专区', icon: MessageSquareWarning }
+const orderSortingItem = { url: '/order-sorting', name: '订单分拣', icon: Boxes }
+const downloadCenterItem = { url: '/download-center', name: '下载专区', icon: Download }
 const settingsItem = { url: '/settings', name: '设置', icon: Settings2 }
+const businessItems = [performanceItem, tkSalesItem, productDataItem, feedbackItem, orderSortingItem]
 function Shell() {
   const { path, params } = useLocation(),
     go = useGo(),
     [open, setOpen] = useState(false),
-    [selectionOpen, setSelectionOpen] = useState(true),
+    [selectionOpen, setSelectionOpen] = useState(false),
     [help, setHelp] = useState(false),
     s = useData<Session>('/session')
+  const selectionActive = path.startsWith('/products/') || nav.some((n) => n.url === path)
   const current =
-    [
-      homeItem,
-      ...nav,
-      orderSortingItem,
-      productDataItem,
-      feedbackItem,
-      performanceItem,
-      tkSalesItem,
-      settingsItem,
-    ].find((n) => n.url === path) || nav[0]
+    [homeItem, ...businessItems, ...nav, downloadCenterItem, settingsItem].find((n) => n.url === path) ||
+    (path.startsWith('/products/') ? nav[0] : homeItem)
   function navLink(item: (typeof nav)[number]) {
     const active = current.url === item.url
     return (
@@ -128,27 +130,25 @@ function Shell() {
         </PageLink>
         <div className="module-nav">
           <nav aria-label="首页">{navLink(homeItem)}</nav>
+          <nav aria-label="业务与工具">{businessItems.map(navLink)}</nav>
+          <div className="nav-divider" aria-hidden="true" />
           <button
             type="button"
-            className="nav-group"
+            className={'nav-group' + (selectionActive && !selectionOpen ? ' active' : '')}
             aria-expanded={selectionOpen}
             aria-controls="selection-nav"
             onClick={() => setSelectionOpen(!selectionOpen)}
           >
             <BriefcaseBusiness size={17} />
-            选品工作台 <ChevronRight size={15} />
+            选品工作台
+            {selectionActive && !selectionOpen && <span className="nav-dot" aria-hidden="true" />}
+            <ChevronRight size={15} />
           </button>
           <nav id="selection-nav" aria-label="选品工作台" hidden={!selectionOpen}>
             {nav.map(navLink)}
           </nav>
-          <nav aria-label="业务与工具">
-            {[orderSortingItem, productDataItem, feedbackItem, performanceItem, tkSalesItem].map(
-              navLink,
-            )}
-            <a href="/software">
-              <Download aria-hidden="true" />
-              软件发布页
-            </a>
+          <nav aria-label="系统与资源">
+            {navLink(downloadCenterItem)}
             {navLink(settingsItem)}
           </nav>
         </div>
@@ -247,8 +247,8 @@ const rootRoute = createRootRoute({
   ),
   notFoundComponent: () => (
     <Empty title="没有找到这个页面">
-      <PageLink className="btn" href="/">
-        返回商品库
+      <PageLink className="btn" href="/home">
+        返回首页
       </PageLink>
     </Empty>
   ),
@@ -295,6 +295,11 @@ const router = createRouter({
     createRoute({ getParentRoute: () => rootRoute, path: '/home', component: StoreHome }),
     createRoute({ getParentRoute: () => rootRoute, path: '/performance', component: StorePerformance }),
     createRoute({ getParentRoute: () => rootRoute, path: '/tk-sales', component: TkSales }),
+    createRoute({
+      getParentRoute: () => rootRoute,
+      path: '/download-center',
+      component: DownloadCenter,
+    }),
     loginRoute,
     detailRoute,
     researchRoute,

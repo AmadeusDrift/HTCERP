@@ -227,15 +227,6 @@ export function OrderSortingPage() {
           </button>
         </nav>
         <div className="sorting-header-actions">
-          <a
-            className="btn secondary"
-            href="/downloads/SellerFlex-Batch-Inventory-v0.8.2.zip"
-            download
-            title="下载分拣插件 v0.8.2"
-          >
-            <Download size={16} aria-hidden="true" />
-            下载分拣插件
-          </a>
           <button
             type="button"
             className="secondary"

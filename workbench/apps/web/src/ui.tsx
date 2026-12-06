@@ -57,12 +57,16 @@ export async function request<T>(
   }
   return data as T
 }
-export function useData<T>(path: string, enabled = true, interval: number | false = false) {
+export function useData<T>(
+  path: string,
+  enabled = true,
+  interval: number | false | ((data: T | undefined) => number | false) = false,
+) {
   return useQuery({
     queryKey: [path],
     queryFn: () => request<T>(path),
     enabled,
-    refetchInterval: interval,
+    refetchInterval: typeof interval === 'function' ? (query) => interval(query.state.data) : interval,
     retry: false,
     refetchOnWindowFocus: (query) => path === '/session' && !!query.state.data && 'always',
   })

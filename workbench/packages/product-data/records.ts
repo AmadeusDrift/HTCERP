@@ -1,6 +1,18 @@
-import { type AttributeRow, matchAttribute } from '../order-sorting/rules'
+import { type FulfillmentRule, fulfillmentRules } from '../order-sorting/fulfillment-rules'
+import { type AttributeRow, matchAttribute, productCode } from '../order-sorting/rules'
+import { salesSkuOwners } from '../store-sales/assignments'
+import { cSalesOwner, cSalesOwners, cSalesProductName, jimeiProductName } from '../store-sales/c-team'
+import { skuIsJimei } from '../store-sales/daily'
+import { type ProductFactory, resolvedProductFactory } from './factory'
+import { productWeightColumn } from './measurements'
 import { readSalesProductIdentities } from './sales-identities'
-import { individualSalesOperator } from './team-prefixes'
+import { isCGroupProduct, isSkuInProductCode } from './sku'
+import {
+  individualSalesOperator,
+  matchSkuTeam,
+  type SkuTeamPrefix,
+  salesSkuTeamPrefixes,
+} from './team-prefixes'
 
 type StoredProductRecords = {
   revision: number
@@ -8,6 +20,25 @@ type StoredProductRecords = {
   attribute_key: string
   template_key: string
   updated_at: number
+}
+
+export type ResolvedProductInfo = {
+  sku: string
+  code: string
+  name: string
+  entity: 'c' | 'jimei' | 'a' | 'b' | 'unassigned'
+  team: SkuTeamPrefix['team'] | null
+  isJimei: boolean
+  operator: string | null
+  factory: ProductFactory | null
+  craft: string | null
+  material: string | null
+  weightGrams: number | null
+  thicknessMm: number | null
+  lengthMm: number | null
+  widthMm: number | null
+  heightMm: number | null
+  labelPriceCny: number | null
 }
 
 // Keep readers on the same revision of the ERP product records.
@@ -47,4 +78,131 @@ export async function readProductNames(db: D1Database, seller: string, skus: rea
   const records = await readProductSalesAttributes(db, skus)
   const identities = await readSalesProductIdentities(db, seller, skus, records)
   return new Map([...identities].map(([sku, { name }]) => [sku, name]))
+}
+
+function numericCell(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value.trim())
+    return Number.isFinite(parsed) ? parsed : null
+  }
+  return null
+}
+
+/**
+ * Single authoritative product-data resolver for performance analytics and reporting.
+ * Splits C group (`c`) and Jimei (`jimei`) into independent entities while preserving
+ * compatibility with A/B teams and all ERP product attributes.
+ */
+export async function resolveProductCatalogInfo(
+  db: D1Database,
+  seller: string,
+  skus: readonly string[],
+): Promise<Map<string, ResolvedProductInfo>> {
+  const uniqueSkus = [...new Set(skus.map((s) => s.trim()).filter(Boolean))]
+  const result = new Map<string, ResolvedProductInfo>()
+  if (!uniqueSkus.length) return result
+
+  const [stored, rules, prefixes, cOwners, ownerOf, accounts] = await Promise.all([
+    readProductRecords(db),
+    fulfillmentRules(db),
+    salesSkuTeamPrefixes(db, seller),
+    cSalesOwners(db),
+    salesSkuOwners(db, seller, uniqueSkus),
+    db
+      .prepare("SELECT id,username FROM accounts WHERE active=1 AND role IN ('operator','admin')")
+      .all<{ id: string; username: string }>(),
+  ])
+  const rows = productAttributeRows(stored)
+  const accountNames = new Map(accounts.results.map((a) => [a.id, a.username]))
+  const sortedRules = [...rules].sort((a, b) => b.code.length - a.code.length)
+  const sortedCOwners = [...cOwners].sort((a, b) => b.prefix.length - a.prefix.length)
+
+  const attrBySku = new Map<string, AttributeRow>()
+  const salesAttr = new Map<string, { code: string; name: string; operator: string }>()
+  for (const sku of uniqueSkus) {
+    try {
+      const row = matchAttribute(sku, rows)
+      if (!row) continue
+      attrBySku.set(sku, row)
+      const code = String(row[2] ?? '').trim()
+      const name = typeof row[4] === 'string' ? row[4].trim() : ''
+      const owner = typeof row[1] === 'string' ? row[1].trim() : ''
+      salesAttr.set(sku, { code, name, operator: individualSalesOperator(owner) ?? '' })
+    } catch {
+      // Ignore conflicting attribute row
+    }
+  }
+  const identities = await readSalesProductIdentities(db, seller, uniqueSkus, salesAttr)
+
+  for (const sku of uniqueSkus) {
+    const upper = sku.toUpperCase()
+    const row = attrBySku.get(sku)
+    const identity = identities.get(sku)
+    const code = (
+      (row ? String(row[2] ?? '').trim() : '') ||
+      identity?.code ||
+      productCode(upper)
+    ).toUpperCase()
+    const groupKey = row
+      ? String(row[0] ?? '')
+          .trim()
+          .toUpperCase()
+      : ''
+    const isJimei = skuIsJimei(sku) || code.startsWith('HUJM') || upper.startsWith('HUJM')
+    const matchedPrefixTeam = matchSkuTeam(sku, prefixes)
+    const fallbackC = !isJimei && isCGroupProduct(code, groupKey, matchedPrefixTeam)
+    const team: SkuTeamPrefix['team'] | null = isJimei
+      ? null
+      : (matchedPrefixTeam ?? (fallbackC ? 'c' : null))
+    const entity: ResolvedProductInfo['entity'] = isJimei
+      ? 'jimei'
+      : team === 'c'
+        ? 'c'
+        : team === 'a'
+          ? 'a'
+          : team === 'b'
+            ? 'b'
+            : 'unassigned'
+
+    const attrOwner = row && typeof row[1] === 'string' ? individualSalesOperator(row[1]) : undefined
+    const fallbackOwner = isJimei
+      ? null
+      : entity === 'c'
+        ? cSalesOwner(sku, sortedCOwners)
+        : (accountNames.get(ownerOf(sku) ?? '') ?? null)
+    const operator = attrOwner ?? fallbackOwner ?? null
+
+    const matchedRule: FulfillmentRule | undefined = sortedRules.find((r) =>
+      isSkuInProductCode(code || upper, r.code),
+    )
+    const factory = row
+      ? (resolvedProductFactory(row, matchedRule) ?? null)
+      : (matchedRule?.factory ?? null)
+    const name =
+      identity?.name ||
+      (row && typeof row[4] === 'string' ? row[4].trim() : '') ||
+      (isJimei ? jimeiProductName(sku) : entity === 'c' ? cSalesProductName(sku) : null) ||
+      ''
+
+    result.set(sku, {
+      sku,
+      code,
+      name,
+      entity,
+      team,
+      isJimei,
+      operator,
+      factory,
+      craft: matchedRule?.craft ?? null,
+      material: row && typeof row[6] === 'string' && row[6].trim() ? row[6].trim() : null,
+      weightGrams: row ? numericCell(row[productWeightColumn]) : null,
+      thicknessMm: row ? numericCell(row[13]) : null,
+      lengthMm: row ? numericCell(row[14]) : null,
+      widthMm: row ? numericCell(row[15]) : null,
+      heightMm: row ? numericCell(row[16]) : null,
+      labelPriceCny: row ? numericCell(row[7]) : null,
+    })
+  }
+  return result
 }
