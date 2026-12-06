@@ -2,9 +2,11 @@ import { expect, it } from 'vitest'
 import { OrderSorting } from '../../packages/order-sorting/service'
 import { productWeightColumn } from '../../packages/product-data/measurements'
 import { deriveSeriesKey } from '../../packages/product-data/sales-gaps'
+import { objectKey as remoteJobObjectKey } from '../../packages/remote-amazon/archive'
 import {
   ingestCatalogSnapshotsFromR2,
   normalizeAmazonOpenDate,
+  syncLatestCatalogSnapshotFromRuns,
 } from '../../packages/store-sales/catalog-snapshots'
 import { savePerformanceFacts } from '../../packages/store-sales/facts'
 import {
@@ -400,6 +402,153 @@ it('computes C-group and Jimei separately with 6.7 FX, weekly FBA fees, and Opti
     const synced = await syncWeeklyFeesFromR2Snapshots(env.DB, env.ARCHIVE, 'U2', '2026-12-04')
     expect(synced.length).toBe(1)
     expect(synced[0].avgFeeCents).toBe(120)
+  } finally {
+    db.close()
+  }
+})
+
+it('syncs catalog snapshots from COMPLETE runs and U4 remote jobs, and computes avgPrice/profit over settled units only', async () => {
+  const { db, env } = investigationFixture()
+  try {
+    const seller = 'SELLER_U4_ALIGN'
+    const revision = 'remote-amazon:U4:ATVPDKIKX0DER'
+    const now = Date.now()
+    const nowIso = '2026-12-04T12:00:00.000Z'
+
+    await env.DB.prepare(
+      "INSERT INTO captainbi_connection(singleton,nonce,ciphertext) VALUES(1,'fix','fix')",
+    ).run()
+    await env.DB.prepare(
+      `INSERT INTO captainbi_stores(revision,id,seller,site_id,title,country,currency,active,channel_hash,channel_nonce,channel_ciphertext,discovery_attempt)
+       VALUES('fix',6535,?,1,'U4','US','USD',1,'h','n','c',1)`,
+    )
+      .bind(seller)
+      .run()
+    await env.DB.prepare(
+      `INSERT INTO remote_amazon_devices(id,token_hash,seller,marketplace,name,last_seen,protocol_version)
+       VALUES('dev-u4','tok-hash',?,'ATVPDKIKX0DER','U4-PC',?,4)`,
+    )
+      .bind(seller, now)
+      .run()
+
+    const invTsv = [
+      'sku\tasin\tfnsku\tstore\tafn-fulfillable-quantity\tafn-reserved-quantity\tafn-inbound-working-quantity\tafn-inbound-shipped-quantity\tafn-inbound-receiving-quantity\tafn-total-quantity\tyour-price',
+      'HUC.TX-BLACK-L-001\tB0TEST0001\tX001TEST01\tLow-Cost Store\t18\t2\t5\t5\t0\t30\t9.99',
+    ].join('\n')
+    const listTsv = [
+      'seller-sku\tasin1\tstatus\topen-date',
+      'HUC.TX-BLACK-L-001\tB0TEST0001\tActive\t2026-11-29 08:00:00 PST',
+    ].join('\n')
+    await env.ARCHIVE.put(remoteJobObjectKey('job-inv-1', 'hash-inv'), invTsv)
+    await env.ARCHIVE.put(remoteJobObjectKey('job-list-1', 'hash-list'), listTsv)
+    await env.DB.prepare(
+      `INSERT INTO remote_amazon_jobs(id,device_id,kind,status,report_hash,compressed,created_at,finished_at)
+       VALUES('job-inv-1','dev-u4','inventory','ready','hash-inv',0,?,?),
+             ('job-list-1','dev-u4','listings','ready','hash-list',0,?,?)`,
+    )
+      .bind(now - 2000, now - 1000, now - 2000, now - 1000)
+      .run()
+
+    const catSync = await syncLatestCatalogSnapshotFromRuns(env.DB, env.ARCHIVE, 'U4', seller)
+    expect(catSync.synced).toBe(true)
+    expect(catSync.upserted).toBe(1)
+
+    await env.DB.prepare(
+      "INSERT INTO order_sorting_assets VALUES('a','attrs.xlsx','attributes','h1','h1',?),('t','tpl.xlsx','template','h2','h2',?)",
+    )
+      .bind(now, now)
+      .run()
+    await env.DB.prepare('INSERT INTO order_sorting_config VALUES(1,1,?,?,?,?)')
+      .bind(
+        JSON.stringify([
+          [
+            'HUC-SS',
+            '家宇',
+            'HUC.TX-BLACK',
+            'HUC.TX-BLACK-L-001',
+            '纯棉黑T恤',
+            null,
+            '纯棉',
+            18,
+            null,
+            null,
+            null,
+          ],
+        ]),
+        'a',
+        't',
+        now,
+      )
+      .run()
+    await env.DB.prepare(
+      `INSERT INTO product_monthly_cost_revisions
+       (seller,marketplace,store,month,sku,revision,product_code,purchase_price_micros,unit_freight_micros,currency,tax_basis,source,updated_by,updated_at)
+       VALUES(?1,'ATVPDKIKX0DER','U4','2026-12','HUC.TX-BLACK-L-001',1,'HUC.TX-BLACK',10000000,2000000,'CNY','unknown','manual','admin',?2)`,
+    )
+      .bind(seller, nowIso)
+      .run()
+
+    // 2 units shipped with free shipping (itemCents=2000, knownCents=null) + 2 units pending (no price yet)
+    await savePerformanceFacts(
+      env.DB,
+      { seller, revision },
+      [
+        {
+          orderId: 'O-FREE-SHIP',
+          itemId: 'I-1',
+          purchasedAt: '2026-12-04T18:00:00.000Z',
+          updatedAt: '2026-12-04T18:05:00.000Z',
+          sku: 'HUC.TX-BLACK-L-001',
+          asin: 'B0TEST0001',
+          title: 'Shirt',
+          quantity: 2,
+          status: 'SHIPPED',
+          cancelled: false,
+          itemCents: 2000,
+          shippingCents: null,
+          discountCents: 0,
+          taxCents: null,
+          knownCents: null,
+          rawJson: '{}',
+        },
+        {
+          orderId: 'O-PENDING',
+          itemId: 'I-2',
+          purchasedAt: '2026-12-04T19:00:00.000Z',
+          updatedAt: '2026-12-04T19:05:00.000Z',
+          sku: 'HUC.TX-BLACK-L-001',
+          asin: 'B0TEST0001',
+          title: 'Shirt',
+          quantity: 2,
+          status: 'PENDING',
+          cancelled: false,
+          itemCents: null,
+          shippingCents: null,
+          discountCents: null,
+          taxCents: null,
+          knownCents: null,
+          rawJson: '{}',
+        },
+      ],
+      nowIso,
+    )
+
+    const wb = await buildPerformanceWorkbench(env, {
+      shop: 'U4',
+      entity: 'all',
+      range: 'yesterday',
+      now: new Date('2026-12-05T18:00:00.000Z'),
+    })
+    // Free-shipping SHIPPED $20 recovered; avgPrice is $20 / 2 settled units = $10 (not $20 / 4 = $5!)
+    expect(wb.totals.units).toBe(4)
+    expect(wb.totals.salesUsd).toBe(20)
+    expect(wb.totals.avgPriceUsd).toBe(10)
+    expect(wb.entities.c.avgPriceUsd).toBe(10)
+    expect(wb.productGroups[0]?.avgPriceUsd).toBe(10)
+    // Profit calculated on 2 settled units: ($20 * 0.85 - $0.50 * 2) * 6.7 - (10 + 2) * 2 = 16 * 6.7 - 24 = 83.20
+    expect(wb.skuRows[0]?.grossProfitCny).toBeCloseTo(83.2, 2)
+    expect(wb.skuRows[0]?.sellableQty).toBe(18)
+    expect(wb.skuRows[0]?.firstListedAt).toBe('2026-11-29T16:00:00.000Z')
   } finally {
     db.close()
   }

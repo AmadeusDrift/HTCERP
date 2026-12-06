@@ -1,4 +1,4 @@
-# TK 订单采集（v0.3.1）
+# TK 订单采集（v0.3.2）
 
 独立的 Edge / Chrome 扩展。内置定制后台自动填表登录、每日自动定时采集三家 TikTok 店铺（Xizu Home、Zhiwe HOME、Hufa Home）并回传海天城 ERP，由 ERP 自动更新三店销量利润台账并推送最近 14 天的 4 张企微报表图片。
 

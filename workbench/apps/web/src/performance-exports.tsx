@@ -211,9 +211,13 @@ function U2ExportsCard() {
 
 type U4Status = {
   day: string
+  through?: string | null
+  first?: string
+  last?: string
+  today?: string
   yesterday: string
   device: { id?: string; name: string; online: boolean; protocolVersion: number } | null
-  inventory: { createdAt: string | null; cachedAt: string } | null
+  inventory: { createdAt: string | null; cachedAt: string; size?: number } | null
   inventoryWaiting: boolean
   orders: { ready: boolean; waiting: boolean }
 }
@@ -277,13 +281,15 @@ function U4ExportsCard() {
                   <small>
                     {status.orders.waiting
                       ? '订单采集中'
-                      : status.orders.ready
-                        ? '该日订单已回传'
-                        : '该日订单等待同步'}
+                      : status.through
+                        ? '同步至 ' + beijing.format(new Date(status.through)) + '（北京时间）'
+                        : status.orders.ready
+                          ? '该日订单已回传'
+                          : '该日订单等待同步'}
                   </small>
                 </div>
                 <div className="perf-export-actions">
-                  {canSync && (
+                  {canSync && status.day <= status.yesterday && (
                     <button
                       className="btn"
                       type="button"
@@ -307,10 +313,31 @@ function U4ExportsCard() {
                     <input
                       type="date"
                       value={status.day}
-                      max={status.yesterday}
+                      min={status.first || undefined}
+                      max={status.last || status.yesterday}
                       onChange={(e) => selectDay(e.target.value)}
                     />
                   </label>
+                  {status.today &&
+                    [
+                      [status.today, '今天'],
+                      [status.yesterday, '昨天'],
+                    ].map(([d, text]) => {
+                      const inRange =
+                        !status.first || !status.last || (d >= status.first && d <= status.last)
+                      return (
+                        <button
+                          className="btn"
+                          type="button"
+                          key={text}
+                          disabled={!inRange}
+                          aria-pressed={status.day === d}
+                          onClick={() => selectDay(d)}
+                        >
+                          {text}
+                        </button>
+                      )
+                    })}
                 </div>
               </div>
             </div>
@@ -328,7 +355,10 @@ function U4ExportsCard() {
                     {status.inventory
                       ? '最近回传于 ' +
                         beijing.format(new Date(status.inventory.cachedAt)) +
-                        '（北京时间）'
+                        '（北京时间）' +
+                        (typeof status.inventory.size === 'number'
+                          ? ' · ' + (status.inventory.size / 1048576).toFixed(1) + ' MB'
+                          : '')
                       : '等待异地库存报告'}
                   </small>
                   {status.inventoryWaiting && <small>库存采集已排队</small>}

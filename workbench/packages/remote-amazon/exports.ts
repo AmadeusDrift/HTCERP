@@ -5,14 +5,17 @@ import { PublicError } from '../contracts/errors'
 import { inventory, inventorySource } from '../partner-api/reads'
 import { remoteFeeSnapshotKey } from '../store-sales/c-shirt-fees'
 import { dailySalesWindow, lastSalesDay } from '../store-sales/daily'
+import { exportDateRange } from '../store-sales/export-date-range'
 import { performanceSkus, setPerformanceOwner } from '../store-sales/live'
 import { orderCsv } from '../store-sales/order-csv'
+import { salesDay } from '../store-sales/report'
 import { inventoryCsvKey } from './archive'
 import { remoteDailySalesReport } from './daily-sales'
 import {
   remotePerformanceCovers,
   remotePerformanceIdentity,
   remotePerformanceReport,
+  remotePerformanceState,
   scheduleRemotePerformance,
 } from './performance'
 import { remoteAmazonFailure } from './routes'
@@ -39,12 +42,19 @@ const headers = (filename: string) => ({
   'Content-Disposition': `attachment; filename="${filename}"`,
 })
 
-function businessDay(input: string | undefined) {
+function closedBusinessDay(input: string | undefined) {
   const yesterday = lastSalesDay(Date.now())
   const day = z.iso.date().safeParse(input ?? yesterday)
   if (!day.success || day.data > yesterday)
     throw new PublicError('INVALID_INPUT', '请选择已结束的美西经营日。', 400)
   return { day: day.data, yesterday, ...dailySalesWindow(day.data) }
+}
+
+function orderExportDay(input: string | undefined, fallbackDay: string) {
+  const today = salesDay(new Date())
+  const day = z.iso.date().safeParse(input ?? fallbackDay)
+  if (!day.success || day.data > today) throw new PublicError('INVALID_INPUT', '请选择美西经营日。', 400)
+  return { day: day.data, today, ...dailySalesWindow(day.data) }
 }
 
 async function latestInventory(env: Bindings) {
@@ -62,7 +72,12 @@ async function latestInventory(env: Bindings) {
     const key = inventoryCsvKey(job.id, job.report_hash)
     const object = await env.ARCHIVE.head(key)
     if (object)
-      return { key, createdAt: job.report_source_at, cachedAt: new Date(job.finished_at).toISOString() }
+      return {
+        key,
+        size: object.size,
+        createdAt: job.report_source_at,
+        cachedAt: new Date(job.finished_at).toISOString(),
+      }
   }
   return null
 }
@@ -79,7 +94,7 @@ remoteU4Exports.get('/performance', async (c) =>
 
 remoteU4Exports.get('/sales/daily', async (c) => {
   if (c.var.actor.role !== 'admin') throw new PublicError('FORBIDDEN', '仅管理员可查看销量归档。', 403)
-  const { day } = businessDay(c.req.query('day'))
+  const { day } = closedBusinessDay(c.req.query('day'))
   const report = await remoteDailySalesReport(c.env, day)
   if (!report) throw unavailable()
   const { seller: _seller, ...data } = report
@@ -146,8 +161,7 @@ remoteU4Exports.get('/inventory/sku', async (c) => {
 })
 
 remoteU4Exports.get('/status', async (c) => {
-  const { day, yesterday, start, end } = businessDay(c.req.query('day'))
-  const [device, inventory, orders, jobs] = await Promise.all([
+  const [device, inventory, scope, jobs] = await Promise.all([
     c.env.DB.prepare(`SELECT d.id,d.name,d.last_seen,d.protocol_version FROM remote_amazon_devices d
       JOIN remote_amazon_u4 u ON u.seller=d.seller WHERE d.shop='U4' AND d.revoked_at IS NULL LIMIT 1`).first<{
       id: string
@@ -156,9 +170,7 @@ remoteU4Exports.get('/status', async (c) => {
       protocol_version: number
     }>(),
     latestInventory(c.env),
-    remotePerformanceIdentity(c.env.DB).then(
-      (scope) => scope && remotePerformanceCovers(c.env.DB, scope.seller, start, end),
-    ),
+    remotePerformanceIdentity(c.env.DB),
     c.env.DB.prepare(`SELECT j.kind,j.window_start,j.window_end FROM remote_amazon_jobs j JOIN remote_amazon_devices d ON d.id=j.device_id
       JOIN remote_amazon_u4 u ON u.seller=d.seller WHERE d.shop='U4' AND d.revoked_at IS NULL AND j.status='pending'`).all<{
       kind: string
@@ -166,10 +178,21 @@ remoteU4Exports.get('/status', async (c) => {
       window_end: string | null
     }>(),
   ])
+  const state = scope ? await remotePerformanceState(c.env.DB, scope.seller) : null
+  const through = state?.through_at ?? null
+  const range = exportDateRange(through, state?.coverage_from ?? null)
+  const { day, start, end } = orderExportDay(c.req.query('day'), range.last || range.yesterday)
+  const partialCovered = Boolean(
+    state?.through_at && state.coverage_from && start >= state.coverage_from && start < state.through_at,
+  )
+  const ordersReady =
+    partialCovered ||
+    (scope ? await remotePerformanceCovers(c.env.DB, scope.seller, start, end, state) : false)
   return c.json({
     shop: 'U4',
     day,
-    yesterday,
+    through,
+    ...range,
     device: device
       ? {
           name: device.name,
@@ -178,8 +201,10 @@ remoteU4Exports.get('/status', async (c) => {
           ...(c.var.actor.role === 'admin' && { id: device.id }),
         }
       : null,
-    orders: { ready: !!orders, waiting: jobs.results.some((job) => job.kind === 'orders') },
-    inventory: inventory ? { createdAt: inventory.createdAt, cachedAt: inventory.cachedAt } : null,
+    orders: { ready: ordersReady, waiting: jobs.results.some((job) => job.kind === 'orders') },
+    inventory: inventory
+      ? { createdAt: inventory.createdAt, cachedAt: inventory.cachedAt, size: inventory.size }
+      : null,
     inventoryWaiting: jobs.results.some((job) => job.kind === 'inventory'),
   })
 })
@@ -189,13 +214,32 @@ remoteU4Exports.get('/inventory.csv', async (c) => {
   const file = latest && (await c.env.ARCHIVE.get(latest.key))
   if (!latest || !file) throw unavailable()
   const stamped = (latest.createdAt ?? latest.cachedAt).replace(/[:.]/g, '-')
-  return new Response(file.body, { headers: headers('U4-fba-inventory-low-cost-' + stamped + '.csv') })
+  return new Response(file.body, {
+    headers: {
+      ...headers('U4-fba-inventory-low-cost-' + stamped + '.csv'),
+      'Content-Length': String(file.size),
+    },
+  })
 })
 
 remoteU4Exports.get('/orders.csv', async (c) => {
-  const { day, start, end } = businessDay(c.req.query('day'))
   const scope = await remotePerformanceIdentity(c.env.DB)
-  if (!scope || !(await remotePerformanceCovers(c.env.DB, scope.seller, start, end))) throw unavailable()
-  const body = await orderCsv(c.env.DB, c.var.actor, scope, start, end)
-  return new Response(body, { headers: headers('U4-haul-orders-' + day + '.csv') })
+  if (!scope) throw unavailable()
+  const state = await remotePerformanceState(c.env.DB, scope.seller)
+  const range = exportDateRange(state?.through_at ?? null, state?.coverage_from ?? null)
+  const { day, start, end } = orderExportDay(c.req.query('day'), range.last || range.yesterday)
+  const through = state?.through_at ?? null
+  const inContinuousRange = Boolean(
+    through && state?.coverage_from && start >= state.coverage_from && start < through,
+  )
+  const coveredFullDay =
+    inContinuousRange && through !== null && end <= through
+      ? true
+      : await remotePerformanceCovers(c.env.DB, scope.seller, start, end, state)
+  if (!inContinuousRange && !coveredFullDay) throw unavailable()
+  const effectiveEnd = coveredFullDay || !through ? end : through
+  const body = await orderCsv(c.env.DB, c.var.actor, scope, start, effectiveEnd)
+  const partial =
+    !coveredFullDay && through && end > through ? '-through-' + through.replace(/[:.]/g, '-') : ''
+  return new Response(body, { headers: headers('U4-haul-orders-' + day + partial + '.csv') })
 })

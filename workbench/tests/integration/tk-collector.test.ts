@@ -277,3 +277,125 @@ it('persists credentials even when storage.local.setAccessLevel throws or is una
     ;(globalThis as Record<string, unknown>).chrome = prevChrome
   }
 })
+
+it('skips 成品ID metadata lines above sku so real product names are captured for classification', async () => {
+  const rows = [
+    `订单号: 3001\n第三方单号: 577739326198419555\n店铺: tiktok/Xizu Home`,
+    `铝板画竖版20*30CM(无锈迹)(LV工厂)\n成品ID: 9f6fm6tdd4f6\nsku: 1732625404077117856 规格：08×12inch(20×30cm)\n序号: 1 单价：￥9 数量：1\n铝板画10*40CM(LV工厂)\n成品ID: 9y41srpzzvf0\nsku: 1732790425832493472 规格：4x16inch(10x40cm)\n序号: 2 单价：￥9 数量：2\n(共 3 件)\n创建时间：2026-12-06 12:00:00`,
+  ]
+  const parsed = readOrders(rows, 'Xizu Home')
+  expect(parsed).toEqual([
+    {
+      id: '577739326198419555',
+      day: '2026-12-06',
+      items: [
+        {
+          sku: '1732625404077117856',
+          name: '铝板画竖版20*30CM(无锈迹)(LV工厂)',
+          specification: '08×12inch(20×30cm)',
+          quantity: 1,
+        },
+        {
+          sku: '1732790425832493472',
+          name: '铝板画10*40CM(LV工厂)',
+          specification: '4x16inch(10x40cm)',
+          quantity: 2,
+        },
+      ],
+    },
+  ])
+  const { classifyTkItem } = await import('../../packages/tk-orders/ledger')
+  expect(classifyTkItem(parsed[0].items[0])).toBe('tin')
+  expect(
+    classifyTkItem({
+      sku: '1732',
+      name: '1pc Funny Cast Iron Kitchen Sign - Vintage Wall Decor',
+      specification: '8inx12in',
+    }),
+  ).toBe('tin')
+  expect(
+    classifyTkItem({
+      sku: '1733',
+      name: 'Desktop Figurine',
+      specification: 'TK4CP-HTBJ-YX024',
+    }),
+  ).toBe('brass')
+})
+
+it('supports paced login submission with setTimeout and re-verifies inputs before clicking', async () => {
+  class PacedInput {
+    constructor(
+      public id: string,
+      public placeholder: string,
+      public type = 'text',
+    ) {}
+    current = ''
+    disabled = false
+    get value() {
+      return this.current
+    }
+    set value(v: string) {
+      this.current = v
+    }
+    focus() {}
+    getClientRects() {
+      return [1]
+    }
+    dispatchEvent() {}
+  }
+  type Reply = { error?: string; result?: unknown }
+  const inputs = [
+    new PacedInput('merchant_name', '商户号'),
+    new PacedInput('username', '手机号/用户名'),
+    new PacedInput('password', '密码', 'password'),
+  ]
+  const button = { id: 'loginButton', disabled: false, click: vi.fn(), getClientRects: () => [1] }
+  const listener =
+    vi.fn<
+      (work: (message: unknown, sender: unknown, reply: (reply: Reply) => void) => unknown) => void
+    >()
+  const location = new URL('http://htccustom.com/user/login?redirect=%2Fadmin%2Forders')
+  runInNewContext(
+    readFileSync(new URL('../../extensions/tk-orders/source.js', import.meta.url), 'utf8'),
+    {
+      location,
+      URLSearchParams,
+      self: null,
+      top: null,
+      Event,
+      setTimeout: (fn: () => void) => {
+        fn()
+        return 0
+      },
+      HTMLInputElement: PacedInput,
+      document: {
+        getElementById: (id: string) => [...inputs, button].find((field) => field.id === id),
+        querySelectorAll: () => inputs,
+      },
+      chrome: {
+        runtime: {
+          id: 'test-extension',
+          getURL: (file: string) => `chrome-extension://test-extension/${file}`,
+          onMessage: { addListener: listener },
+        },
+      },
+    },
+  )
+  const replyPromise = new Promise<Reply>((resolve) => {
+    const keptOpen = listener.mock.calls[0][0](
+      {
+        channel: 'tk-order-source',
+        action: 'submit',
+        paced: true,
+        credentials: { merchant: 'M-01', username: 'u-01', password: 'p-01' },
+      },
+      { id: 'test-extension', url: 'chrome-extension://test-extension/collector.html' },
+      resolve,
+    )
+    expect(keptOpen).toBe(true)
+  })
+  const result = await replyPromise
+  expect(result.error).toBeUndefined()
+  expect(inputs.map((i) => i.current)).toEqual(['M-01', 'u-01', 'p-01'])
+  expect(button.click).toHaveBeenCalledOnce()
+})

@@ -4,13 +4,26 @@ const orderIdPattern = /第三方单号\s*[:：]\s*([A-Za-z0-9_-]{6,40})/;
 const internalOrderPattern = /订单号\s*[:：]\s*([A-Za-z0-9_-]{4,40})/;
 const shopPattern = /店铺\s*[:：]\s*(?:tiktok\s*\/\s*)?(Xizu Home|Zhiwe HOME|Hufa Home)(?=\s|$)/i;
 
+const metadataLinePattern =
+  /^(?:成品\s*ID|商品\s*ID|产品\s*ID|款式\s*ID|SPU|款号|商家编码|平台\s*SKU|店铺\s*SKU|sku|序号|单价|数量|规格|材质|颜色|尺寸|已取消|已完成|待发货|已发货|共\s*\d+\s*件|创建时间)(?:\s*[:：]|$)/i;
+
+function isProductTitleLine(line) {
+  return Boolean(line) && !metadataLinePattern.test(line);
+}
+
 function extractFallbackName(detail) {
   const lines = detail
     .split('\n')
     .map(line => line.trim())
-    .filter(Boolean)
-    .filter(line => !/^(?:创建时间|共\s*\d+\s*件|已取消|已完成|待发货|已发货|序号|单价|数量|规格|材质)/.test(line));
+    .filter(isProductTitleLine);
   return lines[0]?.slice(0, 200) || '';
+}
+
+function pickItemName(prior, detail) {
+  for (let i = prior.length - 1; i >= 0; i--) {
+    if (isProductTitleLine(prior[i])) return prior[i];
+  }
+  return extractFallbackName(detail);
 }
 
 const rowKeys = new WeakMap();
@@ -34,7 +47,7 @@ export function readOrders(rows, shop) {
       const matchStart = match.index + (match[0].length - match[0].trimStart().length);
       const lineStart = detail.lastIndexOf('\n', matchStart) + 1;
       const prior = detail.slice(0, lineStart).trimEnd().split('\n').map(line => line.trim()).filter(Boolean);
-      const name = prior.at(-1) || extractFallbackName(detail);
+      const name = pickItemName(prior, detail);
       const region = detail.slice(matchStart, matches[position + 1]?.index);
       const specification =
         /规格\s*[:：]\s*([^\n/]+)/.exec(region)?.[1].split(/\s+(?:未关联|序号|单价|数量)/)[0].trim() || '';

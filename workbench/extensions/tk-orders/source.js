@@ -67,7 +67,12 @@
     return location.pathname.startsWith('/admin/') && location.pathname !== ordersPath ? 'signed-in' : 'loading';
   }
 
+  function waitMs(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
   function fillInput(input, value) {
+    input.focus?.();
     const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
     setValue.call(input, value);
     input.dispatchEvent(new Event('input', {bubbles: true}));
@@ -75,11 +80,16 @@
     input.dispatchEvent(new Event('blur', {bubbles: true}));
   }
 
-  function submit(credentials, {autoClick = true} = {}) {
+  function assertLoginContext() {
     const redirect = new URLSearchParams(location.search).get('redirect');
     if (state() !== 'login' || (redirect !== null && redirect !== '' && redirect !== ordersPath)) {
       throw new Error('login-page-mismatch');
     }
+    if (hasChallenge()) throw new Error('manual-verification');
+  }
+
+  function submit(credentials, {autoClick = true} = {}) {
+    assertLoginContext();
     const {merchant, username, password, button} = findLoginElements();
     const pairs = [
       [merchant, credentials.merchant, true],
@@ -95,6 +105,48 @@
     if (!button || button.disabled) throw new Error('login-unavailable');
     if (autoClick) button.click();
     return {filled: true, clicked: autoClick};
+  }
+
+  async function submitPaced(credentials, {autoClick = true} = {}) {
+    assertLoginContext();
+    const {merchant, username, password} = findLoginElements();
+    const steps = [
+      [merchant, credentials.merchant, 350],
+      [username, credentials.username, 250],
+      [password, credentials.password, 450],
+    ];
+    for (const [input, value, delay] of steps) {
+      if (!visible(input) || input.disabled || typeof value !== 'string' || !value) {
+        throw new Error('login-fields-mismatch');
+      }
+      if (input.value !== value) {
+        fillInput(input, value);
+        await waitMs(delay);
+      } else {
+        await waitMs(120);
+      }
+    }
+    assertLoginContext();
+    // Re-verify all three fields in case merchant/form validation reset an input
+    const rechecked = findLoginElements();
+    const verifyPairs = [
+      [rechecked.merchant, credentials.merchant],
+      [rechecked.username, credentials.username],
+      [rechecked.password, credentials.password],
+    ];
+    let refilled = false;
+    for (const [input, value] of verifyPairs) {
+      if (!visible(input) || input.disabled) throw new Error('login-fields-mismatch');
+      if (input.value !== value) {
+        fillInput(input, value);
+        refilled = true;
+      }
+    }
+    if (refilled) await waitMs(350);
+    const {button} = findLoginElements();
+    if (!button || button.disabled) throw new Error('login-unavailable');
+    if (autoClick) button.click();
+    return {filled: true, clicked: autoClick, paced: true};
   }
 
   function selectShop(shop) {
@@ -181,7 +233,13 @@
       const reply = await chrome.runtime.sendMessage({action: 'tk-request-autofill'});
       if (!reply?.credentials) return;
       try { sessionStorage.setItem(lockKey, String(Date.now())); } catch { /* ignore */ }
-      submit(reply.credentials, {autoClick: Boolean(reply.autoLogin)});
+      await submitPaced(reply.credentials, {autoClick: Boolean(reply.autoLogin)});
+      if (reply.autoLogin) {
+        await waitMs(3200);
+        if (location.pathname === loginPath && state() === 'login' && !hasChallenge()) {
+          await submitPaced(reply.credentials, {autoClick: true});
+        }
+      }
     } catch {
       // Ignore if autofill disabled or no credentials configured
     }
@@ -193,6 +251,11 @@
     const fromWorker = !sender.tab && (!sender.url || sender.url === chrome.runtime.getURL?.('background.mjs'));
     const fromPanel = sender.url === chrome.runtime.getURL?.('panel.html') && Boolean(sender.url);
     if (sender.id !== chrome.runtime.id || (!fromCollector && !fromWorker && !fromPanel) || message?.channel !== 'tk-order-source') return;
+    if (message.action === 'submit' && message.paced && typeof setTimeout === 'function') {
+      submitPaced(message.credentials, {autoClick: message.autoClick !== false})
+        .then(result => send({result}), error => send({error: error.message}));
+      return true;
+    }
     try {
       let result;
       if (message.action === 'state') result = state();

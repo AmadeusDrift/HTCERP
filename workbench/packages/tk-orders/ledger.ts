@@ -200,9 +200,14 @@ function enumerateDays(start: string, end: string): string[] {
 
 export function classifyTkItem(item: Pick<TkOrderItem, 'sku' | 'name' | 'specification'>): TkCategory {
   const text = `${item.name ?? ''} ${item.specification ?? ''} ${item.sku ?? ''}`
-  if (/黄铜|纯铜|紫铜|铜摆件|铜像|brass|copper/i.test(text)) return 'brass'
+  if (/黄铜|纯铜|紫铜|铜摆件|铜像|brass|copper|htbj/i.test(text)) return 'brass'
   if (/挂钟|壁钟|时钟|钟表|\bclock\b/i.test(text)) return 'clock'
-  if (/铁皮|铝皮|铝板|铁画|铝画|金属画|tin\s*sign|metal\s*sign|aluminum/i.test(text)) return 'tin'
+  if (
+    /铁皮|铝皮|铝板|铁画|铝画|金属画|tin\s*(?:sign|plaque)|metal\s*(?:sign|plaque)|iron\s*(?:sheet|sign|plaque|kitchen|wall)|aluminum/i.test(
+      text,
+    )
+  )
+    return 'tin'
   return 'other'
 }
 

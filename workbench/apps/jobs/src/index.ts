@@ -26,7 +26,7 @@ import {
   inventoryOrderHistoryWorkflow,
   launchInventoryOrderHistory,
 } from '../../../packages/inventory-sync/order-history'
-import { sourceErrorCode } from '../../../packages/inventory-sync/source'
+import { sourceConnection, sourceErrorCode } from '../../../packages/inventory-sync/source'
 import {
   inventoryPatrolWorkflow,
   scheduleInventoryPatrol,
@@ -64,17 +64,22 @@ import {
   remoteFeeWorkflow,
   scheduleRemoteFeeReports,
 } from '../../../packages/remote-amazon/fees'
+import { scheduleRemoteInventoryExport } from '../../../packages/remote-amazon/inventory-export'
 import {
   remoteInventoryWorkflow,
   remotePatrolPrefix,
 } from '../../../packages/remote-amazon/inventory-snapshot'
-import { scheduleRemotePerformance } from '../../../packages/remote-amazon/performance'
+import {
+  remotePerformanceIdentity,
+  scheduleRemotePerformance,
+} from '../../../packages/remote-amazon/performance'
 import {
   remoteStockDeltaPrefix,
   remoteStockDeltaWorkflow,
 } from '../../../packages/remote-amazon/stock-delta'
 import { feeDay, shirtFeeTick } from '../../../packages/store-sales/c-shirt-fees'
 import { prepareCachedInventory } from '../../../packages/store-sales/cached-files'
+import { syncLatestCatalogSnapshotFromRuns } from '../../../packages/store-sales/catalog-snapshots'
 import { lastSalesDay } from '../../../packages/store-sales/daily'
 import {
   haulHistoryArchivePrefix,
@@ -349,7 +354,9 @@ export class ResearchWorkflow extends WorkflowEntrypoint<OpsBindings, WorkflowIn
 export default {
   async scheduled(event: ScheduledController, env: OpsBindings, ctx: ExecutionContext) {
     if (event.cron === '*/5 * * * *') {
-      // U4 does not use inventory patrol, stock delta, or periodic inventory exports.
+      // U4 Seller Flex inventory patrol & stock delta remain disabled,
+      // while hourly U4 FBA inventory CSV export stays aligned with U2 rolling inventory.
+      ctx.waitUntil(scheduleRemoteInventoryExport(env.DB, event.scheduledTime))
       ctx.waitUntil(scheduleRollingInventory(env, event.scheduledTime))
       ctx.waitUntil(prepareCachedRollingInventory(env))
       ctx.waitUntil(prepareCachedInventory(env))
@@ -359,9 +366,14 @@ export default {
           shirtFeeTick(env, event.scheduledTime),
           shirtFeeTick(env, event.scheduledTime, 'frame'),
         ]).then(() =>
-          syncWeeklyFeesFromR2Snapshots(env.DB, env.ARCHIVE, 'U2', feeDay(event.scheduledTime)).catch(
-            () => null,
-          ),
+          Promise.all([
+            syncWeeklyFeesFromR2Snapshots(env.DB, env.ARCHIVE, 'U2', feeDay(event.scheduledTime)).catch(
+              () => null,
+            ),
+            syncWeeklyFeesFromR2Snapshots(env.DB, env.ARCHIVE, 'U4', feeDay(event.scheduledTime)).catch(
+              () => null,
+            ),
+          ]),
         ),
       )
       // Half-hour sales slots are handled by the separate half-hour cron.
@@ -394,6 +406,29 @@ export default {
       ctx.waitUntil(scheduleRemoteWeeklyFeedback(env, event.scheduledTime))
       ctx.waitUntil(scheduleRemoteFeeReports(env, event.scheduledTime))
       ctx.waitUntil(scheduleRemoteDailySales(env, event.scheduledTime))
+      ctx.waitUntil(
+        (async () => {
+          const [u2Source, u4Scope] = await Promise.all([
+            sourceConnection(env).catch(() => null),
+            remotePerformanceIdentity(env.DB).catch(() => null),
+          ])
+          await Promise.all([
+            u2Source
+              ? syncLatestCatalogSnapshotFromRuns(
+                  env.DB,
+                  env.ARCHIVE,
+                  'U2',
+                  u2Source.identity.seller,
+                ).catch(() => null)
+              : Promise.resolve(),
+            u4Scope
+              ? syncLatestCatalogSnapshotFromRuns(env.DB, env.ARCHIVE, 'U4', u4Scope.seller).catch(
+                  () => null,
+                )
+              : Promise.resolve(),
+          ])
+        })(),
+      )
       await Promise.all([
         launchPerformanceSync(env, event.scheduledTime),
         scheduleWeeklyFeedback(env, event.scheduledTime),

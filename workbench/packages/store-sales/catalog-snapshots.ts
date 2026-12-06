@@ -1,3 +1,6 @@
+import { objectKey as remoteJobObjectKey } from '../remote-amazon/archive'
+import { rawInventoryRefreshFile } from './inventory-refresh'
+
 export type CatalogSnapshotRow = {
   shop: 'U2' | 'U4'
   seller: string
@@ -239,16 +242,25 @@ export async function parseAllListingsTsv(
  * `performance_sku_catalog_snapshots` without requiring extra Amazon SP-API calls.
  * Locks `open_date` / `first_listed_at` monotonically (earliest known date wins).
  */
-async function toStream(obj: R2ObjectBody): Promise<ReadableStream<Uint8Array>> {
-  if (obj.body && typeof obj.body.getReader === 'function') return obj.body
-  const text = await obj.text()
-  const bytes = new TextEncoder().encode(text)
-  return new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(bytes)
-      controller.close()
-    },
-  })
+async function toStream(obj: R2ObjectBody, compressed = false): Promise<ReadableStream<Uint8Array>> {
+  let stream: ReadableStream<Uint8Array>
+  if (obj.body && typeof obj.body.getReader === 'function') {
+    stream = obj.body
+  } else {
+    const bytes =
+      typeof obj.arrayBuffer === 'function'
+        ? new Uint8Array(await obj.arrayBuffer())
+        : new TextEncoder().encode(await obj.text())
+    stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes)
+        controller.close()
+      },
+    })
+  }
+  return compressed
+    ? (stream as unknown as ReadableStream<BufferSource>).pipeThrough(new DecompressionStream('gzip'))
+    : stream
 }
 
 export async function ingestCatalogSnapshotsFromR2(
@@ -260,6 +272,8 @@ export async function ingestCatalogSnapshotsFromR2(
     runId: string
     inventoryKey?: string | null
     listingsKey?: string | null
+    inventoryCompressed?: boolean
+    listingsCompressed?: boolean
     nowIso?: string
   },
 ): Promise<{ upserted: number; inventoryRows: number; listingRows: number }> {
@@ -269,10 +283,10 @@ export async function ingestCatalogSnapshotsFromR2(
     options.listingsKey ? archive.get(options.listingsKey) : Promise.resolve(null),
   ])
   const inventoryMap = invObj
-    ? await parseAllInventoryTsv(await toStream(invObj))
+    ? await parseAllInventoryTsv(await toStream(invObj, options.inventoryCompressed))
     : new Map<string, ParsedInventory>()
   const listingsMap = listObj
-    ? await parseAllListingsTsv(await toStream(listObj))
+    ? await parseAllListingsTsv(await toStream(listObj, options.listingsCompressed))
     : new Map<string, ParsedListing>()
   const keys = new Set<string>([...inventoryMap.keys(), ...listingsMap.keys()])
   if (!keys.size) {
@@ -362,37 +376,169 @@ export async function ingestCatalogSnapshotsFromR2(
   }
 }
 
+async function safeFirst<T>(run: () => Promise<T | null> | T | null): Promise<T | null> {
+  try {
+    return await run()
+  } catch {
+    return null
+  }
+}
+
 export async function syncLatestCatalogSnapshotFromRuns(
   db: D1Database,
   archive: R2Bucket,
   shop: 'U2' | 'U4',
   seller: string,
 ): Promise<{ synced: boolean; runId: string | null; upserted: number }> {
-  const latestRun = await db
-    .prepare(
-      `SELECT id FROM inventory_source_runs
-       WHERE seller=? AND state IN ('PUBLISHED', 'READY')
-       ORDER BY completed_at DESC, started_at DESC LIMIT 1`,
+  const [patrolInv, patrolList] = await Promise.all([
+    safeFirst(() =>
+      db
+        .prepare(
+          `SELECT id, COALESCE(finished_at, started_at) AS ts FROM inventory_source_runs
+           WHERE seller=? AND inventory_status='COMPLETE'
+           ORDER BY COALESCE(finished_at, started_at) DESC, started_at DESC LIMIT 1`,
+        )
+        .bind(seller)
+        .first<{ id: string; ts: number }>(),
+    ),
+    safeFirst(() =>
+      db
+        .prepare(
+          `SELECT id, COALESCE(finished_at, started_at) AS ts FROM inventory_source_runs
+           WHERE seller=? AND listings_status='COMPLETE'
+           ORDER BY COALESCE(finished_at, started_at) DESC, started_at DESC LIMIT 1`,
+        )
+        .bind(seller)
+        .first<{ id: string; ts: number }>(),
+    ),
+  ])
+
+  let invSource: { id: string; key: string; ts: number; compressed: boolean } | null = patrolInv
+    ? {
+        id: patrolInv.id,
+        key: `inventory-source/${patrolInv.id}/inventory/raw.tsv`,
+        ts: patrolInv.ts,
+        compressed: false,
+      }
+    : null
+  let listSource: { id: string; key: string; ts: number; compressed: boolean } | null = patrolList
+    ? {
+        id: patrolList.id,
+        key: `inventory-source/${patrolList.id}/listings/raw.tsv`,
+        ts: patrolList.ts,
+        compressed: false,
+      }
+    : null
+
+  if (shop === 'U2') {
+    const rollingInv = await safeFirst(() =>
+      db
+        .prepare(
+          `SELECT id, report_created_at, requested_at FROM u2_inventory_refresh_runs
+           WHERE seller=? AND state='complete'
+           ORDER BY COALESCE(report_created_at, requested_at) DESC LIMIT 1`,
+        )
+        .bind(seller)
+        .first<{ id: string; report_created_at: string | null; requested_at: string }>(),
     )
-    .bind(seller)
-    .first<{ id: string }>()
-  if (!latestRun) return { synced: false, runId: null, upserted: 0 }
+    if (rollingInv) {
+      const ts = Date.parse(rollingInv.report_created_at ?? rollingInv.requested_at) || 0
+      if (!invSource || ts >= invSource.ts) {
+        invSource = {
+          id: rollingInv.id,
+          key: rawInventoryRefreshFile(rollingInv.id),
+          ts,
+          compressed: false,
+        }
+      }
+    }
+  } else if (shop === 'U4') {
+    const [remoteInv, remoteList] = await Promise.all([
+      safeFirst(() =>
+        db
+          .prepare(
+            `SELECT j.id, j.report_hash, j.compressed, j.finished_at, j.report_source_at
+             FROM remote_amazon_jobs j
+             JOIN remote_amazon_devices d ON d.id=j.device_id AND d.shop='U4'
+             WHERE d.seller=? AND j.kind='inventory' AND j.status='ready' AND j.report_hash IS NOT NULL
+             ORDER BY COALESCE(j.finished_at, j.created_at) DESC LIMIT 1`,
+          )
+          .bind(seller)
+          .first<{
+            id: string
+            report_hash: string
+            compressed: number
+            finished_at: number | null
+            report_source_at: string | null
+          }>(),
+      ),
+      safeFirst(() =>
+        db
+          .prepare(
+            `SELECT j.id, j.report_hash, j.compressed, j.finished_at, j.report_source_at
+             FROM remote_amazon_jobs j
+             JOIN remote_amazon_devices d ON d.id=j.device_id AND d.shop='U4'
+             WHERE d.seller=? AND j.kind='listings' AND j.status='ready' AND j.report_hash IS NOT NULL
+             ORDER BY COALESCE(j.finished_at, j.created_at) DESC LIMIT 1`,
+          )
+          .bind(seller)
+          .first<{
+            id: string
+            report_hash: string
+            compressed: number
+            finished_at: number | null
+            report_source_at: string | null
+          }>(),
+      ),
+    ])
+    if (remoteInv) {
+      const ts =
+        remoteInv.finished_at ??
+        (remoteInv.report_source_at ? Date.parse(remoteInv.report_source_at) : 0)
+      if (!invSource || ts >= invSource.ts) {
+        invSource = {
+          id: remoteInv.id,
+          key: remoteJobObjectKey(remoteInv.id, remoteInv.report_hash),
+          ts,
+          compressed: Boolean(remoteInv.compressed),
+        }
+      }
+    }
+    if (remoteList) {
+      const ts =
+        remoteList.finished_at ??
+        (remoteList.report_source_at ? Date.parse(remoteList.report_source_at) : 0)
+      if (!listSource || ts >= listSource.ts) {
+        listSource = {
+          id: remoteList.id,
+          key: remoteJobObjectKey(remoteList.id, remoteList.report_hash),
+          ts,
+          compressed: Boolean(remoteList.compressed),
+        }
+      }
+    }
+  }
+
+  if (!invSource && !listSource) return { synced: false, runId: null, upserted: 0 }
+  const compositeRunId = `inv:${invSource?.id ?? 'none'}|list:${listSource?.id ?? 'none'}`
   const already = await db
     .prepare(
       `SELECT 1 FROM performance_sku_catalog_snapshots
        WHERE shop=? AND seller=? AND source_run_id=? LIMIT 1`,
     )
-    .bind(shop, seller, latestRun.id)
+    .bind(shop, seller, compositeRunId)
     .first()
-  if (already) return { synced: false, runId: latestRun.id, upserted: 0 }
+  if (already) return { synced: false, runId: compositeRunId, upserted: 0 }
   const result = await ingestCatalogSnapshotsFromR2(db, archive, {
     shop,
     seller,
-    runId: latestRun.id,
-    inventoryKey: `inventory-source/${latestRun.id}/inventory/raw.tsv`,
-    listingsKey: `inventory-source/${latestRun.id}/listings/raw.tsv`,
+    runId: compositeRunId,
+    inventoryKey: invSource?.key ?? null,
+    listingsKey: listSource?.key ?? null,
+    inventoryCompressed: invSource?.compressed ?? false,
+    listingsCompressed: listSource?.compressed ?? false,
   })
-  return { synced: result.upserted > 0, runId: latestRun.id, upserted: result.upserted }
+  return { synced: result.upserted > 0, runId: compositeRunId, upserted: result.upserted }
 }
 
 export async function readCatalogSnapshots(

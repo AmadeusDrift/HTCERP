@@ -971,7 +971,7 @@ export function TkSales() {
                   上次采集未完成（{data.collector.lastErrorCode || 'unknown'}）
                 </strong>
                 <pre className="tk-diag-box">
-                  {data.collector.lastErrorDetail || '旧版插件未上报详情，请升级到 v0.3.1 后再试。'}
+                  {data.collector.lastErrorDetail || '旧版插件未上报详情，请升级到 v0.3.2 后再试。'}
                 </pre>
               </div>
             )}

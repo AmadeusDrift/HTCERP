@@ -5,7 +5,7 @@ export const erpPage = 'https://htcerp.app/tk-sales';
 export const ordersUrl = 'http://htccustom.com/admin/orders';
 export const loginUrl = 'http://htccustom.com/user/login?redirect=%2Fadmin%2Forders';
 export const credentialHost = 'com.htcerp.tk_orders';
-export const extensionVersion = '0.3.1';
+export const extensionVersion = '0.3.2';
 const pause = (ms = 500) => new Promise(resolve => setTimeout(resolve, ms));
 const knownErrors = new Set(['source-timeout', 'source-unavailable', 'manual-verification', 'login-required',
   'login-backoff', 'credentials-missing', 'login-fields-mismatch', 'login-page-mismatch', 'login-unavailable',
@@ -53,11 +53,44 @@ export async function saveCredentials({merchant, username, password}) {
     .catch(() => {});
 }
 
-async function send(tab, action, details = {}) {
+async function send(tab, action, details = {}, timeoutMs = 4500) {
   const response = await closeAfter(chrome.tabs.sendMessage(tab, {channel: 'tk-order-source', action, ...details},
-    {frameId: 0}), 4500, 'source-timeout');
+    {frameId: 0}), timeoutMs, 'source-timeout');
   if (!response || response.error) throw new Error(response?.error || 'source-unavailable');
   return response.result;
+}
+
+async function waitForLoginResult(tab, maxMs = 6000) {
+  const deadline = Date.now() + maxMs;
+  while (Date.now() < deadline) {
+    const state = await send(tab, 'state').catch(() => 'loading');
+    if (state === 'challenge') throw new Error('manual-verification');
+    if (state === 'orders' || state === 'signed-in') return state;
+    const info = await closeAfter(chrome.tabs.get(tab), 4000, 'source-timeout').catch(() => null);
+    if (info?.status === 'complete' && /^https?:\/\/(?:www\.)?htccustom\.com\//i.test(info.url || '') &&
+      !info.url.includes('/user/login') && !info.url.includes('/admin/orders')) return 'signed-in';
+    await pause(500);
+  }
+  return await send(tab, 'state').catch(() => 'loading');
+}
+
+async function submitLoginWithRetry(tab, credentials, onLog = () => {}, prefix = '') {
+  const maxAttempts = 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    await send(tab, 'submit', {credentials, autoClick: true, paced: true}, 12000);
+    const after = await waitForLoginResult(tab, attempt === 1 ? 5500 : 6500);
+    if (after === 'orders' || after === 'signed-in') return after;
+    if (after === 'challenge') throw new Error('manual-verification');
+    if (attempt < maxAttempts) {
+      onLog(`${prefix}第 ${attempt} 次点击登录未进入后台，等待 1.5 秒后核对账密并补点（第 ${attempt + 1}/${maxAttempts} 次）…`);
+      await pause(1500);
+      const beforeRetry = await send(tab, 'state').catch(() => 'loading');
+      if (beforeRetry === 'orders' || beforeRetry === 'signed-in') return beforeRetry;
+      if (beforeRetry === 'challenge') throw new Error('manual-verification');
+      if (beforeRetry !== 'login') return beforeRetry;
+    }
+  }
+  return await send(tab, 'state').catch(() => 'loading');
 }
 
 async function sourceState(tab, {afterLogin, requireOrders} = {}) {
@@ -128,8 +161,8 @@ export async function testAutoLogin(onLog = () => {}) {
     onLog('定制后台当前已处于登录状态，直接可用。');
     return {ok: true, alreadySignedIn: true};
   }
-  onLog('已打开登录页，正在自动填入商户号、账号与密码并点击登录…');
-  await send(tab, 'submit', {credentials, autoClick: true});
+  onLog('已打开登录页，正在分步填入商户号、账号与密码并点击登录（若未跳转将自动补点）…');
+  await submitLoginWithRetry(tab, credentials, onLog);
   const after = await sourceState(tab, {afterLogin: true});
   if (after === 'signed-in') {
     await closeAfter(chrome.tabs.update(tab, {url: ordersUrl}), 5000, 'source-timeout');
@@ -184,9 +217,9 @@ async function prepareShop(shop, manual, report, diagBag, onLog) {
         }
         const credentials = await loadCredentials();
         if (!credentials) throw new Error('credentials-missing');
-        onLog(`[${shop}] 检测到登录页，自动填入商户号/账号/密码并提交…`);
+        onLog(`[${shop}] 检测到登录页，分步填入商户号/账号/密码并提交（若未跳转将自动补点）…`);
         await chrome.storage.local.set({lastLoginAttempt: Date.now()});
-        await send(tab, 'submit', {credentials, autoClick: true});
+        await submitLoginWithRetry(tab, credentials, onLog, `[${shop}] `);
       },
     });
     return await collectShop(shop, {

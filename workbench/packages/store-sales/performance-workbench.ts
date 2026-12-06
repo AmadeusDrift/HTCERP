@@ -8,6 +8,7 @@ import {
   readCatalogSnapshots,
   syncLatestCatalogSnapshotFromRuns,
 } from './catalog-snapshots'
+import { dailySalesWindow } from './daily'
 import { type DailySkuFactRow, readDailyFactsRange } from './daily-facts'
 import {
   currentPerformanceSettings,
@@ -522,6 +523,11 @@ export async function buildPerformanceWorkbench(
     c: emptyEntitySummary('c'),
     jimei: emptyEntitySummary('jimei'),
   }
+  const entityPriced = {
+    c: { salesUsd: 0, units: 0 },
+    jimei: { salesUsd: 0, units: 0 },
+  }
+  const skuPricedUnitsMap = new Map<WorkbenchSkuRow, number>()
 
   for (const scope of scopes) {
     // Opportunistically ingest latest completed R2 inventory/listings snapshot if not yet processed
@@ -533,19 +539,43 @@ export async function buildPerformanceWorkbench(
     ).catch(() => null)
 
     const sixMonthsAgo = daysBefore(yesterday, 180)
-    const [facts, snapshots, monthlyFactsRaw, monthlyCosts] = await Promise.all([
+    const windowStartIso = dailySalesWindow(range.from).start
+    const windowEndIso = dailySalesWindow(range.to).end
+    const [facts, snapshots, monthlyFactsRaw, monthlyCosts, settledRaw] = await Promise.all([
       readDailyFactsRange(env.DB, scope.identity, allReadDates),
       readCatalogSnapshots(env.DB, scope.shop, scope.identity.seller),
       env.DB.prepare(
-        `SELECT substr(sale_date,1,7) AS month, sku, SUM(units) AS units, SUM(known_cents_sum) AS known_cents_sum
+        `SELECT substr(sale_date,1,7) AS month, sku, SUM(units) AS units,
+           SUM(MAX(known_cents_sum, MAX(0, item_cents + shipping_cents - discount_cents))) AS settled_cents_sum
          FROM performance_daily_sku_facts
          WHERE seller=? AND connection_revision=? AND sale_date>=? AND sale_date<=? AND sku IS NOT NULL
          GROUP BY substr(sale_date,1,7), sku`,
       )
         .bind(scope.identity.seller, scope.identity.revision, sixMonthsAgo, yesterday)
-        .all<{ month: string; sku: string; units: number; known_cents_sum: number }>(),
+        .all<{ month: string; sku: string; units: number; settled_cents_sum: number }>(),
       loadLatestMonthlyCosts(env.DB, scope.identity.seller, scope.shop, windowMonths),
+      Promise.resolve()
+        .then(() =>
+          env.DB.prepare(
+            `SELECT sku,
+               SUM(CASE
+                 WHEN known_cents IS NOT NULL THEN known_cents
+                 WHEN item_cents IS NOT NULL THEN MAX(0, item_cents + COALESCE(shipping_cents, 0) - COALESCE(discount_cents, 0))
+                 ELSE 0
+               END) AS settled_cents,
+               SUM(CASE WHEN known_cents IS NOT NULL OR item_cents IS NOT NULL THEN quantity ELSE 0 END) AS settled_units
+             FROM performance_order_lines
+             WHERE seller=? AND connection_revision=? AND purchased_at>=? AND purchased_at<? AND sku IS NOT NULL
+             GROUP BY sku`,
+          )
+            .bind(scope.identity.seller, scope.identity.revision, windowStartIso, windowEndIso)
+            .all<{ sku: string; settled_cents: number; settled_units: number }>(),
+        )
+        .catch(() => ({
+          results: [] as { sku: string; settled_cents: number; settled_units: number }[],
+        })),
     ])
+    const settledBySku = new Map(settledRaw.results.map((r) => [r.sku, r]))
 
     const allSkus = new Set<string>()
     for (const f of facts) {
@@ -574,7 +604,7 @@ export async function buildPerformanceWorkbench(
         totalUnits: 0,
         totalSalesUsd: 0,
       }
-      const usd = mf.known_cents_sum / 100
+      const usd = mf.settled_cents_sum / 100
       if (info.entity === 'c') {
         point.cUnits += mf.units
         point.cSalesUsd = round2(point.cSalesUsd + usd)
@@ -614,8 +644,8 @@ export async function buildPerformanceWorkbench(
 
       let units = 0
       let cancelledUnits = 0
-      let knownCents = 0
-      let knownCentsUnits = 0
+      let factSettledCents = 0
+      let factKnownUnits = 0
       let units14d = 0
       let units7d = 0
       let fulfillmentFeeCentsSum = 0
@@ -652,8 +682,16 @@ export async function buildPerformanceWorkbench(
 
         units += f.units
         cancelledUnits += f.cancelled_units
-        knownCents += f.known_cents_sum
-        knownCentsUnits += f.known_cents_units
+        const daySettledCents = Math.max(
+          f.known_cents_sum,
+          Math.max(0, f.item_cents + f.shipping_cents - f.discount_cents),
+        )
+        factSettledCents += daySettledCents
+        const dayPricedUnits =
+          daySettledCents === f.known_cents_sum
+            ? f.known_cents_units
+            : Math.min(f.units, Math.max(f.known_cents_units, f.units - f.cancelled_units))
+        factKnownUnits += dayPricedUnits
 
         const feeRes = resolveFulfillmentFeeCents(weeklyFees, scope.shop, sku, f.sale_date, settings)
         feeSource = feeRes.source
@@ -672,12 +710,14 @@ export async function buildPerformanceWorkbench(
           const frCny = dayFreight * f.units
           totalPurchaseCny += pCny
           totalFreightCny += frCny
-          if (f.known_cents_sum > 0) {
-            const daySalesUsd = f.known_cents_sum / 100
+          if (daySettledCents > 0 && dayPricedUnits > 0) {
+            const pricedRatio = f.units > 0 ? Math.min(1, dayPricedUnits / f.units) : 0
+            const daySalesUsd = daySettledCents / 100
             dayProfitCny =
-              (daySalesUsd * (1 - settings.referralFeeRate) - dayFeeCents / 100) * settings.usdToCny -
-              pCny -
-              frCny
+              (daySalesUsd * (1 - settings.referralFeeRate) - (dayFeeCents * pricedRatio) / 100) *
+                settings.usdToCny -
+              pCny * pricedRatio -
+              frCny * pricedRatio
           }
         } else if (f.units > 0) {
           allSoldDaysHaveCost = false
@@ -685,7 +725,7 @@ export async function buildPerformanceWorkbench(
 
         const trendPoint = dailyMap.get(f.sale_date)
         if (trendPoint) {
-          const daySalesUsd = f.known_cents_sum / 100
+          const daySalesUsd = daySettledCents / 100
           const dayIsJit = skuIsJit(sku) || /j1t/i.test(sku)
           if (entity === 'c') {
             trendPoint.cUnits += f.units
@@ -720,25 +760,39 @@ export async function buildPerformanceWorkbench(
         }
       }
 
-      const salesUsd = round2(knownCents / 100)
+      const exactSettled = settledBySku.get(sku)
+      const settledCents = exactSettled
+        ? Math.max(exactSettled.settled_cents, factSettledCents)
+        : factSettledCents
+      const settledUnits = exactSettled
+        ? Math.min(units, Math.max(exactSettled.settled_units, 0))
+        : Math.min(units, factKnownUnits)
+      const pricedRatio = units > 0 && settledUnits > 0 ? Math.min(1, settledUnits / units) : 0
+
+      const salesUsd = round2(settledCents / 100)
       const avgPriceUsd =
-        knownCentsUnits > 0
-          ? round2(salesUsd / knownCentsUnits)
+        settledUnits > 0
+          ? round2(salesUsd / settledUnits)
           : snap?.price_cents != null
             ? round2(snap.price_cents / 100)
             : null
       const referralFeeUsd = round2(salesUsd * settings.referralFeeRate)
-      const fulfillmentFeeUsd = round2(fulfillmentFeeCentsSum / 100)
+      const fulfillmentFeeUsd = round2(
+        (fulfillmentFeeCentsSum * (settledUnits > 0 ? pricedRatio : 1)) / 100,
+      )
+      const pricedPurchaseCny = totalPurchaseCny * pricedRatio
+      const pricedFreightCny = totalFreightCny * pricedRatio
       const costMissing = units > 0 ? !allSoldDaysHaveCost : !primaryCostComplete
       const grossProfitCny =
-        units > 0 && !costMissing && knownCents > 0
+        settledUnits > 0 && !costMissing && settledCents > 0
           ? round2(
               (salesUsd * (1 - settings.referralFeeRate) - fulfillmentFeeUsd) * settings.usdToCny -
-                totalPurchaseCny -
-                totalFreightCny,
+                pricedPurchaseCny -
+                pricedFreightCny,
             )
           : null
-      const unitProfitCny = grossProfitCny !== null && units > 0 ? round2(grossProfitCny / units) : null
+      const unitProfitCny =
+        grossProfitCny !== null && settledUnits > 0 ? round2(grossProfitCny / settledUnits) : null
       const grossMarginRate =
         grossProfitCny !== null && salesUsd > 0
           ? round2((grossProfitCny / (salesUsd * settings.usdToCny)) * 100)
@@ -791,6 +845,10 @@ export async function buildPerformanceWorkbench(
       es.cancelledUnits += cancelledUnits
       es.salesUsd = round2(es.salesUsd + salesUsd)
       es.salesCny = round2(es.salesUsd * settings.usdToCny)
+      if (settledUnits > 0) {
+        entityPriced[entity].salesUsd = round2(entityPriced[entity].salesUsd + salesUsd)
+        entityPriced[entity].units += settledUnits
+      }
       if (isJitChannel) es.jitUnits += units
       if (units > 0) es.activeSkuCount++
       if (sellableQty !== null) {
@@ -836,8 +894,8 @@ export async function buildPerformanceWorkbench(
         fulfillmentFeeSource: feeSource,
         purchaseUnitCny,
         freightUnitCny,
-        purchaseCostCny: units > 0 && !costMissing ? round2(totalPurchaseCny) : null,
-        firstLegFreightCny: units > 0 && !costMissing ? round2(totalFreightCny) : null,
+        purchaseCostCny: settledUnits > 0 && !costMissing ? round2(pricedPurchaseCny) : null,
+        firstLegFreightCny: settledUnits > 0 && !costMissing ? round2(pricedFreightCny) : null,
         grossProfitCny,
         unitProfitCny,
         grossMarginRate,
@@ -855,6 +913,7 @@ export async function buildPerformanceWorkbench(
         spark7,
       }
       skuRows.push(skuRow)
+      skuPricedUnitsMap.set(skuRow, settledUnits)
 
       if (isJitChannel && (units > 0 || units14d > 0 || (sellableQty !== null && sellableQty === 0))) {
         const recommendation: WorkbenchJitRow['recommendation'] =
@@ -901,9 +960,11 @@ export async function buildPerformanceWorkbench(
     }
   }
 
-  // Finalize entity rates
-  for (const es of [entitySummaries.c, entitySummaries.jimei]) {
-    es.avgPriceUsd = es.units > 0 ? round2(es.salesUsd / es.units) : null
+  // Finalize entity rates (compute avgPriceUsd over settled/priced units, never dividing by unpriced PENDING units)
+  for (const entityKey of ['c', 'jimei'] as const) {
+    const es = entitySummaries[entityKey]
+    const ep = entityPriced[entityKey]
+    es.avgPriceUsd = ep.units > 0 ? round2(ep.salesUsd / ep.units) : null
     es.jitShare = es.units > 0 ? round2((es.jitUnits / es.units) * 100) : 0
     es.grossMarginRate =
       es.costCoveredSalesUsd > 0
@@ -953,7 +1014,13 @@ export async function buildPerformanceWorkbench(
   // Product-code grouping ("品名业绩")
   const groupMap = new Map<
     string,
-    WorkbenchProductGroupRow & { operatorSet: Set<string>; coveredSalesUsd: number; rateSum: number }
+    WorkbenchProductGroupRow & {
+      operatorSet: Set<string>
+      coveredSalesUsd: number
+      pricedSalesUsd: number
+      pricedUnits: number
+      rateSum: number
+    }
   >()
   for (const row of skuRows) {
     const key = `${row.entity}::${row.code}`
@@ -977,12 +1044,19 @@ export async function buildPerformanceWorkbench(
       inboundQty: 0,
       daysOfSupply: null,
       coveredSalesUsd: 0,
+      pricedSalesUsd: 0,
+      pricedUnits: 0,
       rateSum: 0,
     }
     g.skuCount++
     g.operatorSet.add(row.operator)
     g.units += row.units
     g.salesUsd = round2(g.salesUsd + row.salesUsd)
+    const rowPricedUnits = skuPricedUnitsMap.get(row) ?? 0
+    if (rowPricedUnits > 0) {
+      g.pricedSalesUsd = round2(g.pricedSalesUsd + row.salesUsd)
+      g.pricedUnits += rowPricedUnits
+    }
     if (row.channel === 'JIT') g.jitUnits += row.units
     if (row.sellableQty !== null) g.sellableQty += row.sellableQty
     if (row.inboundQty !== null) g.inboundQty += row.inboundQty
@@ -996,10 +1070,10 @@ export async function buildPerformanceWorkbench(
     groupMap.set(key, g)
   }
   const productGroups: WorkbenchProductGroupRow[] = [...groupMap.values()]
-    .map(({ operatorSet, coveredSalesUsd, rateSum, ...rest }) => ({
+    .map(({ operatorSet, coveredSalesUsd, pricedSalesUsd, pricedUnits, rateSum, ...rest }) => ({
       ...rest,
       operators: [...operatorSet],
-      avgPriceUsd: rest.units > 0 ? round2(rest.salesUsd / rest.units) : null,
+      avgPriceUsd: pricedUnits > 0 ? round2(pricedSalesUsd / pricedUnits) : null,
       grossMarginRate:
         coveredSalesUsd > 0
           ? round2((rest.grossProfitCny / (coveredSalesUsd * settings.usdToCny)) * 100)
@@ -1011,6 +1085,8 @@ export async function buildPerformanceWorkbench(
   // Totals across selected entities
   const totalUnits = entitySummaries.c.units + entitySummaries.jimei.units
   const totalSalesUsd = round2(entitySummaries.c.salesUsd + entitySummaries.jimei.salesUsd)
+  const totalPricedUnits = entityPriced.c.units + entityPriced.jimei.units
+  const totalPricedSalesUsd = round2(entityPriced.c.salesUsd + entityPriced.jimei.salesUsd)
   const totalGrossProfitCny = round2(
     entitySummaries.c.grossProfitCny + entitySummaries.jimei.grossProfitCny,
   )
@@ -1064,7 +1140,7 @@ export async function buildPerformanceWorkbench(
       cancelledUnits: entitySummaries.c.cancelledUnits + entitySummaries.jimei.cancelledUnits,
       salesUsd: totalSalesUsd,
       salesCny: round2(totalSalesUsd * settings.usdToCny),
-      avgPriceUsd: totalUnits > 0 ? round2(totalSalesUsd / totalUnits) : null,
+      avgPriceUsd: totalPricedUnits > 0 ? round2(totalPricedSalesUsd / totalPricedUnits) : null,
       grossProfitCny: totalGrossProfitCny,
       grossMarginRate:
         totalCoveredSalesUsd > 0
