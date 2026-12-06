@@ -835,8 +835,9 @@ export function TkSales() {
         <Panel title="企业微信 4 图自动推送">
           <div className="panel-body stack">
             <p className="muted" style={{ margin: 0 }}>
-              每日 TK 插件同步完订单后，ERP 按 Excel 模板样式自动生成主表 + 三店附表共 4 张最近 14 天 PNG
-              表格图并按顺序发群。
+              每天 17:00 由采集插件抓三店订单回传 ERP；ERP 收到该轮结果后自动生成主表 + 三店附表共 4 张
+              PNG 表格图发群（每 5 分钟自动兜底）。若到 17:15 仍未收到回传或采集失败，ERP 会自动在群里
+              @peter 提醒处理。
             </p>
             {data.push.group ? (
               <div className="tk-row-inline">
@@ -896,7 +897,7 @@ export function TkSales() {
                       })
                     }}
                   />
-                  每日插件同步完成后自动发 4 张表格图到群（每天自动去重发一次）
+                  每日 17:00 采集回传后自动发 4 张报表图到群，17:15 未回传自动 @peter 提醒
                 </label>
 
                 <div className="tk-row-inline">
@@ -958,7 +959,11 @@ export function TkSales() {
                         item.status === 'sent' ? 'green' : item.status === 'failed' ? 'red' : 'neutral'
                       }
                     >
-                      {item.trial ? '试发 · ' : ''}
+                      {item.id.startsWith('tk-sales-missing-alert-')
+                        ? '未回传告警 · '
+                        : item.trial
+                          ? '试发 · '
+                          : ''}
                       {deliveryLabels[item.status] ?? item.status}
                     </Badge>
                     <span>{fmtTime(item.updatedAt)}</span>

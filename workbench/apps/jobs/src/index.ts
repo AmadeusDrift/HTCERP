@@ -105,6 +105,7 @@ import {
   remoteTitleAuditPrefix,
   scheduleRemoteTitleAudit,
 } from '../../../packages/title-audit/jobs'
+import { scheduleTkSalesTick } from '../../../packages/tk-orders/notifications'
 import {
   probeWeeklyReviewCounts,
   remoteWeeklyFeedbackPrefix,
@@ -357,6 +358,7 @@ export default {
       // U4 Seller Flex inventory patrol & stock delta remain disabled,
       // while hourly U4 FBA inventory CSV export stays aligned with U2 rolling inventory.
       ctx.waitUntil(scheduleRemoteInventoryExport(env.DB, event.scheduledTime))
+      ctx.waitUntil(scheduleTkSalesTick(env, event.scheduledTime).catch(() => null))
       ctx.waitUntil(scheduleRollingInventory(env, event.scheduledTime))
       ctx.waitUntil(prepareCachedRollingInventory(env))
       ctx.waitUntil(prepareCachedInventory(env))

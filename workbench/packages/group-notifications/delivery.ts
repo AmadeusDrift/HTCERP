@@ -399,7 +399,17 @@ async function sendPhase(env: GroupNotificationBindings, id: string) {
   let payload: object
   const images = deliveryImages(row.image)
   try {
-    const mentioned = salesServices.some((service) => service === row.service) ? '@all' : row.userid
+    let mentioned = salesServices.some((service) => service === row.service) ? '@all' : row.userid
+    if (!mentioned && row.service === 'tk-sales' && row.phase === 'text') {
+      const peter = await db
+        .prepare(
+          `SELECT m.userid FROM accounts a
+           JOIN weekly_feedback_members m ON m.account_id=a.id
+           WHERE lower(a.username)='peter' AND a.active=1 LIMIT 1`,
+        )
+        .first<{ userid: string }>()
+      mentioned = peter?.userid ?? null
+    }
     payload =
       row.phase === 'image'
         ? await imageMessage(env, images[0] ?? null)
