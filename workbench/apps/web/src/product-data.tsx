@@ -15,6 +15,7 @@ import {
   Rows3,
   Search,
   SlidersHorizontal,
+  Upload,
 } from 'lucide-react'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { FulfillmentRule } from '../../../packages/order-sorting/fulfillment-rules'
@@ -65,6 +66,7 @@ import { FileDropZone } from './file-drop-zone'
 import { FulfillmentRulesPanel, fulfillmentRulePath } from './fulfillment-pack'
 import { asset, download, downloadProductAttributes } from './order-sorting-files'
 import { invalidatePackClassification } from './order-sorting-queries'
+import { ProductBatchImportDialog } from './product-batch-import-dialog'
 import { ProductBatchPasteDialog } from './product-batch-paste-dialog'
 import { ProductDataEditor } from './product-data-editor'
 import { serializeProductRowsToTsv } from './product-data-paste'
@@ -375,6 +377,7 @@ export function ProductDataPage() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
   const [bulkFactory, setBulkFactory] = useState<ProductFactory | ''>('')
   const [pasteOpen, setPasteOpen] = useState(false)
+  const [batchImportOpen, setBatchImportOpen] = useState(false)
   const [detailRowIndex, setDetailRowIndex] = useState<number | null>(null)
 
   const [inlineEdit, setInlineEdit] = useState<InlineEditState | null>(null)
@@ -643,6 +646,7 @@ export function ProductDataPage() {
   async function applyBatchItems(
     items: { index: number | null; row: AttributeRow }[],
     summaryPrefix = '批量保存完成',
+    silent = false,
   ) {
     if (!config) throw new Error('尚未初始化产品清单。')
     const saved = await request<BatchSaveResult>(batchItemsSavePath, {
@@ -661,15 +665,18 @@ export function ProductDataPage() {
         },
       }
     })
-    setFeedbackView('products')
-    const summary = `${summaryPrefix}：更新 ${saved.updatedCount} 条、新增 ${saved.insertedCount} 条（版本 v${saved.revision}）。`
-    setMessage(summary)
-    toast.push(summary, 'success')
+    if (!silent) {
+      setFeedbackView('products')
+      const summary = `${summaryPrefix}：更新 ${saved.updatedCount} 条、新增 ${saved.insertedCount} 条（版本 v${saved.revision}）。`
+      setMessage(summary)
+      toast.push(summary, 'success')
+    }
     void Promise.all([
       queryClient.invalidateQueries({ queryKey: ['/order-sorting/product-data/sales-attributions'] }),
       queryClient.invalidateQueries({ queryKey: [pendingSalesPath] }),
       invalidatePackClassification(queryClient),
     ])
+    return saved
   }
 
   /**
@@ -1472,6 +1479,15 @@ export function ProductDataPage() {
               </Button>
               {edit && (
                 <>
+                  <Tooltip content="导出缺资料模板（含下拉选项），上传 Excel/CSV 批量回填基础资料与多 SKU 关联">
+                    <Button
+                      size="sm"
+                      disabled={!config || !!busy || editorLoading}
+                      onClick={() => setBatchImportOpen(true)}
+                    >
+                      <Upload size={13} aria-hidden="true" /> 批量导入
+                    </Button>
+                  </Tooltip>
                   <Tooltip content="从 Excel 复制多行粘贴，逐行预览字段变更并原子写入">
                     <Button
                       size="sm"
@@ -2106,8 +2122,24 @@ export function ProductDataPage() {
           {edit && pasteOpen && (
             <ProductBatchPasteDialog
               rows={savedRows}
-              onApply={(items) => applyBatchItems(items, 'Excel 批量粘贴写入完成')}
+              onApply={async (items) => {
+                await applyBatchItems(items, 'Excel 批量粘贴写入完成')
+              }}
               onClose={() => setPasteOpen(false)}
+            />
+          )}
+
+          {edit && batchImportOpen && (
+            <ProductBatchImportDialog
+              rows={savedRows}
+              pendingSales={pendingSales.data}
+              onApplyAttributes={(items, summaryPrefix) => applyBatchItems(items, summaryPrefix, true)}
+              onCompleted={(summary) => {
+                setFeedbackView('products')
+                setMessage(summary)
+                toast.push(summary, 'success')
+              }}
+              onClose={() => setBatchImportOpen(false)}
             />
           )}
 

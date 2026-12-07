@@ -102,7 +102,7 @@ const batchItemsSaveSchema = z
           .strict(),
       )
       .min(1)
-      .max(500),
+      .max(2000),
   })
   .strict()
 const previewSchema = z.object({ revision, order: orderSchema }).strict()

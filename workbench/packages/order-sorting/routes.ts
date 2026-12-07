@@ -10,7 +10,11 @@ import {
 } from '../product-data/master-store'
 import { monthlyCostRoutes } from '../product-data/monthly-cost-routes'
 import { pendingSalesProducts } from '../product-data/sales-gaps'
-import { listProductSkuIdentities, saveProductSkuIdentity } from '../product-data/sales-identities'
+import {
+  batchSaveProductSkuIdentities,
+  listProductSkuIdentities,
+  saveProductSkuIdentity,
+} from '../product-data/sales-identities'
 import {
   addSalesSkuTeamPrefix,
   productOwnerAccounts,
@@ -37,6 +41,14 @@ orderSortingRoutes.post('/product-data/sku-identities', async (c) => {
   const { sellerAccountId } = await inventoryDeviceScope(c.env.DB)
   return c.json(
     await saveProductSkuIdentity(c.env.DB, sellerAccountId, await c.req.json().catch(() => null)),
+  )
+})
+orderSortingRoutes.post('/product-data/sku-identities/batch', async (c) => {
+  if (c.var.actor.role === 'viewer')
+    throw new PublicError('FORBIDDEN', '仅运营和管理员可批量维护同品 SKU 关系。', 403)
+  const { sellerAccountId } = await inventoryDeviceScope(c.env.DB)
+  return c.json(
+    await batchSaveProductSkuIdentities(c.env.DB, sellerAccountId, await c.req.json().catch(() => null)),
   )
 })
 const optionalScope = (db: D1Database) =>

@@ -293,3 +293,243 @@ export async function readSalesProductIdentities(
   }
   return matched
 }
+
+const batchIdentityItemSchema = z
+  .object({
+    code: z
+      .string()
+      .trim()
+      .min(1)
+      .max(80)
+      .regex(/^[A-Z0-9][A-Z0-9._-]*$/i)
+      .transform(normalize),
+    name: z.string().trim().min(1).max(100),
+    skus: z.array(skuSchema).max(2000).default([]),
+    prefixes: z
+      .array(skuSchema.pipe(z.string().regex(/^[A-Z0-9][A-Z0-9._-]*$/)))
+      .max(1000)
+      .default([]),
+  })
+  .strict()
+
+const batchIdentitySchema = z
+  .object({
+    items: z.array(batchIdentityItemSchema).min(1).max(500),
+  })
+  .strict()
+
+export async function batchSaveProductSkuIdentities(
+  db: D1Database,
+  seller: string,
+  input: unknown,
+): Promise<{
+  createdCount: number
+  updatedCount: number
+  unchangedCount: number
+  items: ProductSkuIdentity[]
+}> {
+  const parsed = batchIdentitySchema.safeParse(input)
+  if (!parsed.success) {
+    throw new PublicError(
+      'INVALID_INPUT',
+      '批量同品 SKU 数据格式无效，请检查产品编码、名称和 SKU 列表。',
+      400,
+    )
+  }
+
+  const seenCodes = new Set<string>()
+  for (const item of parsed.data.items) {
+    if (seenCodes.has(item.code)) {
+      throw new PublicError('INVALID_INPUT', `批量提交中产品编码 ${item.code} 重复，请合并为一行。`, 400)
+    }
+    seenCodes.add(item.code)
+  }
+
+  const currentList = await listProductSkuIdentities(db, seller)
+  const currentByCode = new Map(currentList.map((entry) => [entry.code.toUpperCase(), entry] as const))
+  const existingSkuOwner = new Map<string, string>()
+  const existingPrefixOwner = new Map<string, string>()
+  for (const entry of currentList) {
+    const owner = entry.code.toUpperCase()
+    for (const sku of entry.skus) existingSkuOwner.set(sku.toUpperCase(), owner)
+    for (const prefix of entry.prefixes) existingPrefixOwner.set(prefix.toUpperCase(), owner)
+  }
+
+  const batchSkuOwner = new Map<string, string>()
+  const batchPrefixOwner = new Map<string, string>()
+  const planned: {
+    code: string
+    name: string
+    skus: string[]
+    prefixes: string[]
+    existing: ProductSkuIdentity | undefined
+  }[] = []
+  let createdCount = 0
+  let updatedCount = 0
+  let unchangedCount = 0
+
+  for (const item of parsed.data.items) {
+    const existing = currentByCode.get(item.code)
+    const uniqueInputSkus = [...new Set(item.skus)]
+    const uniqueInputPrefixes = [...new Set(item.prefixes)]
+    if (!existing && !uniqueInputSkus.length && !uniqueInputPrefixes.length) {
+      throw new PublicError(
+        'INVALID_INPUT',
+        `产品 ${item.code} 需要至少一条完整 SKU 或 SKU 前缀才能建立同品关系。`,
+        400,
+      )
+    }
+    for (const sku of uniqueInputSkus) {
+      const owner = existingSkuOwner.get(sku)
+      if (owner && owner !== item.code) {
+        throw new PublicError(
+          'CONFLICT',
+          `SKU「${sku}」已归属产品 ${owner}，无法同时归属 ${item.code}。`,
+          409,
+        )
+      }
+      const batchOwner = batchSkuOwner.get(sku)
+      if (batchOwner && batchOwner !== item.code) {
+        throw new PublicError(
+          'CONFLICT',
+          `SKU「${sku}」在本次导入中同时出现在 ${batchOwner} 和 ${item.code}。`,
+          409,
+        )
+      }
+      batchSkuOwner.set(sku, item.code)
+    }
+    for (const prefix of uniqueInputPrefixes) {
+      const owner = existingPrefixOwner.get(prefix)
+      if (owner && owner !== item.code) {
+        throw new PublicError(
+          'CONFLICT',
+          `前缀「${prefix}」已归属产品 ${owner}，无法同时归属 ${item.code}。`,
+          409,
+        )
+      }
+      const batchOwner = batchPrefixOwner.get(prefix)
+      if (batchOwner && batchOwner !== item.code) {
+        throw new PublicError(
+          'CONFLICT',
+          `前缀「${prefix}」在本次导入中同时出现在 ${batchOwner} 和 ${item.code}。`,
+          409,
+        )
+      }
+      batchPrefixOwner.set(prefix, item.code)
+    }
+
+    const mergedSkus = [...new Set([...(existing?.skus ?? []), ...uniqueInputSkus])].sort()
+    const mergedPrefixes = [...new Set([...(existing?.prefixes ?? []), ...uniqueInputPrefixes])].sort()
+    if (mergedSkus.length > 2000 || mergedPrefixes.length > 1000) {
+      throw new PublicError('INVALID_INPUT', `产品 ${item.code} 关联的 SKU 或前缀数量超过上限。`, 400)
+    }
+
+    const sameSkus =
+      existing &&
+      mergedSkus.length === existing.skus.length &&
+      mergedSkus.every((value, idx) => value === [...existing.skus].sort()[idx])
+    const samePrefixes =
+      existing &&
+      mergedPrefixes.length === existing.prefixes.length &&
+      mergedPrefixes.every((value, idx) => value === [...existing.prefixes].sort()[idx])
+    if (existing && existing.name === item.name && sameSkus && samePrefixes) {
+      unchangedCount++
+      continue
+    }
+    if (existing) updatedCount++
+    else createdCount++
+    planned.push({
+      code: item.code,
+      name: item.name,
+      skus: mergedSkus,
+      prefixes: mergedPrefixes,
+      existing,
+    })
+  }
+
+  const guard = 'seller=? AND marketplace=? AND code=? AND edit_token=?'
+  const statements: D1PreparedStatement[] = []
+  const writeResultIndices: number[] = []
+  for (const item of planned) {
+    const token = crypto.randomUUID()
+    writeResultIndices.push(statements.length)
+    if (item.existing) {
+      statements.push(
+        db
+          .prepare(
+            `UPDATE product_sales_products SET name=?,revision=revision+1,edit_token=?
+            WHERE seller=? AND marketplace=? AND code=? AND revision=? RETURNING revision`,
+          )
+          .bind(item.name, token, seller, marketplace, item.code, item.existing.revision),
+      )
+    } else {
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO product_sales_products(seller,marketplace,code,name,edit_token)
+            VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING revision`,
+          )
+          .bind(seller, marketplace, item.code, item.name, token),
+      )
+    }
+    statements.push(
+      db
+        .prepare(
+          `DELETE FROM product_sales_sku_links WHERE seller=? AND marketplace=? AND product_code=?
+          AND EXISTS(SELECT 1 FROM product_sales_products WHERE ${guard})`,
+        )
+        .bind(seller, marketplace, item.code, seller, marketplace, item.code, token),
+    )
+    const links = [
+      ...item.skus.map((sku) => ['sku', sku]),
+      ...item.prefixes.map((prefix) => ['prefix', prefix]),
+    ]
+    if (links.length) {
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO product_sales_sku_links(seller,marketplace,match_kind,pattern,product_code)
+            SELECT ?,?,json_extract(value,'$[0]'),json_extract(value,'$[1]'),? FROM json_each(?)
+            WHERE EXISTS(SELECT 1 FROM product_sales_products WHERE ${guard})`,
+          )
+          .bind(
+            seller,
+            marketplace,
+            item.code,
+            JSON.stringify(links),
+            seller,
+            marketplace,
+            item.code,
+            token,
+          ),
+      )
+    }
+  }
+
+  if (statements.length) {
+    try {
+      const results = await db.batch<{ revision: number }>(statements)
+      for (const idx of writeResultIndices) {
+        if (!results[idx]?.results.length) {
+          throw new PublicError('CONFLICT', '同品 SKU 关系已被其他人更新，请刷新后重试。', 409)
+        }
+      }
+    } catch (error) {
+      if (error instanceof PublicError) throw error
+      if (error instanceof Error && /unique constraint.*product_sales_sku_links/i.test(error.message)) {
+        throw new PublicError('CONFLICT', '其中一条完整 SKU 或前缀已归属其他产品，请刷新后核对。', 409)
+      }
+      if (error instanceof Error && /unique constraint.*product_sales_products/i.test(error.message)) {
+        throw new PublicError('CONFLICT', '同品 SKU 关系已被其他人更新，请刷新后重试。', 409)
+      }
+      throw error
+    }
+  }
+
+  return {
+    createdCount,
+    updatedCount,
+    unchangedCount,
+    items: await listProductSkuIdentities(db, seller),
+  }
+}
