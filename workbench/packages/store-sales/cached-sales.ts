@@ -1,5 +1,5 @@
 import { salesSkuOwners, salesTeamMembers } from './assignments'
-import { aggregateDailySales, type DailySalesGroups } from './daily'
+import { aggregateDailySales, type DailySalesTeam } from './daily'
 import { salesSkuTeamPrefixes } from './team-rules'
 
 export type SyncedSale = { sku: string | null; units: number }
@@ -18,7 +18,7 @@ export async function aggregateSyncedSales(
     useLegacySkuTeams
       ? db
           .prepare('SELECT sku,team FROM daily_sales_sku_teams')
-          .all<{ sku: string; team: keyof DailySalesGroups }>()
+          .all<{ sku: string; team: DailySalesTeam }>()
       : { results: [] },
     salesTeamMembers(db),
     salesSkuTeamPrefixes(db, seller),
@@ -36,5 +36,5 @@ export async function aggregateSyncedSales(
     collectJitDetails,
     teamPrefixes,
   )
-  return { value, ownerOf, teamPrefixes }
+  return { value, ownerOf, groups, teamPrefixes }
 }

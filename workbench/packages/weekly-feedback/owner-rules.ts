@@ -80,7 +80,7 @@ export async function feedbackOwnerRules(db: D1Database, seller: string) {
     FROM weekly_feedback_owner_rules r JOIN accounts a ON a.id=r.account_id
     WHERE r.seller=? AND r.marketplace=?
     AND NOT EXISTS(SELECT 1 FROM sku_team_prefixes t
-      WHERE t.seller=r.seller AND t.marketplace=r.marketplace AND t.prefix=r.pattern AND t.team='c' AND r.match_type='prefix')
+      WHERE t.seller=r.seller AND t.marketplace=r.marketplace AND t.prefix=r.pattern AND t.team IN ('c','jimei') AND r.match_type='prefix')
     ORDER BY r.priority`)
       .bind(seller, marketplace)
       .all<OwnerRule>()
@@ -94,12 +94,14 @@ export async function feedbackOwnerRules(db: D1Database, seller: string) {
       FROM weekly_feedback_owner_rules r JOIN accounts a ON a.id=r.account_id
       WHERE r.seller=? AND r.marketplace=?
       AND NOT EXISTS(SELECT 1 FROM sku_team_prefixes t
-        WHERE t.seller=r.seller AND t.marketplace=r.marketplace AND t.prefix=r.pattern AND t.team='c' AND r.match_type='prefix')
+        WHERE t.seller=r.seller AND t.marketplace=r.marketplace AND t.prefix=r.pattern AND t.team IN ('c','jimei') AND r.match_type='prefix')
       ORDER BY r.priority`)
       .bind(u2Seller, marketplace)
       .all<OwnerRule>(),
     db
-      .prepare(`SELECT prefix FROM sku_team_prefixes WHERE seller=? AND marketplace=? AND team='c'`)
+      .prepare(
+        `SELECT prefix FROM sku_team_prefixes WHERE seller=? AND marketplace=? AND team IN ('c','jimei')`,
+      )
       .bind(seller, marketplace)
       .all<{ prefix: string }>(),
   ])

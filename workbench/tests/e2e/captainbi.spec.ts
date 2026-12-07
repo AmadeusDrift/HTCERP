@@ -4,7 +4,7 @@ import type { PerformanceWorkbenchResponse } from '../../packages/store-sales/pe
 import { chooseOption } from './choose-option'
 
 function emptyWorkbench(): PerformanceWorkbenchResponse {
-  const emptyEntity = (entity: 'c' | 'jimei', label: string) => ({
+  const emptyEntity = (entity: 'a' | 'b' | 'c' | 'jimei', label: string) => ({
     entity,
     label,
     units: 0,
@@ -93,6 +93,8 @@ function emptyWorkbench(): PerformanceWorkbenchResponse {
       alertCounts: { stockout: 0, urgent: 0, safety: 0, overstock: 0 },
     },
     entities: {
+      a: emptyEntity('a', 'A 组'),
+      b: emptyEntity('b', 'B 组'),
       c: emptyEntity('c', 'C组'),
       jimei: emptyEntity('jimei', '集美'),
     },

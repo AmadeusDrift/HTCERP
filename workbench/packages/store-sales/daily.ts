@@ -7,22 +7,29 @@ export interface HaulSaleOrder {
   items: { id: string; sku: string | null; units: number }[]
 }
 
-export const dailySalesTeams = ['a', 'b', 'c'] as const
-export type DailySalesGroups = Record<(typeof dailySalesTeams)[number], string[]>
-const teamLabels = { a: 'A 组', b: 'B 组', c: 'C 组' } as const
+export const dailySalesTeams = ['a', 'b', 'c', 'jimei'] as const
+export type DailySalesTeam = (typeof dailySalesTeams)[number]
+export type DailySalesGroups = Record<DailySalesTeam, string[]>
+export type DailySalesGroupsInput = Partial<DailySalesGroups> & Pick<DailySalesGroups, 'a' | 'b' | 'c'>
+const teamLabels: Record<DailySalesTeam, string> = {
+  a: 'A 组',
+  b: 'B 组',
+  c: 'C 组',
+  jimei: '集美',
+}
 type Counts = { units: number }
 type SalesWindow = { start: string; end: string }
-export interface DailySalesReport extends Record<keyof DailySalesGroups, Counts | null> {
+export interface DailySalesReport extends Record<'a' | 'b' | 'c', Counts | null> {
   date: string
   haul: Counts
   jit: Counts
-  teamJit: Record<keyof DailySalesGroups, Counts | null>
+  teamJit: Record<'a' | 'b' | 'c', Counts | null> & { jimei?: Counts | null }
   jimei: Counts & { marker?: 'J1T'; includedInJit?: true }
   unassignedUnits: number
   window?: SalesWindow
   cSkuUnits?: [sku: string, units: number][]
   abSkuUnits?: [sku: string, units: number, operator?: string | null][]
-  jimeiSkuUnits?: [sku: string, units: number][]
+  jimeiSkuUnits?: [sku: string, units: number, operator?: string | null][]
   jitSkuUnits?: [sku: string, units: number, operator?: string | null][]
   allSkuUnits?: [sku: string, units: number, operator?: string | null][]
   salesProductIdentitiesBySku?: Record<string, SalesProductIdentity>
@@ -60,7 +67,7 @@ export function dailySalesWindow(date: string) {
 
 export const lastSalesDay = (now: number) => daysBefore(salesDay(new Date(now)), 1)
 export const skuIsJimei = (sku: string) => /j1t/i.test(sku)
-export const dailySalesSkuTeam = (sku: string, assignedTeam?: keyof DailySalesGroups) =>
+export const dailySalesSkuTeam = (sku: string, assignedTeam?: DailySalesTeam) =>
   assignedTeam ?? (/ja/i.test(sku) ? 'b' : undefined)
 
 // UTC equivalents of 05:00, 08:00, 14:00 and 20:00 Beijing time (11:00, 16:00 and 23:00 retired).
@@ -110,21 +117,40 @@ export function aggregateDailySales(
   date: string,
   orders: Iterable<HaulSaleOrder>,
   ownerOf: (sku: string) => string | null,
-  groups: DailySalesGroups,
-  fallbackTeam: (sku: string) => keyof DailySalesGroups | undefined = () => undefined,
+  groups: DailySalesGroupsInput,
+  fallbackTeam: (sku: string) => DailySalesTeam | undefined = () => undefined,
   collectJitDetails = false,
   skuTeamPrefixes: readonly SkuTeamPrefix[] = [],
 ): DailySalesReport {
+  const normalizedGroups: DailySalesGroups = {
+    a: groups.a,
+    b: groups.b,
+    c: groups.c,
+    jimei: groups.jimei ?? [],
+  }
   const haul = { units: 0 }
   const jit = { units: 0 }
-  const counts = (team: keyof DailySalesGroups) =>
-    groups[team].length || skuTeamPrefixes.some((rule) => rule.team === team) ? { units: 0 } : null
+  const counts = (team: DailySalesTeam) =>
+    normalizedGroups[team].length || skuTeamPrefixes.some((rule) => rule.team === team)
+      ? { units: 0 }
+      : null
   const teams = { a: counts('a'), b: counts('b'), c: counts('c') }
-  const teamJit = { a: counts('a'), b: counts('b'), c: counts('c') }
+  const trackJimeiJit =
+    'jimei' in groups ||
+    normalizedGroups.jimei.length > 0 ||
+    skuTeamPrefixes.some((rule) => rule.team === 'jimei')
+  const jimeiJit = { units: 0 }
+  let usedExplicitJimei = false
+  const teamJit: DailySalesReport['teamJit'] = {
+    a: counts('a'),
+    b: counts('b'),
+    c: counts('c'),
+    ...(trackJimeiJit ? { jimei: jimeiJit } : {}),
+  }
   const jimei = { units: 0, marker: 'J1T' as const, includedInJit: true as const }
-  const teamByAccount = new Map<string, keyof DailySalesGroups>()
+  const teamByAccount = new Map<string, DailySalesTeam>()
   for (const team of dailySalesTeams) {
-    for (const account of groups[team]) teamByAccount.set(account, team)
+    for (const account of normalizedGroups[team]) teamByAccount.set(account, team)
   }
   const seenLines = new Map<string, Set<string>>()
   const cSkuUnits = new Map<string, number>()
@@ -140,17 +166,12 @@ export function aggregateDailySales(
       seen.add(line.id)
       haul.units += line.units
       if (!line.units) continue
-      const isJimei = line.sku && skuIsJimei(line.sku)
-      const isJit = line.sku && (isJimei || skuIsJit(line.sku))
+      const isJimeiMarker = Boolean(line.sku && skuIsJimei(line.sku))
+      const isJit = Boolean(line.sku && (isJimeiMarker || skuIsJit(line.sku)))
       const explicitTeam = line.sku ? matchSkuTeam(line.sku, skuTeamPrefixes) : undefined
       if (isJit && line.sku) {
         jit.units += line.units
         if (jitSkuUnits) jitSkuUnits.set(line.sku, (jitSkuUnits.get(line.sku) ?? 0) + line.units)
-      }
-      if (isJimei && line.sku && (!explicitTeam || explicitTeam === 'c')) {
-        jimeiSkuUnits.set(line.sku, (jimeiSkuUnits.get(line.sku) ?? 0) + line.units)
-        jimei.units += line.units
-        continue
       }
       const owner = line.sku ? ownerOf(line.sku) : null
       const assignedTeam = owner
@@ -158,9 +179,24 @@ export function aggregateDailySales(
         : line.sku
           ? fallbackTeam(line.sku)
           : undefined
+      const isJimeiRoute = Boolean(
+        line.sku &&
+          (explicitTeam === 'jimei' ||
+            (!explicitTeam && assignedTeam === 'jimei') ||
+            (isJimeiMarker && (!explicitTeam || explicitTeam === 'c'))),
+      )
+      if (isJimeiRoute && line.sku) {
+        jimeiSkuUnits.set(line.sku, (jimeiSkuUnits.get(line.sku) ?? 0) + line.units)
+        jimei.units += line.units
+        if (explicitTeam === 'jimei' || (!explicitTeam && assignedTeam === 'jimei')) {
+          usedExplicitJimei = true
+        }
+        if (isJit) jimeiJit.units += line.units
+        continue
+      }
       const team = line.sku ? (explicitTeam ?? dailySalesSkuTeam(line.sku, assignedTeam)) : undefined
-      const total = team && teams[team]
-      if (team && total) {
+      const total = team && team !== 'jimei' ? teams[team] : null
+      if (team && team !== 'jimei' && total) {
         total.units += line.units
         if (line.sku) {
           const products = team === 'c' ? cSkuUnits : abSkuUnits
@@ -170,6 +206,9 @@ export function aggregateDailySales(
         if (isJit && jitTotal) jitTotal.units += line.units
       } else unassignedUnits += line.units
     }
+  }
+  if (usedExplicitJimei && !teamJit.jimei) {
+    teamJit.jimei = jimeiJit
   }
   return {
     date,
@@ -216,10 +255,6 @@ export function dailySalesText(report: DailySalesReport, window = report.window)
     .join('，')
   const format = (label: string, metric: Counts | null) =>
     `${label}｜${metric ? units(metric.units) + share(metric.units) : '待配置'}`
-  const jimei = format('　　集美', report.jimei)
-  const jimeiShare = report.jimei.includedInJit
-    ? `｜占总 JIT ${salesPercentage(report.jimei.units, report.jit.units)}`
-    : ''
   const beijing = new Intl.DateTimeFormat('sv-SE', {
     timeZone: 'Asia/Shanghai',
     year: 'numeric',
@@ -241,12 +276,21 @@ export function dailySalesText(report: DailySalesReport, window = report.window)
       const jit = report.teamJit?.[team]
       const total = report[team]
       const group = format('　　' + teamLabels[team], total)
+      if (team === 'jimei') {
+        if (jit && jit.units !== report.jimei.units) {
+          const withinGroup = salesPercentage(jit.units, report.jimei.units)
+          const ofTotalJit = salesPercentage(jit.units, report.jit.units)
+          return `${group}｜含 JIT ${units(jit.units)}（组内 ${withinGroup}，占总 JIT ${ofTotalJit}）`
+        }
+        return report.jimei.includedInJit
+          ? `${group}｜占总 JIT ${salesPercentage(report.jimei.units, report.jit.units)}`
+          : group
+      }
       if (!total || !jit) return group
       const withinGroup = salesPercentage(jit.units, total.units)
       const ofTotalJit = salesPercentage(jit.units, report.jit.units)
       return `${group}｜含 JIT ${units(jit.units)}（组内 ${withinGroup}，占总 JIT ${ofTotalJit}）`
     }),
-    jimei + jimeiShare,
     `　　未归类｜${units(report.unassignedUnits)}${share(report.unassignedUnits)}`,
     '',
     '占比按件数计算，分母分别为 Haul U2 总件数、各组总件数、JIT 总件数。',

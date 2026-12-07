@@ -35,12 +35,13 @@ import {
 import { daysBefore, salesDay, skuIsJit } from './report'
 
 export type WorkbenchShopFilter = 'all' | 'U2' | 'U4'
-export type WorkbenchEntityFilter = 'all' | 'c' | 'jimei'
+export type WorkbenchEntityKey = 'a' | 'b' | 'c' | 'jimei'
+export type WorkbenchEntityFilter = 'all' | 'c_jimei' | WorkbenchEntityKey
 export type WorkbenchRangePreset = 'yesterday' | '7d' | '14d' | '30d' | 'custom'
 export type WorkbenchCostBasis = 'live' | 'snapshot'
 
 export type EntitySummary = {
-  entity: 'c' | 'jimei'
+  entity: WorkbenchEntityKey
   label: string
   units: number
   cancelledUnits: number
@@ -64,6 +65,12 @@ export type EntitySummary = {
 
 export type WorkbenchDailyPoint = {
   date: string
+  aUnits: number
+  aSalesUsd: number
+  aProfitCny: number
+  bUnits: number
+  bSalesUsd: number
+  bProfitCny: number
   cUnits: number
   cSalesUsd: number
   cProfitCny: number
@@ -89,7 +96,7 @@ export type WorkbenchDailyPoint = {
 
 export type WorkbenchOperatorRow = {
   operator: string
-  entity: 'c' | 'jimei'
+  entity: WorkbenchEntityKey
   units: number
   salesUsd: number
   grossProfitCny: number
@@ -102,7 +109,7 @@ export type WorkbenchOperatorRow = {
 export type WorkbenchProductGroupRow = {
   code: string
   name: string
-  entity: 'c' | 'jimei'
+  entity: WorkbenchEntityKey
   operators: string[]
   factory: string | null
   craft: string | null
@@ -125,7 +132,7 @@ export type WorkbenchSkuRow = {
   asin: string | null
   code: string
   name: string
-  entity: 'c' | 'jimei'
+  entity: WorkbenchEntityKey
   operator: string
   factory: string | null
   craft: string | null
@@ -165,7 +172,7 @@ export type WorkbenchJitRow = {
   sku: string
   code: string
   name: string
-  entity: 'c' | 'jimei'
+  entity: WorkbenchEntityKey
   operator: string
   units7d: number
   units14d: number
@@ -180,7 +187,7 @@ export type WorkbenchNewProductRow = {
   sku: string
   code: string
   name: string
-  entity: 'c' | 'jimei'
+  entity: WorkbenchEntityKey
   operator: string
   firstListedAt: string
   ageDays: number
@@ -193,6 +200,10 @@ export type WorkbenchNewProductRow = {
 
 export type WorkbenchMonthlyPoint = {
   month: string
+  aUnits: number
+  aSalesUsd: number
+  bUnits: number
+  bSalesUsd: number
   cUnits: number
   cSalesUsd: number
   jimeiUnits: number
@@ -256,10 +267,7 @@ export type PerformanceWorkbenchResponse = {
       overstock: number
     }
   }
-  entities: {
-    c: EntitySummary
-    jimei: EntitySummary
-  }
+  entities: Record<WorkbenchEntityKey, EntitySummary>
   dailyTrend: WorkbenchDailyPoint[]
   operators: WorkbenchOperatorRow[]
   productGroups: WorkbenchProductGroupRow[]
@@ -290,8 +298,33 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100
 }
 
+const WORKBENCH_ENTITIES: readonly WorkbenchEntityKey[] = ['a', 'b', 'c', 'jimei']
+
+const ENTITY_LABELS: Record<WorkbenchEntityKey, string> = {
+  a: 'A 组',
+  b: 'B 组',
+  c: 'C 组',
+  jimei: '集美',
+}
+
+function isWorkbenchEntity(entity: ResolvedProductInfo['entity']): entity is WorkbenchEntityKey {
+  return entity === 'a' || entity === 'b' || entity === 'c' || entity === 'jimei'
+}
+
+function matchesEntityFilter(entity: WorkbenchEntityKey, filter: WorkbenchEntityFilter): boolean {
+  if (filter === 'all') return true
+  if (filter === 'c_jimei') return entity === 'c' || entity === 'jimei'
+  return entity === filter
+}
+
 type DailyAccumulator = {
   date: string
+  aUnits: number
+  aSalesCents: bigint
+  aProfitMicros: bigint
+  bUnits: number
+  bSalesCents: bigint
+  bProfitMicros: bigint
   cUnits: number
   cSalesCents: bigint
   cProfitMicros: bigint
@@ -317,6 +350,10 @@ type DailyAccumulator = {
 
 type MonthlyAccumulator = {
   month: string
+  aUnits: number
+  aSalesCents: bigint
+  bUnits: number
+  bSalesCents: bigint
   cUnits: number
   cSalesCents: bigint
   jimeiUnits: number
@@ -498,10 +535,10 @@ async function loadLatestMonthlyCosts(
   return new Map([...byMonthSku, ...byMonthCode])
 }
 
-function emptyEntitySummary(entity: 'c' | 'jimei'): EntitySummary {
+function emptyEntitySummary(entity: WorkbenchEntityKey): EntitySummary {
   return {
     entity,
-    label: entity === 'c' ? 'C 组' : '集美',
+    label: ENTITY_LABELS[entity],
     units: 0,
     cancelledUnits: 0,
     salesUsd: 0,
@@ -573,6 +610,12 @@ export async function buildPerformanceWorkbench(
   for (const date of windowDates) {
     dailyMap.set(date, {
       date,
+      aUnits: 0,
+      aSalesCents: 0n,
+      aProfitMicros: 0n,
+      bUnits: 0,
+      bSalesCents: 0n,
+      bProfitMicros: 0n,
       cUnits: 0,
       cSalesCents: 0n,
       cProfitMicros: 0n,
@@ -601,27 +644,25 @@ export async function buildPerformanceWorkbench(
   const jitMonitor: WorkbenchJitRow[] = []
   const newProducts: WorkbenchNewProductRow[] = []
 
-  const entitySummaries = {
+  const entitySummaries: Record<WorkbenchEntityKey, EntitySummary> = {
+    a: emptyEntitySummary('a'),
+    b: emptyEntitySummary('b'),
     c: emptyEntitySummary('c'),
     jimei: emptyEntitySummary('jimei'),
   }
-  const entityAcc: Record<'c' | 'jimei', EntityAccumulator> = {
-    c: {
-      salesCents: 0n,
-      pricedSalesCents: 0n,
-      pricedUnits: 0,
-      grossProfitMicros: 0n,
-      coveredSalesCents: 0n,
-      inventoryValueMicros: 0n,
-    },
-    jimei: {
-      salesCents: 0n,
-      pricedSalesCents: 0n,
-      pricedUnits: 0,
-      grossProfitMicros: 0n,
-      coveredSalesCents: 0n,
-      inventoryValueMicros: 0n,
-    },
+  const emptyEntityAcc = (): EntityAccumulator => ({
+    salesCents: 0n,
+    pricedSalesCents: 0n,
+    pricedUnits: 0,
+    grossProfitMicros: 0n,
+    coveredSalesCents: 0n,
+    inventoryValueMicros: 0n,
+  })
+  const entityAcc: Record<WorkbenchEntityKey, EntityAccumulator> = {
+    a: emptyEntityAcc(),
+    b: emptyEntityAcc(),
+    c: emptyEntityAcc(),
+    jimei: emptyEntityAcc(),
   }
   const skuPrecisionMap = new Map<WorkbenchSkuRow, SkuPrecisionMeta>()
   const snapshotCoverageAcc = {
@@ -722,13 +763,17 @@ export async function buildPerformanceWorkbench(
 
     const catalogInfo = await resolveProductCatalogInfo(env.DB, scope.identity.seller, [...allSkus])
 
-    // Monthly review aggregation (filtered to C group & Jimei)
+    // Monthly review aggregation (4 peer teams: A / B / C / Jimei)
     for (const mf of monthlyFactsRaw.results) {
       const info = catalogInfo.get(mf.sku)
-      if (!info || (info.entity !== 'c' && info.entity !== 'jimei')) continue
-      if (entityFilter !== 'all' && info.entity !== entityFilter) continue
+      if (!info || !isWorkbenchEntity(info.entity)) continue
+      if (!matchesEntityFilter(info.entity, entityFilter)) continue
       const point = monthlyMap.get(mf.month) ?? {
         month: mf.month,
+        aUnits: 0,
+        aSalesCents: 0n,
+        bUnits: 0,
+        bSalesCents: 0n,
         cUnits: 0,
         cSalesCents: 0n,
         jimeiUnits: 0,
@@ -737,7 +782,13 @@ export async function buildPerformanceWorkbench(
         totalSalesCents: 0n,
       }
       const cents = BigInt(Math.trunc(mf.settled_cents_sum))
-      if (info.entity === 'c') {
+      if (info.entity === 'a') {
+        point.aUnits += mf.units
+        point.aSalesCents += cents
+      } else if (info.entity === 'b') {
+        point.bUnits += mf.units
+        point.bSalesCents += cents
+      } else if (info.entity === 'c') {
         point.cUnits += mf.units
         point.cSalesCents += cents
       } else {
@@ -758,11 +809,11 @@ export async function buildPerformanceWorkbench(
       factsBySku.set(f.sku, list)
     }
 
-    // Include all C-group / Jimei SKUs that either sold in window/14d OR have catalog snapshot
+    // Include all A/B/C/Jimei SKUs that either sold in window/14d OR have catalog snapshot
     const relevantSkus = new Set<string>()
     for (const [sku, info] of catalogInfo.entries()) {
-      if (info.entity !== 'c' && info.entity !== 'jimei') continue
-      if (entityFilter !== 'all' && info.entity !== entityFilter) continue
+      if (!isWorkbenchEntity(info.entity)) continue
+      if (!matchesEntityFilter(info.entity, entityFilter)) continue
       if (factsBySku.has(sku) || snapshots.has(sku.toUpperCase())) {
         relevantSkus.add(sku)
       }
@@ -770,7 +821,7 @@ export async function buildPerformanceWorkbench(
 
     for (const sku of relevantSkus) {
       const info: ResolvedProductInfo = catalogInfo.get(sku)!
-      const entity = info.entity as 'c' | 'jimei'
+      const entity = info.entity as WorkbenchEntityKey
       const snap: CatalogSnapshotRow | undefined = snapshots.get(sku.toUpperCase())
       const skuFacts = factsBySku.get(sku) ?? []
 
@@ -868,7 +919,15 @@ export async function buildPerformanceWorkbench(
         if (trendPoint) {
           const daySalesCentsBig = BigInt(Math.trunc(daySettledCents))
           const dayIsJit = skuIsJit(sku) || /j1t/i.test(sku)
-          if (entity === 'c') {
+          if (entity === 'a') {
+            trendPoint.aUnits += f.units
+            trendPoint.aSalesCents += daySalesCentsBig
+            trendPoint.aProfitMicros += dayProfitCnyMicros
+          } else if (entity === 'b') {
+            trendPoint.bUnits += f.units
+            trendPoint.bSalesCents += daySalesCentsBig
+            trendPoint.bProfitMicros += dayProfitCnyMicros
+          } else if (entity === 'c') {
             trendPoint.cUnits += f.units
             trendPoint.cSalesCents += daySalesCentsBig
             trendPoint.cProfitMicros += dayProfitCnyMicros
@@ -1163,7 +1222,7 @@ export async function buildPerformanceWorkbench(
   }
 
   // Finalize entity rates from exact BigInt accumulators
-  for (const entityKey of ['c', 'jimei'] as const) {
+  for (const entityKey of WORKBENCH_ENTITIES) {
     const es = entitySummaries[entityKey]
     const ea = entityAcc[entityKey]
     const entitySalesUsdMicros = ea.salesCents * CENTS_TO_MICROS
@@ -1190,7 +1249,7 @@ export async function buildPerformanceWorkbench(
     string,
     {
       operator: string
-      entity: 'c' | 'jimei'
+      entity: WorkbenchEntityKey
       units: number
       salesCents: bigint
       grossProfitMicros: bigint
@@ -1252,7 +1311,7 @@ export async function buildPerformanceWorkbench(
     {
       code: string
       name: string
-      entity: 'c' | 'jimei'
+      entity: WorkbenchEntityKey
       operatorSet: Set<string>
       factory: string | null
       craft: string | null
@@ -1346,14 +1405,42 @@ export async function buildPerformanceWorkbench(
     .sort((a, b) => b.salesUsd - a.salesUsd || b.units - a.units || b.sellableQty - a.sellableQty)
 
   // Totals across selected entities using exact BigInt accumulators
-  const totalUnits = entitySummaries.c.units + entitySummaries.jimei.units
-  const totalSalesCents = entityAcc.c.salesCents + entityAcc.jimei.salesCents
-  const totalPricedUnits = entityAcc.c.pricedUnits + entityAcc.jimei.pricedUnits
-  const totalPricedSalesCents = entityAcc.c.pricedSalesCents + entityAcc.jimei.pricedSalesCents
-  const totalGrossProfitMicros = entityAcc.c.grossProfitMicros + entityAcc.jimei.grossProfitMicros
-  const totalCoveredSalesCents = entityAcc.c.coveredSalesCents + entityAcc.jimei.coveredSalesCents
-  const totalInventoryValueMicros =
-    entityAcc.c.inventoryValueMicros + entityAcc.jimei.inventoryValueMicros
+  let totalUnits = 0
+  let totalCancelledUnits = 0
+  let totalSalesCents = 0n
+  let totalPricedUnits = 0
+  let totalPricedSalesCents = 0n
+  let totalGrossProfitMicros = 0n
+  let totalCoveredSalesCents = 0n
+  let totalInventoryValueMicros = 0n
+  let totalMissingCostSkuCount = 0
+  let totalMissingCostUnits = 0
+  let totalJitUnits = 0
+  let totalSellableQty = 0
+  let totalInboundQty = 0
+  let totalReservedQty = 0
+  let totalActiveSkuCount = 0
+  let totalZeroSaleInStockCount = 0
+  for (const entityKey of WORKBENCH_ENTITIES) {
+    const es = entitySummaries[entityKey]
+    const ea = entityAcc[entityKey]
+    totalUnits += es.units
+    totalCancelledUnits += es.cancelledUnits
+    totalSalesCents += ea.salesCents
+    totalPricedUnits += ea.pricedUnits
+    totalPricedSalesCents += ea.pricedSalesCents
+    totalGrossProfitMicros += ea.grossProfitMicros
+    totalCoveredSalesCents += ea.coveredSalesCents
+    totalInventoryValueMicros += ea.inventoryValueMicros
+    totalMissingCostSkuCount += es.missingCostSkuCount
+    totalMissingCostUnits += es.missingCostUnits
+    totalJitUnits += es.jitUnits
+    totalSellableQty += es.sellableQty
+    totalInboundQty += es.inboundQty
+    totalReservedQty += es.reservedQty
+    totalActiveSkuCount += es.activeSkuCount
+    totalZeroSaleInStockCount += es.zeroSaleInStockCount
+  }
   const missingCostSalesCents = skuRows.reduce((sum, r) => {
     if (r.units > 0 && r.costMissing) {
       return sum + (skuPrecisionMap.get(r)?.settledCents ?? 0n)
@@ -1397,6 +1484,12 @@ export async function buildPerformanceWorkbench(
     .sort((a, b) => a.date.localeCompare(b.date))
     .map((pt) => ({
       date: pt.date,
+      aUnits: pt.aUnits,
+      aSalesUsd: centsToNumber(pt.aSalesCents) ?? 0,
+      aProfitCny: microsToCentsNumber(pt.aProfitMicros) ?? 0,
+      bUnits: pt.bUnits,
+      bSalesUsd: centsToNumber(pt.bSalesCents) ?? 0,
+      bProfitCny: microsToCentsNumber(pt.bProfitMicros) ?? 0,
       cUnits: pt.cUnits,
       cSalesUsd: centsToNumber(pt.cSalesCents) ?? 0,
       cProfitCny: microsToCentsNumber(pt.cProfitMicros) ?? 0,
@@ -1424,6 +1517,10 @@ export async function buildPerformanceWorkbench(
     .sort((a, b) => a.month.localeCompare(b.month))
     .map((m) => ({
       month: m.month,
+      aUnits: m.aUnits,
+      aSalesUsd: centsToNumber(m.aSalesCents) ?? 0,
+      bUnits: m.bUnits,
+      bSalesUsd: centsToNumber(m.bSalesCents) ?? 0,
       cUnits: m.cUnits,
       cSalesUsd: centsToNumber(m.cSalesCents) ?? 0,
       jimeiUnits: m.jimeiUnits,
@@ -1461,7 +1558,7 @@ export async function buildPerformanceWorkbench(
     shops: shopInfos,
     totals: {
       units: totalUnits,
-      cancelledUnits: entitySummaries.c.cancelledUnits + entitySummaries.jimei.cancelledUnits,
+      cancelledUnits: totalCancelledUnits,
       salesUsd: totalSalesUsd,
       salesCny: totalSalesCny,
       avgPriceUsd:
@@ -1476,23 +1573,17 @@ export async function buildPerformanceWorkbench(
           ? ratioPercent(totalGrossProfitMicros, totalCoveredCnyMicros, 2)
           : null,
       costCoveredSalesUsd: totalCoveredSalesUsd,
-      missingCostSkuCount:
-        entitySummaries.c.missingCostSkuCount + entitySummaries.jimei.missingCostSkuCount,
-      missingCostUnits: entitySummaries.c.missingCostUnits + entitySummaries.jimei.missingCostUnits,
+      missingCostSkuCount: totalMissingCostSkuCount,
+      missingCostUnits: totalMissingCostUnits,
       missingCostSalesUsd,
-      jitUnits: entitySummaries.c.jitUnits + entitySummaries.jimei.jitUnits,
-      jitShare:
-        totalUnits > 0
-          ? (ratioPercent(entitySummaries.c.jitUnits + entitySummaries.jimei.jitUnits, totalUnits, 2) ??
-            0)
-          : 0,
-      sellableQty: entitySummaries.c.sellableQty + entitySummaries.jimei.sellableQty,
-      inboundQty: entitySummaries.c.inboundQty + entitySummaries.jimei.inboundQty,
-      reservedQty: entitySummaries.c.reservedQty + entitySummaries.jimei.reservedQty,
+      jitUnits: totalJitUnits,
+      jitShare: totalUnits > 0 ? (ratioPercent(totalJitUnits, totalUnits, 2) ?? 0) : 0,
+      sellableQty: totalSellableQty,
+      inboundQty: totalInboundQty,
+      reservedQty: totalReservedQty,
       inventoryValueCny: microsToCentsNumber(totalInventoryValueMicros) ?? 0,
-      activeSkuCount: entitySummaries.c.activeSkuCount + entitySummaries.jimei.activeSkuCount,
-      zeroSaleInStockCount:
-        entitySummaries.c.zeroSaleInStockCount + entitySummaries.jimei.zeroSaleInStockCount,
+      activeSkuCount: totalActiveSkuCount,
+      zeroSaleInStockCount: totalZeroSaleInStockCount,
       alertCounts,
     },
     entities: entitySummaries,

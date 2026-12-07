@@ -20,6 +20,7 @@ import type {
   PerformanceWorkbenchResponse,
   WorkbenchDailyPoint,
   WorkbenchEntityFilter,
+  WorkbenchEntityKey,
   WorkbenchRangePreset,
   WorkbenchShopFilter,
   WorkbenchSkuRow,
@@ -52,6 +53,28 @@ const cnyFmt = new Intl.NumberFormat('zh-CN', {
   maximumFractionDigits: 2,
 })
 const intFmt = new Intl.NumberFormat('zh-CN')
+
+const WORKBENCH_ENTITIES: readonly WorkbenchEntityKey[] = ['a', 'b', 'c', 'jimei']
+
+const entityLabelMap: Record<WorkbenchEntityKey, string> = {
+  a: 'A组',
+  b: 'B组',
+  c: 'C组',
+  jimei: '集美',
+}
+
+const entityChartColor: Record<WorkbenchEntityKey, string> = {
+  a: '#625fa3',
+  b: '#35859e',
+  c: '#2b5d8f',
+  jimei: '#0f766e',
+}
+
+function isEntityInFilter(entity: WorkbenchEntityKey, filter: WorkbenchEntityFilter): boolean {
+  if (filter === 'all') return true
+  if (filter === 'c_jimei') return entity === 'c' || entity === 'jimei'
+  return entity === filter
+}
 
 function fmtUsd(value: number | null | undefined) {
   return value == null ? '—' : usdFmt.format(value)
@@ -115,7 +138,7 @@ function downloadSkuCsv(rows: WorkbenchSkuRow[], filename: string) {
     ...rows.map((r) =>
       [
         r.shop,
-        r.entity === 'c' ? 'C组' : '集美',
+        entityLabelMap[r.entity],
         r.sku,
         r.code,
         r.name,
@@ -225,31 +248,60 @@ function TrendLineChart({
   points,
   metric,
   dimension,
+  entityFilter = 'all',
 }: {
   points: WorkbenchDailyPoint[]
   metric: TrendMetric
   dimension: TrendDimension
+  entityFilter?: WorkbenchEntityFilter
 }) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
 
   const series = useMemo<ChartSeries[]>(() => {
     if (dimension === 'entity') {
-      return [
+      const entitySeries: Array<{ key: WorkbenchEntityKey; series: ChartSeries }> = [
         {
-          id: 'c',
-          label: 'C组',
-          color: '#2b5d8f',
-          values: points.map((p) => metricValue(p.cSalesUsd, p.cUnits, p.cProfitCny, metric)),
+          key: 'a',
+          series: {
+            id: 'a',
+            label: entityLabelMap.a,
+            color: entityChartColor.a,
+            values: points.map((p) => metricValue(p.aSalesUsd, p.aUnits, p.aProfitCny, metric)),
+          },
         },
         {
-          id: 'jimei',
-          label: '集美',
-          color: '#0f766e',
-          values: points.map((p) =>
-            metricValue(p.jimeiSalesUsd, p.jimeiUnits, p.jimeiProfitCny, metric),
-          ),
+          key: 'b',
+          series: {
+            id: 'b',
+            label: entityLabelMap.b,
+            color: entityChartColor.b,
+            values: points.map((p) => metricValue(p.bSalesUsd, p.bUnits, p.bProfitCny, metric)),
+          },
+        },
+        {
+          key: 'c',
+          series: {
+            id: 'c',
+            label: entityLabelMap.c,
+            color: entityChartColor.c,
+            values: points.map((p) => metricValue(p.cSalesUsd, p.cUnits, p.cProfitCny, metric)),
+          },
+        },
+        {
+          key: 'jimei',
+          series: {
+            id: 'jimei',
+            label: entityLabelMap.jimei,
+            color: entityChartColor.jimei,
+            values: points.map((p) =>
+              metricValue(p.jimeiSalesUsd, p.jimeiUnits, p.jimeiProfitCny, metric),
+            ),
+          },
         },
       ]
+      return entitySeries
+        .filter((item) => isEntityInFilter(item.key, entityFilter))
+        .map((item) => item.series)
     }
     if (dimension === 'channel') {
       return [
@@ -291,7 +343,7 @@ function TrendLineChart({
         values: points.map((p) => metricValue(p.totalSalesUsd, p.totalUnits, p.totalProfitCny, metric)),
       },
     ]
-  }, [points, metric, dimension])
+  }, [points, metric, dimension, entityFilter])
 
   if (!points.length) {
     return <Empty title="当前周期暂无订单数据" detail="可切换时间周期或点击右上角同步数据。" />
@@ -635,8 +687,9 @@ export function PerformanceWorkbenchPage() {
     go('/product-data?' + sp.toString())
   }
 
-  const totalCompareBase = (data?.entities.c.salesUsd ?? 0) + (data?.entities.jimei.salesUsd ?? 0) || 1
-  const cSharePct = data ? Math.round((data.entities.c.salesUsd / totalCompareBase) * 100) : 50
+  const totalEntitySalesUsd = data
+    ? WORKBENCH_ENTITIES.reduce((sum, key) => sum + data.entities[key].salesUsd, 0)
+    : 0
 
   const rankedOperators = useMemo(() => {
     if (!data) return []
@@ -665,7 +718,7 @@ export function PerformanceWorkbenchPage() {
       <header className="perf-header">
         <div className="perf-title-row">
           <div>
-            <span className="perf-eyebrow">C-GROUP &amp; JIMEI PERFORMANCE</span>
+            <span className="perf-eyebrow">MULTI-TEAM PERFORMANCE WORKBENCH</span>
             <h1>
               业绩工作台
               {preview && <span className="perf-preview-badge">模拟样张</span>}
@@ -728,7 +781,10 @@ export function PerformanceWorkbenchPage() {
             <fieldset className="perf-seg" aria-label="业务主体">
               {(
                 [
-                  ['all', 'C组 + 集美'],
+                  ['all', '全部 4 组'],
+                  ['c_jimei', 'C组 + 集美'],
+                  ['a', '仅 A组'],
+                  ['b', '仅 B组'],
                   ['c', '仅 C组'],
                   ['jimei', '仅集美'],
                 ] as const
@@ -910,33 +966,33 @@ export function PerformanceWorkbenchPage() {
             </article>
           </section>
 
-          {/* Layer 2: C-Group vs Jimei Split Comparison */}
-          <section className="perf-entity-split" aria-label="C组与集美独立拆分对比">
-            {(
-              [
-                { key: 'c' as const, summary: data.entities.c, tone: 'c' },
-                { key: 'jimei' as const, summary: data.entities.jimei, tone: 'jimei' },
-              ] as const
-            ).map(({ key, summary, tone }) => {
+          {/* Layer 2: 4 Peer Teams Independent Split Comparison */}
+          <section className="perf-entity-split" aria-label="四组独立拆分对比">
+            {WORKBENCH_ENTITIES.map((key) => {
+              const summary = data.entities[key]
               const selected = entity === key
-              const pct = key === 'c' ? cSharePct : 100 - cSharePct
+              const inScope = isEntityInFilter(key, entity)
+              const pct =
+                totalEntitySalesUsd > 0 ? Math.round((summary.salesUsd / totalEntitySalesUsd) * 100) : 0
               return (
                 <article
                   key={key}
-                  className={`perf-entity-card tone-${tone}${selected ? ' is-selected' : ''}`}
+                  className={`perf-entity-card tone-${key}${selected ? ' is-selected' : ''}${inScope ? '' : ' is-muted'}`}
                 >
                   <div className="perf-entity-head">
                     <div className="perf-entity-title">
-                      <span className={`entity-dot tone-${tone}`} />
+                      <span className={`entity-dot tone-${key}`} />
                       <strong>{summary.label}</strong>
-                      <span className="perf-entity-share">占当前销售额 {pct}%</span>
+                      <span className="perf-entity-share" title={`占当前销售额 ${pct}%`}>
+                        占 {pct}%
+                      </span>
                     </div>
                     <button
                       type="button"
                       className="secondary perf-entity-focus"
                       onClick={() => setEntity(selected ? 'all' : key)}
                     >
-                      {selected ? '查看全部' : `仅看${summary.label}`}
+                      {selected ? '查看全部' : `仅看${entityLabelMap[key]}`}
                     </button>
                   </div>
                   <div className="perf-entity-metrics">
@@ -987,7 +1043,7 @@ export function PerformanceWorkbenchPage() {
                     {(
                       [
                         ['total', '总盘'],
-                        ['entity', 'C组/集美'],
+                        ['entity', '按组拆分'],
                         ['channel', 'FBA/JIT'],
                         ['shop', 'U2/U4'],
                       ] as const
@@ -1029,6 +1085,7 @@ export function PerformanceWorkbenchPage() {
                   points={data.dailyTrend}
                   metric={trendMetric}
                   dimension={trendDimension}
+                  entityFilter={entity}
                 />
               </div>
             </Panel>
@@ -1084,7 +1141,7 @@ export function PerformanceWorkbenchPage() {
                           type="button"
                           className={`perf-operator-row${active ? ' active' : ''}`}
                           aria-pressed={active}
-                          title={`${op.operator} · ${op.skuCount} SKU · 销量 ${op.units} 件 · 销售额 ${fmtUsd(op.salesUsd)} · 毛利 ${fmtCny(op.grossProfitCny)}（毛利率 ${fmtPct(op.grossMarginRate)}）`}
+                          title={`${entityLabelMap[op.entity]} · ${op.operator} · ${op.skuCount} SKU · 销量 ${op.units} 件 · 销售额 ${fmtUsd(op.salesUsd)} · 毛利 ${fmtCny(op.grossProfitCny)}（毛利率 ${fmtPct(op.grossMarginRate)}）`}
                           onClick={() => setOperatorFilter(active ? '' : op.operator)}
                         >
                           <div className="perf-op-line">
@@ -1092,6 +1149,9 @@ export function PerformanceWorkbenchPage() {
                               <span className="perf-op-rank">{op.rank}</span>
                               <span className={`entity-dot tone-${op.entity}`} />
                               <strong>{op.operator}</strong>
+                              <span className={`perf-entity-badge tone-${op.entity}`}>
+                                {entityLabelMap[op.entity]}
+                              </span>
                               {op.missingCostSkuCount > 0 && (
                                 <span className="perf-op-missing">缺成本 {op.missingCostSkuCount}</span>
                               )}
@@ -1113,7 +1173,10 @@ export function PerformanceWorkbenchPage() {
                     <p className="perf-op-hint">点击任意运营可筛选下方明细，悬停查看毛利率与 SKU 数</p>
                   </div>
                 ) : (
-                  <Empty title="暂无运营拆解" detail="请先在产品资料管理维护 C 组归属运营。" />
+                  <Empty
+                    title="暂无运营拆解"
+                    detail="请先在产品资料管理或运营账号设置维护各组归属运营。"
+                  />
                 )}
               </div>
             </Panel>
@@ -1184,7 +1247,7 @@ export function PerformanceWorkbenchPage() {
                       onClick={() =>
                         downloadSkuCsv(
                           filteredSkus,
-                          `c-jimei-performance-${data.range.from}_${data.range.to}.csv`,
+                          `performance-${entity}-${data.range.from}_${data.range.to}.csv`,
                         )
                       }
                     >
@@ -1224,7 +1287,7 @@ export function PerformanceWorkbenchPage() {
                           </td>
                           <td>
                             <span className={`perf-entity-badge tone-${g.entity}`}>
-                              {g.entity === 'c' ? 'C组' : '集美'}
+                              {entityLabelMap[g.entity]}
                             </span>
                           </td>
                           <td>
@@ -1337,7 +1400,7 @@ export function PerformanceWorkbenchPage() {
                               <td>
                                 <span className="perf-shop-tag">{row.shop}</span>{' '}
                                 <span className={`perf-entity-badge tone-${row.entity}`}>
-                                  {row.entity === 'c' ? 'C组' : '集美'}
+                                  {entityLabelMap[row.entity]}
                                 </span>
                               </td>
                               <td>
@@ -1543,7 +1606,7 @@ export function PerformanceWorkbenchPage() {
                           <td>
                             <span className="perf-shop-tag">{item.shop}</span>{' '}
                             <span className={`perf-entity-badge tone-${item.entity}`}>
-                              {item.entity === 'c' ? 'C组' : '集美'}
+                              {entityLabelMap[item.entity]}
                             </span>
                           </td>
                           <td>{item.operator}</td>
@@ -1641,7 +1704,7 @@ export function PerformanceWorkbenchPage() {
                                 <div className="perf-subline">{row.name}</div>
                               </td>
                               <td>
-                                {row.shop} · {row.entity === 'c' ? 'C组' : '集美'} · {row.operator}
+                                {row.shop} · {entityLabelMap[row.entity]} · {row.operator}
                               </td>
                               <td className="num">
                                 <strong>{row.sellableQty ?? '—'}</strong>
@@ -1697,7 +1760,7 @@ export function PerformanceWorkbenchPage() {
                                 <div className="perf-subline">{np.name}</div>
                               </td>
                               <td>
-                                {np.entity === 'c' ? 'C组' : '集美'} · {np.operator}
+                                {entityLabelMap[np.entity]} · {np.operator}
                               </td>
                               <td>
                                 {np.firstListedAt.slice(0, 10)}
@@ -1734,11 +1797,11 @@ export function PerformanceWorkbenchPage() {
                         <thead>
                           <tr>
                             <th>月份</th>
-                            <th className="num">C组销量</th>
-                            <th className="num">C组销售额</th>
-                            <th className="num">集美销量</th>
-                            <th className="num">集美销售额</th>
-                            <th className="num">合计销售额</th>
+                            <th className="num">A组</th>
+                            <th className="num">B组</th>
+                            <th className="num">C组</th>
+                            <th className="num">集美</th>
+                            <th className="num">合计</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -1747,12 +1810,25 @@ export function PerformanceWorkbenchPage() {
                               <td>
                                 <strong>{m.month}</strong>
                               </td>
-                              <td className="num">{intFmt.format(m.cUnits)}</td>
-                              <td className="num">{fmtUsd(m.cSalesUsd)}</td>
-                              <td className="num">{intFmt.format(m.jimeiUnits)}</td>
-                              <td className="num">{fmtUsd(m.jimeiSalesUsd)}</td>
+                              <td className="num">
+                                {fmtUsd(m.aSalesUsd)}
+                                <div className="perf-subline">{intFmt.format(m.aUnits)} 件</div>
+                              </td>
+                              <td className="num">
+                                {fmtUsd(m.bSalesUsd)}
+                                <div className="perf-subline">{intFmt.format(m.bUnits)} 件</div>
+                              </td>
+                              <td className="num">
+                                {fmtUsd(m.cSalesUsd)}
+                                <div className="perf-subline">{intFmt.format(m.cUnits)} 件</div>
+                              </td>
+                              <td className="num">
+                                {fmtUsd(m.jimeiSalesUsd)}
+                                <div className="perf-subline">{intFmt.format(m.jimeiUnits)} 件</div>
+                              </td>
                               <td className="num">
                                 <strong>{fmtUsd(m.totalSalesUsd)}</strong>
+                                <div className="perf-subline">{intFmt.format(m.totalUnits)} 件</div>
                               </td>
                             </tr>
                           ))}

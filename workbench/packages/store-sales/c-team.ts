@@ -1,4 +1,5 @@
 import { wecomTextBytes } from '../group-notifications/delivery'
+import { individualSalesOperator } from '../product-data/team-prefixes'
 import { type DailySalesReport, dailySalesWindow, salesComparison } from './daily'
 
 const productNames: [prefix: string, name: string][] = [
@@ -146,7 +147,9 @@ export function cTeamSalesMessages(
   trial = false,
   productOwners: readonly ProductOwner[] = [],
 ) {
-  if (!report.cSkuUnits || !report.c) return null
+  const hasC = Boolean(report.cSkuUnits && report.c)
+  const hasJimei = Boolean(report.jimeiSkuUnits && (report.jimei?.units ?? 0) > 0)
+  if (!hasC && !hasJimei) return null
   const products = new Map<string, { name: string; units: number }>()
   function addProduct(key: string, name: string, units: number) {
     const product = products.get(key) ?? { name, units: 0 }
@@ -156,7 +159,7 @@ export function cTeamSalesMessages(
   const rules = [...productOwners].sort((a, b) => b.prefix.length - a.prefix.length)
   const ownerUnits = new Map(rules.map(({ owner }) => [owner, 0]))
   let unassignedUnits = 0
-  for (const [sku, units] of report.cSkuUnits) {
+  for (const [sku, units] of report.cSkuUnits ?? []) {
     const identity = report.salesProductIdentitiesBySku?.[sku]
     const name =
       identity?.name ?? report.productNamesBySku?.[sku] ?? cSalesProductName(sku) ?? unknownName(sku)
@@ -165,26 +168,28 @@ export function cTeamSalesMessages(
     if (owner) ownerUnits.set(owner, (ownerUnits.get(owner) ?? 0) + units)
     else unassignedUnits += units
   }
-  if ([...products.values()].reduce((sum, product) => sum + product.units, 0) !== report.c.units)
-    return null
+  const cUnits = report.c?.units ?? 0
+  if ([...products.values()].reduce((sum, product) => sum + product.units, 0) !== cUnits) return null
   const jimeiUnits = report.jimei?.units ?? 0
   let namedJimeiUnits = 0
   let unassignedJimeiUnits = 0
-  for (const [sku, units] of report.jimeiSkuUnits ?? []) {
+  for (const [sku, units, rowOperator] of report.jimeiSkuUnits ?? []) {
     const identity = report.salesProductIdentitiesBySku?.[sku]
     const name =
       '集美·' +
       (identity?.name ?? report.productNamesBySku?.[sku] ?? jimeiProductName(sku) ?? unknownName(sku))
     addProduct(identity ? '集美:' + identity.code : name, name, units)
     namedJimeiUnits += units
-    const owner = report.productOperatorsBySku?.[sku]
+    const owner =
+      individualSalesOperator(report.productOperatorsBySku?.[sku]) ??
+      individualSalesOperator(rowOperator)
     if (owner) ownerUnits.set(owner, (ownerUnits.get(owner) ?? 0) + units)
     else unassignedJimeiUnits += units
   }
   if (namedJimeiUnits > jimeiUnits) return null
   if (namedJimeiUnits < jimeiUnits)
     addProduct('集美·待补商品明细', '集美·待补商品明细', jimeiUnits - namedJimeiUnits)
-  const total = report.c.units + jimeiUnits
+  const total = cUnits + jimeiUnits
   const { start, end } = report.window ?? dailySalesWindow(report.date)
   const comparison = salesComparison(total, '昨天同期', report.previousCSpecialtyUnits)
   const title = [

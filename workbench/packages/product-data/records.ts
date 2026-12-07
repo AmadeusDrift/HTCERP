@@ -11,7 +11,8 @@ import { isCGroupProduct, isSkuInProductCode } from './sku'
 import {
   individualSalesOperator,
   matchSkuTeam,
-  type SkuTeamPrefix,
+  type ProductTeam,
+  productTeamKeys,
   salesSkuTeamPrefixes,
 } from './team-prefixes'
 
@@ -31,7 +32,7 @@ export type ResolvedProductInfo = {
   code: string
   name: string
   entity: 'c' | 'jimei' | 'a' | 'b' | 'unassigned'
-  team: SkuTeamPrefix['team'] | null
+  team: ProductTeam | null
   isJimei: boolean
   operator: string | null
   factory: ProductFactory | null
@@ -137,8 +138,8 @@ export async function resolveProductCatalogInfo(
   ])
   const rows = productAttributeRows(stored)
   const accountNames = new Map(accounts.results.map((a) => [a.id, a.username]))
-  const teamByAccount = new Map<string, SkuTeamPrefix['team']>()
-  for (const team of ['a', 'b', 'c'] as const) {
+  const teamByAccount = new Map<string, ProductTeam>()
+  for (const team of productTeamKeys) {
     for (const accountId of teamMembers[team]) teamByAccount.set(accountId, team)
   }
   const sortedRules = [...rules].sort((a, b) => b.code.length - a.code.length)
@@ -175,35 +176,42 @@ export async function resolveProductCatalogInfo(
           .trim()
           .toUpperCase()
       : ''
-    const isJimei =
+    const matchedPrefixTeam = matchSkuTeam(sku, prefixes)
+    const ownerAccountId = ownerOf(sku)
+    const ownerTeam = ownerAccountId ? teamByAccount.get(ownerAccountId) : undefined
+    const legacyJimei =
       skuIsJimei(sku) ||
       code.startsWith('HUJM') ||
       code.startsWith('H4JM') ||
       upper.startsWith('HUJM') ||
       upper.startsWith('H4JM')
-    const matchedPrefixTeam = matchSkuTeam(sku, prefixes)
-    const ownerAccountId = ownerOf(sku)
-    const ownerTeam = ownerAccountId ? teamByAccount.get(ownerAccountId) : undefined
-    const fallbackC = !isJimei && isCGroupProduct(code, groupKey, matchedPrefixTeam)
-    const team: SkuTeamPrefix['team'] | null = isJimei
-      ? null
-      : (matchedPrefixTeam ?? (fallbackC ? 'c' : (dailySalesSkuTeam(sku, ownerTeam) ?? null)))
-    const entity: ResolvedProductInfo['entity'] = isJimei
-      ? 'jimei'
-      : team === 'c'
-        ? 'c'
-        : team === 'a'
-          ? 'a'
-          : team === 'b'
-            ? 'b'
-            : 'unassigned'
+    const team: ProductTeam | null =
+      matchedPrefixTeam === 'jimei'
+        ? 'jimei'
+        : skuIsJimei(sku) && (!matchedPrefixTeam || matchedPrefixTeam === 'c')
+          ? 'jimei'
+          : matchedPrefixTeam
+            ? matchedPrefixTeam
+            : ownerTeam === 'jimei'
+              ? 'jimei'
+              : ownerTeam === 'c' && legacyJimei
+                ? 'jimei'
+                : (ownerTeam ??
+                  (legacyJimei
+                    ? 'jimei'
+                    : isCGroupProduct(code, groupKey)
+                      ? 'c'
+                      : (dailySalesSkuTeam(sku) ?? null)))
+    const isJimei = team === 'jimei'
+    const entity: ResolvedProductInfo['entity'] = team ?? 'unassigned'
 
     const attrOwner = row && typeof row[1] === 'string' ? individualSalesOperator(row[1]) : undefined
-    const fallbackOwner = isJimei
-      ? null
-      : entity === 'c'
+    const fallbackOwner =
+      entity === 'c'
         ? cSalesOwner(sku, sortedCOwners)
-        : (accountNames.get(ownerAccountId ?? '') ?? null)
+        : entity === 'jimei' && ownerTeam !== 'jimei'
+          ? null
+          : (accountNames.get(ownerAccountId ?? '') ?? null)
     const operator = attrOwner ?? fallbackOwner ?? null
 
     const ruleTarget = code || upper

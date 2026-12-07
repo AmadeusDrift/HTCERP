@@ -1,3 +1,5 @@
+import type { ProductTeam } from './team-prefixes'
+
 export function isSkuInProductCode(uppercaseSku: string, code: string) {
   return (
     uppercaseSku === code ||
@@ -11,9 +13,10 @@ export function hasIndependentCGroupSorting(code: string) {
   return isSkuInProductCode(code, 'HUWE-TH1212')
 }
 
-export function isCGroupProduct(code: string, group: string, team?: 'a' | 'b' | 'c') {
+export function isCGroupProduct(code: string, group: string, team?: ProductTeam) {
   return (
     !!code &&
+    team !== 'jimei' &&
     !code.startsWith('HUJM') &&
     !code.startsWith('H4JM') &&
     (hasIndependentCGroupSorting(code) ||

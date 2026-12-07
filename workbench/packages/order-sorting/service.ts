@@ -372,26 +372,36 @@ export class OrderSorting {
       ? prepareSalesSkuTeamChange(this.env.DB, scope.sellerAccountId, data.salesPrefix)
       : undefined
     if (fulfillment) {
-      const item = rows.find(
-        (row) =>
-          productCode(row) === fulfillment.rule.code &&
-          (fulfillment.rule.version ||
-            isCGroupProduct(
-              fulfillment.rule.code,
-              String(row[0] ?? '')
-                .trim()
-                .toUpperCase(),
-            )),
-      )
-      const assigned = item || (sales?.team === 'c' && fulfillment.rule.code.startsWith(sales.prefix))
-      const seller = assigned
-        ? undefined
-        : (await inventoryDeviceScope(this.env.DB).catch(() => null))?.sellerAccountId
-      const team = seller
-        ? matchSkuTeam(fulfillment.rule.code, await salesSkuTeamPrefixes(this.env.DB, seller))
-        : undefined
-      if (!rows.some((row) => productCode(row) === fulfillment.rule.code) || (!assigned && team !== 'c'))
-        throw invalid('请先确认分拣规则对应同一份清单中的 C 组产品。')
+      const seller =
+        scope?.sellerAccountId ??
+        (await inventoryDeviceScope(this.env.DB).catch(() => null))?.sellerAccountId
+      const existingPrefixes = seller
+        ? await salesSkuTeamPrefixes(this.env.DB, seller).catch(() => [])
+        : []
+      const effectivePrefixes = sales
+        ? [
+            ...existingPrefixes.filter((entry) => entry.prefix !== sales.prefix),
+            { prefix: sales.prefix, team: sales.team },
+          ].sort((a, b) => b.prefix.length - a.prefix.length || a.prefix.localeCompare(b.prefix))
+        : existingPrefixes
+      const effectiveTeam = matchSkuTeam(fulfillment.rule.code, effectivePrefixes)
+      const hasProduct = rows.some((row) => productCode(row) === fulfillment.rule.code)
+      const allowed =
+        effectiveTeam !== 'jimei' &&
+        (rows.some(
+          (row) =>
+            productCode(row) === fulfillment.rule.code &&
+            (fulfillment.rule.version ||
+              isCGroupProduct(
+                fulfillment.rule.code,
+                String(row[0] ?? '')
+                  .trim()
+                  .toUpperCase(),
+                effectiveTeam,
+              )),
+        ) ||
+          effectiveTeam === 'c')
+      if (!hasProduct || !allowed) throw invalid('请先确认分拣规则对应同一份清单中的 C 组产品。')
     }
     const now = Date.now(),
       attr = data.attributeFile ? await this.upload(data.attributeFile, 'attributes', now) : null,
@@ -510,29 +520,36 @@ export class OrderSorting {
       ? prepareSalesSkuTeamChange(this.env.DB, scope.sellerAccountId, data.salesPrefix)
       : undefined
     if (fulfillment) {
-      const item = rows.find(
-        (row) =>
-          productCodeOf(row) === fulfillment.rule.code &&
-          (fulfillment.rule.version ||
-            isCGroupProduct(
-              fulfillment.rule.code,
-              String(row[0] ?? '')
-                .trim()
-                .toUpperCase(),
-            )),
-      )
-      const assigned = item || (sales?.team === 'c' && fulfillment.rule.code.startsWith(sales.prefix))
-      const seller = assigned
-        ? undefined
-        : (await inventoryDeviceScope(this.env.DB).catch(() => null))?.sellerAccountId
-      const team = seller
-        ? matchSkuTeam(fulfillment.rule.code, await salesSkuTeamPrefixes(this.env.DB, seller))
-        : undefined
-      if (
-        !rows.some((row) => productCodeOf(row) === fulfillment.rule.code) ||
-        (!assigned && team !== 'c')
-      )
-        throw invalid('请先确认分拣规则对应同一份清单中的 C 组产品。')
+      const seller =
+        scope?.sellerAccountId ??
+        (await inventoryDeviceScope(this.env.DB).catch(() => null))?.sellerAccountId
+      const existingPrefixes = seller
+        ? await salesSkuTeamPrefixes(this.env.DB, seller).catch(() => [])
+        : []
+      const effectivePrefixes = sales
+        ? [
+            ...existingPrefixes.filter((entry) => entry.prefix !== sales.prefix),
+            { prefix: sales.prefix, team: sales.team },
+          ].sort((a, b) => b.prefix.length - a.prefix.length || a.prefix.localeCompare(b.prefix))
+        : existingPrefixes
+      const effectiveTeam = matchSkuTeam(fulfillment.rule.code, effectivePrefixes)
+      const hasProduct = rows.some((row) => productCodeOf(row) === fulfillment.rule.code)
+      const allowed =
+        effectiveTeam !== 'jimei' &&
+        (rows.some(
+          (row) =>
+            productCodeOf(row) === fulfillment.rule.code &&
+            (fulfillment.rule.version ||
+              isCGroupProduct(
+                fulfillment.rule.code,
+                String(row[0] ?? '')
+                  .trim()
+                  .toUpperCase(),
+                effectiveTeam,
+              )),
+        ) ||
+          effectiveTeam === 'c')
+      if (!hasProduct || !allowed) throw invalid('请先确认分拣规则对应同一份清单中的 C 组产品。')
     }
     const now = Date.now()
     const next: SortConfig = {

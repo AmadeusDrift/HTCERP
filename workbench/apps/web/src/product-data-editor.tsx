@@ -17,10 +17,12 @@ import {
 } from '../../../packages/product-data/measurements'
 import type { PendingSalesProduct } from '../../../packages/product-data/sales-gaps'
 import { isCGroupProduct, isSkuInProductCode } from '../../../packages/product-data/sku'
-import type {
-  ProductTeamOwners,
-  SalesSkuTeamChange,
-  SkuTeamPrefix,
+import {
+  type ProductTeam,
+  type ProductTeamOwners,
+  productTeamKeys,
+  type SalesSkuTeamChange,
+  type SkuTeamPrefix,
 } from '../../../packages/product-data/team-prefixes'
 import {
   ProductPrintDimensions,
@@ -95,18 +97,28 @@ export function ProductDataEditor({
   const [crystalDimensions, setCrystalDimensions] = useState(() => readPrintDimensions(row[11]))
   const [heatDimensions, setHeatDimensions] = useState(() => readPrintDimensions(row[12], true))
   const [salesPrefix, setSalesPrefix] = useState(initialSales?.prefix)
-  const [selectedTeam, setSelectedTeam] = useState<'' | SkuTeamPrefix['team']>()
+  const [selectedTeam, setSelectedTeam] = useState<'' | ProductTeam>()
   const code = String(draft[2] ?? '')
     .trim()
     .toUpperCase()
   const group = String(draft[0] ?? '')
     .trim()
     .toUpperCase()
+  const sampleSku = String(draft[3] ?? '')
+    .trim()
+    .toUpperCase()
+  const defaultJimei =
+    code.startsWith('HUJM') ||
+    code.startsWith('H4JM') ||
+    sampleSku.startsWith('HUJM') ||
+    sampleSku.startsWith('H4JM') ||
+    /J1T/i.test(code) ||
+    /J1T/i.test(sampleSku)
   const salesTeam =
     selectedTeam ??
     initialSales?.team ??
     inferredTeam ??
-    (code.startsWith('HUJM') || isCGroupProduct(code, group) ? 'c' : '')
+    (defaultJimei ? 'jimei' : isCGroupProduct(code, group) ? 'c' : '')
   const cGroup = !salesOnly && (!!currentRule || isCGroupProduct(code, group, salesTeam || undefined))
   const availableOwners = salesTeam ? (teamOwners?.[salesTeam] ?? []) : []
   const selectedOwner = String(draft[1] ?? '')
@@ -278,7 +290,9 @@ export function ProductDataEditor({
                   required={salesOnly}
                   onChange={(event) => {
                     const value = event.target.value
-                    const team = value === 'a' || value === 'b' || value === 'c' ? value : ''
+                    const team = productTeamKeys.includes(value as ProductTeam)
+                      ? (value as ProductTeam)
+                      : ''
                     setSelectedTeam(team)
                     if (
                       team !== salesTeam &&
@@ -294,6 +308,7 @@ export function ProductDataEditor({
                   <option value="a">A组</option>
                   <option value="b">B组</option>
                   <option value="c">C组</option>
+                  <option value="jimei">集美</option>
                 </select>
               </label>
               {!salesOnly && (

@@ -1,6 +1,11 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { type ProductOwnerAccount, skuTeamNames } from '../../../packages/product-data/team-prefixes'
+import {
+  type ProductOwnerAccount,
+  type ProductTeam,
+  productTeamKeys,
+  skuTeamNames,
+} from '../../../packages/product-data/team-prefixes'
 import { ErrorBox, Form, Loading, Notice, Panel, useData, useWrite } from './ui'
 
 const path = '/order-sorting/product-data/owner-accounts'
@@ -9,7 +14,7 @@ export function ProductOwnerSettings() {
   const cache = useQueryClient()
   const accounts = useData<ProductOwnerAccount[]>(path)
   const [accountId, setAccountId] = useState('')
-  const [team, setTeam] = useState<'a' | 'b' | 'c' | ''>('')
+  const [team, setTeam] = useState<ProductTeam | ''>('')
   const selected = accounts.data?.find((account) => account.id === accountId)
   const save = useWrite<ProductOwnerAccount[]>({
     onDone: (result) => {
@@ -70,7 +75,9 @@ export function ProductOwnerSettings() {
                     value={team}
                     onChange={(event) => {
                       const value = event.target.value
-                      setTeam(value === 'a' || value === 'b' || value === 'c' ? value : '')
+                      setTeam(
+                        productTeamKeys.includes(value as ProductTeam) ? (value as ProductTeam) : '',
+                      )
                       save.reset()
                     }}
                   >
@@ -78,6 +85,7 @@ export function ProductOwnerSettings() {
                     <option value="a">A组</option>
                     <option value="b">B组</option>
                     <option value="c">C组</option>
+                    <option value="jimei">集美</option>
                   </select>
                 </label>
                 <button

@@ -6,14 +6,12 @@ import { isCGroupProduct } from './sku'
 import {
   individualSalesOperator,
   matchSkuTeam,
+  type ProductTeam,
   type SkuTeamPrefix,
   salesSkuTeamPrefixes,
 } from './team-prefixes'
 
-export type ProductSalesAttributions = Record<
-  string,
-  { team?: SkuTeamPrefix['team']; operator?: string }
->
+export type ProductSalesAttributions = Record<string, { team?: ProductTeam; operator?: string }>
 
 export async function productSalesAttributions(
   db: D1Database,
@@ -32,17 +30,13 @@ export async function productSalesAttributions(
     salesTeamMembers(db),
     seller ? salesSkuTeamPrefixes(db, seller) : Promise.resolve([] as SkuTeamPrefix[]),
     cSalesOwners(db),
-    db
-      .prepare('SELECT sku,team FROM daily_sales_sku_teams')
-      .all<{ sku: string; team: SkuTeamPrefix['team'] }>(),
+    db.prepare('SELECT sku,team FROM daily_sales_sku_teams').all<{ sku: string; team: ProductTeam }>(),
     db
       .prepare("SELECT id,username FROM accounts WHERE active=1 AND role IN ('operator','admin')")
       .all<{ id: string; username: string }>(),
   ])
   const teamByAccount = new Map(
-    Object.entries(groups).flatMap(([team, ids]) =>
-      ids.map((id) => [id, team as SkuTeamPrefix['team']] as const),
-    ),
+    Object.entries(groups).flatMap(([team, ids]) => ids.map((id) => [id, team as ProductTeam] as const)),
   )
   const legacyTeamBySku = new Map(confirmed.results.map(({ sku, team }) => [sku.toUpperCase(), team]))
   const accountNames = new Map(accounts.results.map(({ id, username }) => [id, username]))
@@ -50,7 +44,13 @@ export async function productSalesAttributions(
   return Object.fromEntries(
     products.map(({ row, code, sku }) => {
       const key = sku.toUpperCase()
-      const jimei = code.startsWith('HUJM') || skuIsJimei(sku)
+      const matchedPrefixTeam = matchSkuTeam(sku, prefixes)
+      const legacyJimei =
+        skuIsJimei(sku) ||
+        code.startsWith('HUJM') ||
+        code.startsWith('H4JM') ||
+        key.startsWith('HUJM') ||
+        key.startsWith('H4JM')
       const account = ownerOf(sku)
       const priorTeam = account ? teamByAccount.get(account) : legacyTeamBySku.get(key)
       const fallbackC = isCGroupProduct(
@@ -58,13 +58,27 @@ export async function productSalesAttributions(
         String(row[0] ?? '')
           .trim()
           .toUpperCase(),
+        matchedPrefixTeam,
       )
-      const team =
-        matchSkuTeam(sku, prefixes) ??
-        (jimei ? 'c' : (dailySalesSkuTeam(sku, priorTeam) ?? (fallbackC ? 'c' : undefined)))
+      const team: ProductTeam | undefined =
+        matchedPrefixTeam === 'jimei'
+          ? 'jimei'
+          : skuIsJimei(sku) && (!matchedPrefixTeam || matchedPrefixTeam === 'c')
+            ? 'jimei'
+            : (matchedPrefixTeam ??
+              (priorTeam === 'jimei'
+                ? 'jimei'
+                : priorTeam === 'c' && legacyJimei
+                  ? 'jimei'
+                  : (dailySalesSkuTeam(sku, priorTeam) ??
+                    (legacyJimei ? 'jimei' : fallbackC ? 'c' : undefined))))
       const operator =
         individualSalesOperator(typeof row[1] === 'string' ? row[1] : undefined) ??
-        (jimei ? undefined : team === 'c' ? cSalesOwner(sku, cOwners) : accountNames.get(account ?? ''))
+        (team === 'c'
+          ? cSalesOwner(sku, cOwners)
+          : team === 'jimei' && priorTeam !== 'jimei'
+            ? undefined
+            : accountNames.get(account ?? ''))
       return [key, { team, operator }]
     }),
   )

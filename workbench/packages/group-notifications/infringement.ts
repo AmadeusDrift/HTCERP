@@ -411,9 +411,10 @@ async function prepareInfringementMessage(
 }
 
 function infringementTeam(sku: string, prefixes: readonly SkuTeamPrefix[]) {
-  if (/^HUJM/i.test(sku)) return '集美'
   const team = matchSkuTeam(sku, prefixes)
-  return team ? skuTeamNames[team] : null
+  if (team) return skuTeamNames[team]
+  if (/^(?:HUJM|H4JM)/i.test(sku)) return skuTeamNames.jimei
+  return null
 }
 
 export async function previewInfringement(env: ConnectionBindings, sku: string) {

@@ -1,12 +1,15 @@
 import { Search } from 'lucide-react'
 import { useState } from 'react'
-import type { ProductTeamOwners, SkuTeamPrefix } from '../../../packages/product-data/team-prefixes'
+import type {
+  ProductTeam,
+  ProductTeamOwners,
+  SkuTeamPrefix,
+} from '../../../packages/product-data/team-prefixes'
 import { ErrorBox, Loading, Notice, Panel } from './ui'
 
 export const salesPrefixesPath = '/order-sorting/product-data/team-prefixes'
-export type DisplayGroupKey = 'a' | 'b' | 'c' | 'jimei'
 
-const groupMeta: Record<DisplayGroupKey, { label: string; tone: string }> = {
+const groupMeta: Record<ProductTeam, { label: string; tone: string }> = {
   a: { label: 'A组', tone: 'slate' },
   b: { label: 'B组', tone: 'slate' },
   c: { label: 'C组', tone: 'blue' },
@@ -16,16 +19,8 @@ const groupMeta: Record<DisplayGroupKey, { label: string; tone: string }> = {
 export type ProductSalesRow = SkuTeamPrefix & {
   name?: string
   operator?: string
-  isJimei?: boolean
   matchedCount?: number
   rowIndex?: number | null
-}
-
-function rowGroup(item: ProductSalesRow): DisplayGroupKey {
-  if (item.isJimei || item.prefix.toUpperCase().startsWith('HUJM') || /J1T/i.test(item.prefix)) {
-    return 'jimei'
-  }
-  return item.team
 }
 
 export function ProductSalesPrefixes({
@@ -44,7 +39,7 @@ export function ProductSalesPrefixes({
   onQuickAssignOperator?: (item: ProductSalesRow, operator: string) => Promise<void>
 }) {
   const [search, setSearch] = useState('')
-  const [teamFilter, setTeamFilter] = useState<'' | DisplayGroupKey>('')
+  const [teamFilter, setTeamFilter] = useState<'' | ProductTeam>('')
   const [assignFilter, setAssignFilter] = useState<'' | 'assigned' | 'unassigned'>('')
   const [savingPrefix, setSavingPrefix] = useState<string | null>(null)
   const [quickError, setQuickError] = useState<Error | null>(null)
@@ -53,17 +48,16 @@ export function ProductSalesPrefixes({
   const term = search.trim().toUpperCase()
   const counts = {
     all: rows.length,
-    a: rows.filter((r) => rowGroup(r) === 'a').length,
-    b: rows.filter((r) => rowGroup(r) === 'b').length,
-    c: rows.filter((r) => rowGroup(r) === 'c').length,
-    jimei: rows.filter((r) => rowGroup(r) === 'jimei').length,
+    a: rows.filter((r) => r.team === 'a').length,
+    b: rows.filter((r) => r.team === 'b').length,
+    c: rows.filter((r) => r.team === 'c').length,
+    jimei: rows.filter((r) => r.team === 'jimei').length,
     unassigned: rows.filter((r) => !r.operator?.trim()).length,
   }
 
   const filtered = rows
     .filter((item) => {
-      const grp = rowGroup(item)
-      if (teamFilter && grp !== teamFilter) return false
+      if (teamFilter && item.team !== teamFilter) return false
       if (assignFilter === 'assigned' && !item.operator?.trim()) return false
       if (assignFilter === 'unassigned' && item.operator?.trim()) return false
       if (!term) return true
@@ -153,7 +147,7 @@ export function ProductSalesPrefixes({
             运营组{' '}
             <select
               value={teamFilter}
-              onChange={(event) => setTeamFilter(event.target.value as '' | DisplayGroupKey)}
+              onChange={(event) => setTeamFilter(event.target.value as '' | ProductTeam)}
             >
               <option value="">全部运营组</option>
               <option value="a">A组</option>
@@ -211,7 +205,6 @@ export function ProductSalesPrefixes({
                   </thead>
                   <tbody>
                     {filtered.map((item) => {
-                      const grp = rowGroup(item)
                       const existingTeamOwners = rows
                         .filter(
                           (r) =>
@@ -230,8 +223,8 @@ export function ProductSalesPrefixes({
                           <td className="product-code">{item.prefix}</td>
                           <td>{item.name || <span className="muted">未填品名</span>}</td>
                           <td>
-                            <span className={`sales-team-pill tone-${groupMeta[grp].tone}`}>
-                              {groupMeta[grp].label}
+                            <span className={`sales-team-pill tone-${groupMeta[item.team].tone}`}>
+                              {groupMeta[item.team].label}
                             </span>
                           </td>
                           <td>

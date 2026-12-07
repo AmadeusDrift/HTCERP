@@ -1,13 +1,19 @@
 import { productCode } from '../order-sorting/rules'
 import { abProductName } from '../store-sales/ab-team'
-import { salesSkuOwners } from '../store-sales/assignments'
+import { salesSkuOwners, salesTeamMembers } from '../store-sales/assignments'
 import { cSalesOwner, cSalesOwners, cSalesProductName, jimeiProductName } from '../store-sales/c-team'
 import { type DailySalesReport, skuIsJimei } from '../store-sales/daily'
 import { rankingProductName } from '../store-sales/jit-ranking'
 import { skuIsJit } from '../store-sales/report'
 import { readProductSalesAttributes } from './records'
 import { readSalesProductIdentities } from './sales-identities'
-import { individualSalesOperator, matchSkuTeam, salesSkuTeamPrefixes } from './team-prefixes'
+import {
+  individualSalesOperator,
+  matchSkuTeam,
+  type ProductTeam,
+  productTeamKeys,
+  salesSkuTeamPrefixes,
+} from './team-prefixes'
 
 type Source = 'c' | 'jimei' | 'ab' | 'ranking'
 const nameResolvers = {
@@ -22,7 +28,7 @@ export type PendingSalesProduct = {
   sku: string
   code: string
   seriesKey: string
-  team: 'a' | 'b' | 'c' | 'jimei' | null
+  team: ProductTeam | null
   name: string | null
   units: number
   seenAt: string
@@ -83,7 +89,7 @@ export async function prepareSalesGapWrite(
         !report.productOperatorsBySku?.[sku] &&
         (source === 'c'
           ? !cSalesOwner(sku, cOwners)
-          : skuIsJimei(sku) || !individualSalesOperator(operator))
+          : source === 'jimei' || skuIsJimei(sku) || !individualSalesOperator(operator))
       if (missingName || missingOwner) gaps.push([sku, source, units])
     }
   }
@@ -138,12 +144,17 @@ export async function pendingSalesProducts(
   }
   if (!candidates.size) return []
   const skus = [...candidates.values()].map(({ sku }) => sku)
-  const [attributes, ownerOf, prefixes, cOwners] = await Promise.all([
+  const [attributes, ownerOf, groups, prefixes, cOwners] = await Promise.all([
     readProductSalesAttributes(db, skus),
     salesSkuOwners(db, seller, skus),
+    salesTeamMembers(db),
     salesSkuTeamPrefixes(db, seller),
     cSalesOwners(db),
   ])
+  const teamByAccount = new Map<string, ProductTeam>()
+  for (const teamKey of productTeamKeys) {
+    for (const accountId of groups[teamKey]) teamByAccount.set(accountId, teamKey)
+  }
   const identities = await readSalesProductIdentities(db, seller, skus, attributes)
   cOwners.sort((a, b) => b.prefix.length - a.prefix.length)
   const pending: PendingSalesProduct[] = []
@@ -152,17 +163,33 @@ export async function pendingSalesProducts(
     const identity = identities.get(sku)
     const knownNames = [...sources].map((source) => nameResolvers[source](sku))
     const missingName = !identity?.name && !attr?.name && knownNames.some((name) => !name)
-    const team = matchSkuTeam(sku, prefixes)
+    const prefixTeam = matchSkuTeam(sku, prefixes)
+    const ownerAccountId = ownerOf(sku)
+    const ownerTeam = ownerAccountId ? teamByAccount.get(ownerAccountId) : undefined
+    const resolvedCode = attr?.code || productCode(sku.toUpperCase())
+    const upperSku = sku.toUpperCase()
+    const legacyJimei =
+      skuIsJimei(sku) ||
+      resolvedCode.startsWith('HUJM') ||
+      resolvedCode.startsWith('H4JM') ||
+      upperSku.startsWith('HUJM') ||
+      upperSku.startsWith('H4JM')
+    const entityTeam: PendingSalesProduct['team'] =
+      prefixTeam === 'jimei'
+        ? 'jimei'
+        : skuIsJimei(sku) && (!prefixTeam || prefixTeam === 'c')
+          ? 'jimei'
+          : (prefixTeam ??
+            (ownerTeam === 'c' && legacyJimei ? 'jimei' : ownerTeam) ??
+            (legacyJimei || sources.has('jimei') ? 'jimei' : sources.has('c') ? 'c' : null))
     const missingOwner =
       !attr?.operator &&
-      (skuIsJimei(sku) ||
-        (sources.has('c') || team === 'c' ? !cSalesOwner(sku, cOwners) : !!team || !ownerOf(sku)))
+      (entityTeam === 'c'
+        ? !cSalesOwner(sku, cOwners)
+        : entityTeam === 'jimei'
+          ? ownerTeam !== 'jimei'
+          : !!prefixTeam || !ownerAccountId)
     if (missingName || missingOwner) {
-      const resolvedCode = attr?.code || productCode(sku.toUpperCase())
-      const entityTeam: PendingSalesProduct['team'] =
-        skuIsJimei(sku) || resolvedCode.startsWith('HUJM')
-          ? 'jimei'
-          : (team ?? (sources.has('c') ? 'c' : null))
       pending.push({
         sku,
         units,

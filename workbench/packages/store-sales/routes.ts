@@ -26,6 +26,7 @@ import {
   buildPerformanceWorkbench,
   type PerformanceWorkbenchResponse,
   type WorkbenchEntityFilter,
+  type WorkbenchEntityKey,
   type WorkbenchRangePreset,
   type WorkbenchShopFilter,
 } from './performance-workbench'
@@ -198,6 +199,166 @@ function simulatedPerformanceWorkbench(
   const baseSkus: PerformanceWorkbenchResponse['skuRows'] = [
     {
       shop: 'U2',
+      sku: 'HUA.ST01-WHT-001',
+      asin: 'B0DEMO0005',
+      code: 'HUA.ST01',
+      name: 'A组极简桌面收纳盒',
+      entity: 'a',
+      operator: '林晨',
+      factory: '义乌精选厂',
+      craft: '注塑',
+      material: 'PP环保材质',
+      weightGrams: 310,
+      channel: 'FBA',
+      units: 32,
+      cancelledUnits: 1,
+      salesUsd: 319.68,
+      avgPriceUsd: 9.99,
+      referralFeeUsd: 47.95,
+      fulfillmentFeeUsd: 16,
+      fulfillmentFeeSource: 'default',
+      purchaseUnitCny: 14,
+      freightUnitCny: 4.5,
+      purchaseCostCny: 448,
+      firstLegFreightCny: 144,
+      grossProfitCny: 1121.38,
+      unitProfitCny: 35.04,
+      grossMarginRate: 52.36,
+      costMissing: false,
+      costMonth: yesterday.slice(0, 7),
+      sellableQty: 96,
+      reservedQty: 8,
+      inboundQty: 40,
+      dailyRate14d: 4.2,
+      daysOfSupply: 22.9,
+      stockAlert: 'healthy',
+      firstListedAt: daysBefore(yesterday, 38) + 'T12:00:00.000Z',
+      ageDays: 38,
+      monthlyStorageUsd: 1.68,
+      spark7: [4, 5, 4, 6, 4, 5, 4],
+    },
+    {
+      shop: 'U4',
+      sku: 'HUA.KN08-JIT-002',
+      asin: 'B0DEMO0006',
+      code: 'HUA.KN08',
+      name: 'A组厨房硅胶沥水垫',
+      entity: 'a',
+      operator: '林晨',
+      factory: '义乌精选厂',
+      craft: '模压',
+      material: '食品级硅胶',
+      weightGrams: 195,
+      channel: 'JIT',
+      units: 12,
+      cancelledUnits: 0,
+      salesUsd: 83.88,
+      avgPriceUsd: 6.99,
+      referralFeeUsd: 12.58,
+      fulfillmentFeeUsd: 6,
+      fulfillmentFeeSource: 'default',
+      purchaseUnitCny: null,
+      freightUnitCny: null,
+      purchaseCostCny: null,
+      firstLegFreightCny: null,
+      grossProfitCny: null,
+      unitProfitCny: null,
+      grossMarginRate: null,
+      costMissing: true,
+      costMonth: yesterday.slice(0, 7),
+      sellableQty: 24,
+      reservedQty: 0,
+      inboundQty: 0,
+      dailyRate14d: 1.5,
+      daysOfSupply: 16,
+      stockAlert: 'healthy',
+      firstListedAt: daysBefore(yesterday, 12) + 'T12:00:00.000Z',
+      ageDays: 12,
+      monthlyStorageUsd: 0.45,
+      spark7: [2, 1, 2, 2, 1, 2, 2],
+    },
+    {
+      shop: 'U2',
+      sku: 'HUB.LG12-NVY-001',
+      asin: 'B0DEMO0007',
+      code: 'HUB.LG12',
+      name: 'B组轻量旅行洗漱包',
+      entity: 'b',
+      operator: '周明',
+      factory: '保定箱包厂',
+      craft: '车缝',
+      material: '防泼水尼龙',
+      weightGrams: 260,
+      channel: 'FBA',
+      units: 28,
+      cancelledUnits: 0,
+      salesUsd: 335.72,
+      avgPriceUsd: 11.99,
+      referralFeeUsd: 50.36,
+      fulfillmentFeeUsd: 14,
+      fulfillmentFeeSource: 'default',
+      purchaseUnitCny: 19,
+      freightUnitCny: 5.5,
+      purchaseCostCny: 532,
+      firstLegFreightCny: 154,
+      grossProfitCny: 1132.13,
+      unitProfitCny: 40.43,
+      grossMarginRate: 50.33,
+      costMissing: false,
+      costMonth: yesterday.slice(0, 7),
+      sellableQty: 58,
+      reservedQty: 5,
+      inboundQty: 30,
+      dailyRate14d: 3.6,
+      daysOfSupply: 16.1,
+      stockAlert: 'healthy',
+      firstListedAt: daysBefore(yesterday, 29) + 'T12:00:00.000Z',
+      ageDays: 29,
+      monthlyStorageUsd: 1.24,
+      spark7: [3, 4, 5, 4, 4, 4, 4],
+    },
+    {
+      shop: 'U4',
+      sku: 'HUB.CP05-GRY-003',
+      asin: 'B0DEMO0008',
+      code: 'HUB.CP05',
+      name: 'B组便携保温杯套',
+      entity: 'b',
+      operator: '思涵',
+      factory: '保定箱包厂',
+      craft: '热压',
+      material: '潜水料',
+      weightGrams: 140,
+      channel: 'FBA',
+      units: 16,
+      cancelledUnits: 1,
+      salesUsd: 135.84,
+      avgPriceUsd: 8.49,
+      referralFeeUsd: 20.38,
+      fulfillmentFeeUsd: 8,
+      fulfillmentFeeSource: 'default',
+      purchaseUnitCny: 11.5,
+      freightUnitCny: 3.2,
+      purchaseCostCny: 184,
+      firstLegFreightCny: 51.2,
+      grossProfitCny: 484.81,
+      unitProfitCny: 30.3,
+      grossMarginRate: 53.27,
+      costMissing: false,
+      costMonth: yesterday.slice(0, 7),
+      sellableQty: 19,
+      reservedQty: 2,
+      inboundQty: 0,
+      dailyRate14d: 2.0,
+      daysOfSupply: 9.5,
+      stockAlert: 'safety',
+      firstListedAt: daysBefore(yesterday, 14) + 'T12:00:00.000Z',
+      ageDays: 14,
+      monthlyStorageUsd: 0.52,
+      spark7: [2, 2, 3, 2, 2, 3, 2],
+    },
+    {
+      shop: 'U2',
       sku: 'HUC.TX-BLACK-L-001',
       asin: 'B0DEMO0001',
       code: 'HUC.TX-BLACK',
@@ -357,10 +518,16 @@ function simulatedPerformanceWorkbench(
       spark7: [3, 4, 4, 3, 5, 3, 4],
     },
   ]
-  const allSkus = baseSkus.filter(
-    (r) => (shop === 'all' || r.shop === shop) && (entity === 'all' || r.entity === entity),
-  )
-  const summarizeEntity = (target: 'c' | 'jimei') => {
+  const includeEntity = (target: WorkbenchEntityKey) =>
+    entity === 'all' || (entity === 'c_jimei' ? target === 'c' || target === 'jimei' : target === entity)
+  const entityLabels: Record<WorkbenchEntityKey, string> = {
+    a: 'A 组',
+    b: 'B 组',
+    c: 'C 组',
+    jimei: '集美',
+  }
+  const allSkus = baseSkus.filter((r) => (shop === 'all' || r.shop === shop) && includeEntity(r.entity))
+  const summarizeEntity = (target: WorkbenchEntityKey) => {
     const list = allSkus.filter((r) => r.entity === target)
     const units = list.reduce((s, r) => s + r.units, 0)
     const salesUsd = Number(list.reduce((s, r) => s + r.salesUsd, 0).toFixed(2))
@@ -374,7 +541,7 @@ function simulatedPerformanceWorkbench(
     const jitUnits = list.filter((r) => r.channel === 'JIT').reduce((s, r) => s + r.units, 0)
     return {
       entity: target,
-      label: target === 'c' ? 'C 组' : '集美',
+      label: entityLabels[target],
       units,
       cancelledUnits: list.reduce((s, r) => s + r.cancelledUnits, 0),
       salesUsd,
@@ -402,14 +569,97 @@ function simulatedPerformanceWorkbench(
       zeroSaleInStockCount: 0,
     }
   }
+  const aSummary = summarizeEntity('a')
+  const bSummary = summarizeEntity('b')
   const cSummary = summarizeEntity('c')
   const jimeiSummary = summarizeEntity('jimei')
-  const totalUnits = cSummary.units + jimeiSummary.units
-  const totalSalesUsd = Number((cSummary.salesUsd + jimeiSummary.salesUsd).toFixed(2))
-  const totalProfitCny = Number((cSummary.grossProfitCny + jimeiSummary.grossProfitCny).toFixed(2))
-  const totalCovered = Number(
-    (cSummary.costCoveredSalesUsd + jimeiSummary.costCoveredSalesUsd).toFixed(2),
-  )
+  const allSummaries = [aSummary, bSummary, cSummary, jimeiSummary]
+  const totalUnits = allSummaries.reduce((s, e) => s + e.units, 0)
+  const totalCancelledUnits = allSummaries.reduce((s, e) => s + e.cancelledUnits, 0)
+  const totalSalesUsd = Number(allSummaries.reduce((s, e) => s + e.salesUsd, 0).toFixed(2))
+  const totalProfitCny = Number(allSummaries.reduce((s, e) => s + e.grossProfitCny, 0).toFixed(2))
+  const totalCovered = Number(allSummaries.reduce((s, e) => s + e.costCoveredSalesUsd, 0).toFixed(2))
+  const totalJitUnits = allSummaries.reduce((s, e) => s + e.jitUnits, 0)
+  const operatorBuckets = new Map<
+    string,
+    {
+      operator: string
+      entity: WorkbenchEntityKey
+      units: number
+      salesUsd: number
+      grossProfitCny: number
+      coveredSalesUsd: number
+      missingCostSkuCount: number
+      jitUnits: number
+      skuCount: number
+    }
+  >()
+  for (const r of allSkus) {
+    const key = `${r.entity}::${r.operator}`
+    const op = operatorBuckets.get(key) ?? {
+      operator: r.operator,
+      entity: r.entity,
+      units: 0,
+      salesUsd: 0,
+      grossProfitCny: 0,
+      coveredSalesUsd: 0,
+      missingCostSkuCount: 0,
+      jitUnits: 0,
+      skuCount: 0,
+    }
+    op.skuCount++
+    op.units += r.units
+    op.salesUsd = Number((op.salesUsd + r.salesUsd).toFixed(2))
+    if (r.channel === 'JIT') op.jitUnits += r.units
+    if (r.grossProfitCny !== null) {
+      op.grossProfitCny = Number((op.grossProfitCny + r.grossProfitCny).toFixed(2))
+      op.coveredSalesUsd = Number((op.coveredSalesUsd + r.salesUsd).toFixed(2))
+    } else if (r.costMissing) {
+      op.missingCostSkuCount++
+    }
+    operatorBuckets.set(key, op)
+  }
+  const simOperators = [...operatorBuckets.values()]
+    .map((op) => ({
+      operator: op.operator,
+      entity: op.entity,
+      units: op.units,
+      salesUsd: op.salesUsd,
+      grossProfitCny: op.grossProfitCny,
+      grossMarginRate: op.coveredSalesUsd
+        ? Number(((op.grossProfitCny / (op.coveredSalesUsd * 6.7)) * 100).toFixed(2))
+        : null,
+      missingCostSkuCount: op.missingCostSkuCount,
+      jitUnits: op.jitUnits,
+      skuCount: op.skuCount,
+    }))
+    .sort((a, b) => b.salesUsd - a.salesUsd || b.units - a.units)
+  const buildSimMonthly = (
+    month: string,
+    raw: Record<WorkbenchEntityKey, { units: number; salesUsd: number }>,
+  ) => {
+    const aUnits = includeEntity('a') ? raw.a.units : 0
+    const aSalesUsd = includeEntity('a') ? raw.a.salesUsd : 0
+    const bUnits = includeEntity('b') ? raw.b.units : 0
+    const bSalesUsd = includeEntity('b') ? raw.b.salesUsd : 0
+    const cUnits = includeEntity('c') ? raw.c.units : 0
+    const cSalesUsd = includeEntity('c') ? raw.c.salesUsd : 0
+    const jimeiUnits = includeEntity('jimei') ? raw.jimei.units : 0
+    const jimeiSalesUsd = includeEntity('jimei') ? raw.jimei.salesUsd : 0
+    return {
+      month,
+      aUnits,
+      aSalesUsd,
+      bUnits,
+      bSalesUsd,
+      cUnits,
+      cSalesUsd,
+      jimeiUnits,
+      jimeiSalesUsd,
+      totalUnits: aUnits + bUnits + cUnits + jimeiUnits,
+      totalSalesUsd: Number((aSalesUsd + bSalesUsd + cSalesUsd + jimeiSalesUsd).toFixed(2)),
+    }
+  }
   return {
     generatedAt: new Date().toISOString(),
     yesterday,
@@ -466,7 +716,7 @@ function simulatedPerformanceWorkbench(
     ],
     totals: {
       units: totalUnits,
-      cancelledUnits: cSummary.cancelledUnits + jimeiSummary.cancelledUnits,
+      cancelledUnits: totalCancelledUnits,
       salesUsd: totalSalesUsd,
       salesCny: Number((totalSalesUsd * 6.7).toFixed(2)),
       avgPriceUsd: totalUnits ? Number((totalSalesUsd / totalUnits).toFixed(2)) : null,
@@ -475,25 +725,21 @@ function simulatedPerformanceWorkbench(
         ? Number(((totalProfitCny / (totalCovered * 6.7)) * 100).toFixed(2))
         : null,
       costCoveredSalesUsd: totalCovered,
-      missingCostSkuCount: cSummary.missingCostSkuCount + jimeiSummary.missingCostSkuCount,
-      missingCostUnits: cSummary.missingCostUnits + jimeiSummary.missingCostUnits,
+      missingCostSkuCount: allSummaries.reduce((s, e) => s + e.missingCostSkuCount, 0),
+      missingCostUnits: allSummaries.reduce((s, e) => s + e.missingCostUnits, 0),
       missingCostSalesUsd: Number(
         allSkus
           .filter((r) => r.costMissing)
           .reduce((s, r) => s + r.salesUsd, 0)
           .toFixed(2),
       ),
-      jitUnits: cSummary.jitUnits + jimeiSummary.jitUnits,
-      jitShare: totalUnits
-        ? Number((((cSummary.jitUnits + jimeiSummary.jitUnits) / totalUnits) * 100).toFixed(2))
-        : 0,
-      sellableQty: cSummary.sellableQty + jimeiSummary.sellableQty,
-      inboundQty: cSummary.inboundQty + jimeiSummary.inboundQty,
-      reservedQty: cSummary.reservedQty + jimeiSummary.reservedQty,
-      inventoryValueCny: Number(
-        (cSummary.inventoryValueCny + jimeiSummary.inventoryValueCny).toFixed(2),
-      ),
-      activeSkuCount: cSummary.activeSkuCount + jimeiSummary.activeSkuCount,
+      jitUnits: totalJitUnits,
+      jitShare: totalUnits ? Number(((totalJitUnits / totalUnits) * 100).toFixed(2)) : 0,
+      sellableQty: allSummaries.reduce((s, e) => s + e.sellableQty, 0),
+      inboundQty: allSummaries.reduce((s, e) => s + e.inboundQty, 0),
+      reservedQty: allSummaries.reduce((s, e) => s + e.reservedQty, 0),
+      inventoryValueCny: Number(allSummaries.reduce((s, e) => s + e.inventoryValueCny, 0).toFixed(2)),
+      activeSkuCount: allSummaries.reduce((s, e) => s + e.activeSkuCount, 0),
       zeroSaleInStockCount: 0,
       alertCounts: {
         stockout: allSkus.filter((r) => r.stockAlert === 'stockout').length,
@@ -502,23 +748,29 @@ function simulatedPerformanceWorkbench(
         overstock: allSkus.filter((r) => r.stockAlert === 'overstock').length,
       },
     },
-    entities: { c: cSummary, jimei: jimeiSummary },
+    entities: { a: aSummary, b: bSummary, c: cSummary, jimei: jimeiSummary },
     dailyTrend: Array.from({ length: Math.min(days, 14) }, (_, idx) => {
       const d = daysBefore(yesterday, Math.min(days, 14) - 1 - idx)
-      const cUnits = entity === 'jimei' ? 0 : 8 + ((idx * 3 + 1) % 7)
-      const jUnits = entity === 'c' ? 0 : 3 + ((idx * 2 + 1) % 4)
+      const aUnits = includeEntity('a') ? 6 + ((idx * 2 + 2) % 5) : 0
+      const bUnits = includeEntity('b') ? 5 + ((idx * 3 + 2) % 6) : 0
+      const cUnits = includeEntity('c') ? 8 + ((idx * 3 + 1) % 7) : 0
+      const jUnits = includeEntity('jimei') ? 3 + ((idx * 2 + 1) % 4) : 0
+      const aUsd = Number((aUnits * (9.4 + (idx % 3) * 0.35)).toFixed(2))
+      const bUsd = Number((bUnits * (10.8 + (idx % 2) * 0.5)).toFixed(2))
       const cUsd = Number((cUnits * (10.1 + (idx % 3) * 0.45)).toFixed(2))
       const jUsd = Number((jUnits * (7.99 + (idx % 2) * 0.4)).toFixed(2))
+      const aProfit = Number((aUsd * 2.45).toFixed(2))
+      const bProfit = Number((bUsd * 2.6).toFixed(2))
       const cProfit = Number((cUsd * 2.15).toFixed(2))
       const jProfit = Number((jUsd * 2.85).toFixed(2))
-      const totalUnitsDay = cUnits + jUnits
-      const totalUsdDay = Number((cUsd + jUsd).toFixed(2))
-      const totalProfitDay = Number((cProfit + jProfit).toFixed(2))
-      const jitUnitsDay = jUnits + Math.round(cUnits * 0.22)
+      const totalUnitsDay = aUnits + bUnits + cUnits + jUnits
+      const totalUsdDay = Number((aUsd + bUsd + cUsd + jUsd).toFixed(2))
+      const totalProfitDay = Number((aProfit + bProfit + cProfit + jProfit).toFixed(2))
+      const jitUnitsDay = jUnits + Math.round(cUnits * 0.22) + Math.round(aUnits * 0.25)
       const fbaUnitsDay = Math.max(0, totalUnitsDay - jitUnitsDay)
-      const jitUsdDay = Number((jUsd + cUsd * 0.2).toFixed(2))
+      const jitUsdDay = Number((jUsd + cUsd * 0.2 + aUsd * 0.2).toFixed(2))
       const fbaUsdDay = Number(Math.max(0, totalUsdDay - jitUsdDay).toFixed(2))
-      const jitProfitDay = Number((jProfit + cProfit * 0.16).toFixed(2))
+      const jitProfitDay = Number((jProfit + cProfit * 0.16 + aProfit * 0.14).toFixed(2))
       const fbaProfitDay = Number(Math.max(0, totalProfitDay - jitProfitDay).toFixed(2))
       const u2UnitsDay =
         shop === 'U4' ? 0 : shop === 'U2' ? totalUnitsDay : Math.round(totalUnitsDay * 0.72)
@@ -532,6 +784,12 @@ function simulatedPerformanceWorkbench(
         shop === 'U2' ? 0 : Number(Math.max(0, totalProfitDay - u2ProfitDay).toFixed(2))
       return {
         date: d,
+        aUnits,
+        aSalesUsd: aUsd,
+        aProfitCny: aProfit,
+        bUnits,
+        bSalesUsd: bUsd,
+        bProfitCny: bProfit,
         cUnits,
         cSalesUsd: cUsd,
         cProfitCny: cProfit,
@@ -555,49 +813,7 @@ function simulatedPerformanceWorkbench(
         totalProfitCny: totalProfitDay,
       }
     }),
-    operators: [
-      ...(entity !== 'jimei'
-        ? [
-            {
-              operator: '家宇',
-              entity: 'c' as const,
-              units: 52,
-              salesUsd: 453.48,
-              grossProfitCny: 868.73,
-              grossMarginRate: 37.95,
-              missingCostSkuCount: 1,
-              jitUnits: 14,
-              skuCount: 2,
-            },
-            {
-              operator: '凯歌',
-              entity: 'c' as const,
-              units: 19,
-              salesUsd: 284.81,
-              grossProfitCny: 635.99,
-              grossMarginRate: 33.33,
-              missingCostSkuCount: 0,
-              jitUnits: 0,
-              skuCount: 1,
-            },
-          ]
-        : []),
-      ...(entity !== 'c'
-        ? [
-            {
-              operator: '集美',
-              entity: 'jimei' as const,
-              units: 26,
-              salesUsd: 207.74,
-              grossProfitCny: 693,
-              grossMarginRate: 49.79,
-              missingCostSkuCount: 0,
-              jitUnits: 26,
-              skuCount: 1,
-            },
-          ]
-        : []),
-    ],
+    operators: simOperators,
     productGroups: allSkus.map((r) => ({
       code: r.code,
       name: r.name,
@@ -653,26 +869,24 @@ function simulatedPerformanceWorkbench(
         sellableQty: r.sellableQty,
       })),
     monthlyReview: [
-      {
-        month: '2026-10',
-        cUnits: 215,
-        cSalesUsd: 2380,
-        jimeiUnits: 92,
-        jimeiSalesUsd: 735,
-        totalUnits: 307,
-        totalSalesUsd: 3115,
-      },
-      {
-        month: '2026-11',
-        cUnits: 284,
-        cSalesUsd: 3190,
-        jimeiUnits: 118,
-        jimeiSalesUsd: 942,
-        totalUnits: 402,
-        totalSalesUsd: 4132,
-      },
+      buildSimMonthly('2026-10', {
+        a: { units: 168, salesUsd: 1620 },
+        b: { units: 142, salesUsd: 1560 },
+        c: { units: 215, salesUsd: 2380 },
+        jimei: { units: 92, salesUsd: 735 },
+      }),
+      buildSimMonthly('2026-11', {
+        a: { units: 194, salesUsd: 1890 },
+        b: { units: 176, salesUsd: 1940 },
+        c: { units: 284, salesUsd: 3190 },
+        jimei: { units: 118, salesUsd: 942 },
+      }),
       {
         month: '2026-12',
+        aUnits: aSummary.units,
+        aSalesUsd: aSummary.salesUsd,
+        bUnits: bSummary.units,
+        bSalesUsd: bSummary.salesUsd,
         cUnits: cSummary.units,
         cSalesUsd: cSummary.salesUsd,
         jimeiUnits: jimeiSummary.units,
@@ -686,7 +900,10 @@ function simulatedPerformanceWorkbench(
 
 storeSalesRoutes.get('/performance/workbench', async (c) => {
   const shop = z.enum(['all', 'U2', 'U4']).catch('all').parse(c.req.query('shop'))
-  const entity = z.enum(['all', 'c', 'jimei']).catch('all').parse(c.req.query('entity'))
+  const entity = z
+    .enum(['all', 'c_jimei', 'a', 'b', 'c', 'jimei'])
+    .catch('all')
+    .parse(c.req.query('entity'))
   const range = z
     .enum(['yesterday', '7d', '14d', '30d', 'custom'])
     .catch('7d')

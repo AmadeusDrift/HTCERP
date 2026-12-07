@@ -38,6 +38,7 @@ import { isCGroupProduct, isSkuInProductCode } from '../../../packages/product-d
 import {
   individualSalesOperator,
   matchSkuTeam,
+  type ProductTeam,
   type ProductTeamOwners,
   type SalesSkuTeamChange,
   type SkuTeamPrefix,
@@ -341,7 +342,14 @@ function isRowJimei(row: AttributeRow) {
   const sku = String(row[3] ?? '')
     .trim()
     .toUpperCase()
-  return code.startsWith('HUJM') || /J1T/i.test(code) || /J1T/i.test(sku)
+  return (
+    code.startsWith('HUJM') ||
+    code.startsWith('H4JM') ||
+    sku.startsWith('HUJM') ||
+    sku.startsWith('H4JM') ||
+    /J1T/i.test(code) ||
+    /J1T/i.test(sku)
+  )
 }
 
 type ProductRowEntry = {
@@ -893,7 +901,9 @@ export function ProductDataPage() {
     )
   }
 
-  function displayTeam(row: AttributeRow): 'a' | 'b' | 'c' | 'jimei' | undefined {
+  function displayTeam(row: AttributeRow): ProductTeam | undefined {
+    const assigned = assignedTeam(row)
+    if (assigned) return assigned
     if (isRowJimei(row)) return 'jimei'
     const code = String(row[2] ?? '')
       .trim()
@@ -901,7 +911,7 @@ export function ProductDataPage() {
     const group = String(row[0] ?? '')
       .trim()
       .toUpperCase()
-    return assignedTeam(row) ?? (isCGroupProduct(code, group) ? 'c' : undefined)
+    return isCGroupProduct(code, group) ? 'c' : undefined
   }
 
   const products = useMemo<ProductRowEntry[]>(
@@ -930,8 +940,7 @@ export function ProductDataPage() {
         const existing = salesRows.get(prefix)
         salesRows.set(prefix, {
           prefix,
-          team: team === 'jimei' ? 'c' : team,
-          isJimei: team === 'jimei',
+          team,
           name: existing?.name || String(detail[4] ?? '').trim(),
           operator: existing?.operator || productOperator(detail),
           matchedCount: (existing?.matchedCount ?? 0) + 1,
@@ -951,7 +960,6 @@ export function ProductDataPage() {
         ).length
         salesRows.set(item.prefix, {
           ...item,
-          isJimei: item.prefix.toUpperCase().startsWith('HUJM') || /J1T/i.test(item.prefix),
           matchedCount,
           rowIndex: null,
         })
@@ -1298,12 +1306,8 @@ export function ProductDataPage() {
       }
 
       if (col.index === 'sales-team') {
-        return team === 'jimei' ? (
-          <StatusBadge tone="teal" dot>
-            集美
-          </StatusBadge>
-        ) : team ? (
-          <StatusBadge tone={team === 'c' ? 'info' : 'neutral'} dot>
+        return team ? (
+          <StatusBadge tone={team === 'jimei' ? 'teal' : team === 'c' ? 'info' : 'neutral'} dot>
             {skuTeamNames[team]}
           </StatusBadge>
         ) : (

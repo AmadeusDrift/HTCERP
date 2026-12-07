@@ -1,13 +1,13 @@
 import { marketplace } from '../weekly-feedback/model'
 import { feedbackOwnerRules, matchFeedbackOwner } from '../weekly-feedback/owner-rules'
-import type { DailySalesGroups } from './daily'
+import type { DailySalesGroups, DailySalesTeam } from './daily'
 
 export async function salesTeamMembers(db: D1Database) {
   const { results } = await db
     .prepare(`SELECT t.team,t.account_id FROM daily_sales_team_members t
       JOIN accounts a ON a.id=t.account_id WHERE a.active=1 AND a.role IN ('operator','admin')`)
-    .all<{ team: keyof DailySalesGroups; account_id: string }>()
-  const groups: DailySalesGroups = { a: [], b: [], c: [] }
+    .all<{ team: DailySalesTeam; account_id: string }>()
+  const groups: DailySalesGroups = { a: [], b: [], c: [], jimei: [] }
   for (const row of results) groups[row.team].push(row.account_id)
   return groups
 }

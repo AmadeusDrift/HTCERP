@@ -92,15 +92,17 @@ async function readCachedSalesTotals(
     return null
   const c = snapshot.c?.units
   const jimei = snapshot.jimei.units
+  const jimeiJit = snapshot.teamJit?.jimei?.units ?? 0
   const cSpecialtyUnits =
-    typeof c === 'number' &&
-    Number.isSafeInteger(c) &&
-    c >= 0 &&
+    (c === undefined || c === null || (Number.isSafeInteger(c) && c >= 0)) &&
     Number.isSafeInteger(jimei) &&
     jimei >= 0 &&
-    jimei <= snapshot.jit.units &&
-    c + jimei <= snapshot.haul.units
-      ? c + jimei
+    Number.isSafeInteger(jimeiJit) &&
+    jimeiJit >= 0 &&
+    jimeiJit <= snapshot.jit.units &&
+    (typeof c === 'number' || jimei > 0) &&
+    (c ?? 0) + jimei <= snapshot.haul.units
+      ? (c ?? 0) + jimei
       : null
   return { haul: snapshot.haul, jit: snapshot.jit, cSpecialtyUnits }
 }
@@ -121,7 +123,8 @@ async function syncedSalesTotals(
     return {
       haul: snapshot?.haul ?? value.haul,
       jit: snapshot?.jit ?? value.jit,
-      cSpecialtyUnits: value.c ? value.c.units + value.jimei.units : null,
+      cSpecialtyUnits:
+        value.c || value.jimei.units > 0 ? (value.c?.units ?? 0) + value.jimei.units : null,
     }
   }
   return {
@@ -271,7 +274,7 @@ export async function dailySalesWorkflow(
             .catch(() => null)
         : null
     report = await step.do(slot ? 'save-cumulative-sales' : 'save-daily-sales', async () => {
-      const { value, ownerOf, teamPrefixes } = await aggregateSyncedSales(
+      const { value, ownerOf, groups, teamPrefixes } = await aggregateSyncedSales(
         db,
         seller,
         reportDate,
@@ -283,11 +286,17 @@ export async function dailySalesWorkflow(
           sku?.trim() && units ? [[sku, units]] : [],
         )
       }
-      if (value.jitSkuUnits?.length || value.abSkuUnits?.length || value.allSkuUnits?.length) {
+      let usernames = new Map<string, string>()
+      if (
+        value.jitSkuUnits?.length ||
+        value.abSkuUnits?.length ||
+        value.allSkuUnits?.length ||
+        value.jimeiSkuUnits?.length
+      ) {
         const { results: accounts } = await db
           .prepare("SELECT id,username FROM accounts WHERE active=1 AND role IN ('operator','admin')")
           .all<{ id: string; username: string }>()
-        const usernames = new Map(accounts.map(({ id: accountId, username }) => [accountId, username]))
+        usernames = new Map(accounts.map(({ id: accountId, username }) => [accountId, username]))
         const withOperator = ([sku, units]: [string, number, (string | null)?]): [
           string,
           number,
@@ -321,6 +330,17 @@ export async function dailySalesWorkflow(
           for (const [sku] of value.cSkuUnits) {
             const owner = operators.get(sku) ?? cSalesOwner(sku, ownerRules)
             if (owner) operators.set(sku, owner)
+          }
+        }
+        if (value.jimeiSkuUnits?.length && groups.jimei.length) {
+          const jimeiAccounts = new Set(groups.jimei)
+          for (const [sku] of value.jimeiSkuUnits) {
+            if (operators.has(sku)) continue
+            const ownerAccountId = ownerOf(sku)
+            if (ownerAccountId && jimeiAccounts.has(ownerAccountId)) {
+              const ownerName = usernames.get(ownerAccountId)
+              if (ownerName) operators.set(sku, ownerName)
+            }
           }
         }
         if (names.length) value.productNamesBySku = Object.fromEntries(names)

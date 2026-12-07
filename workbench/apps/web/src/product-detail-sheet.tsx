@@ -5,7 +5,7 @@ import type { AttributeRow } from '../../../packages/order-sorting/rules'
 import type { ProductFactory } from '../../../packages/product-data/factory'
 import { productWeightColumn } from '../../../packages/product-data/measurements'
 import type { ProductSkuIdentity } from '../../../packages/product-data/sales-identities'
-import { skuTeamNames } from '../../../packages/product-data/team-prefixes'
+import { type ProductTeam, skuTeamNames } from '../../../packages/product-data/team-prefixes'
 import { Button, Sheet, StatusBadge, Tabs, Tooltip } from './components/ui'
 import type { ProductMonthlyCost } from './product-monthly-cost'
 import { useData } from './ui'
@@ -32,7 +32,7 @@ export function ProductDetailSheet({
   open: boolean
   row: AttributeRow | null
   code: string
-  team?: 'a' | 'b' | 'c' | 'jimei'
+  team?: ProductTeam
   operator?: string
   factory?: ProductFactory | null
   rule?: FulfillmentRule
@@ -101,12 +101,8 @@ export function ProductDetailSheet({
           <Tooltip content="结构化产品主数据稳定标识">
             <StatusBadge tone="neutral">prod:{code || '—'}</StatusBadge>
           </Tooltip>
-          {team === 'jimei' ? (
-            <StatusBadge tone="teal" dot>
-              集美
-            </StatusBadge>
-          ) : team ? (
-            <StatusBadge tone={team === 'c' ? 'info' : 'neutral'} dot>
+          {team ? (
+            <StatusBadge tone={team === 'jimei' ? 'teal' : team === 'c' ? 'info' : 'neutral'} dot>
               {skuTeamNames[team]}
             </StatusBadge>
           ) : null}

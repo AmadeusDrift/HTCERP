@@ -200,12 +200,14 @@ export function buildFulfillmentRows(
     }
     const team = matchSkuTeam(sku, teams)
     const c =
+      team !== 'jimei' &&
       !upper.startsWith('HUJM') &&
+      !upper.startsWith('H4JM') &&
       Boolean(
         hasIndependentCGroupSorting(upper) ||
           /^HUC(?:-|$)/i.test(String(attribute?.[0] ?? '')) ||
           team === 'c' ||
-          (!team && upper.startsWith('HUC')),
+          (!team && (upper.startsWith('HUC') || upper.startsWith('H4C'))),
       )
     const factory = rule?.factory ?? null
     const craft = rule?.craft ?? null

@@ -85,7 +85,9 @@
 
 .perf-seg {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
+  max-width: 100%;
   margin: 0;
   padding: 2px;
   border: 1px solid var(--line);
@@ -282,25 +284,46 @@
   color: #5b21b6;
 }
 
-/* Layer 2: C-Group vs Jimei Split */
+/* Layer 2: 4 Peer Teams Split */
 .perf-entity-split {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
 }
 
 .perf-entity-card {
   display: grid;
+  align-content: start;
   gap: 10px;
-  padding: 12px 14px;
+  min-width: 0;
+  padding: 12px 13px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: #fff;
+  transition:
+    border-color 140ms ease,
+    background 140ms ease,
+    opacity 140ms ease;
+}
+
+.perf-entity-card.is-muted {
+  opacity: 0.62;
+  background: #fafbfc;
 }
 
 .perf-entity-card.is-selected {
   border-color: var(--accent);
   background: #fbfdff;
+}
+
+.perf-entity-card.tone-a.is-selected {
+  border-color: #625fa3;
+  background: #fafaff;
+}
+
+.perf-entity-card.tone-b.is-selected {
+  border-color: #35859e;
+  background: #f7fbfd;
 }
 
 .perf-entity-card.tone-jimei.is-selected {
@@ -310,32 +333,46 @@
 
 .perf-entity-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
+  min-width: 0;
 }
 
 .perf-entity-title {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
+  min-width: 0;
 }
 
 .perf-entity-title strong {
-  font-size: 15px;
+  font-size: 14px;
+  white-space: nowrap;
 }
 
 .perf-entity-share {
   font-size: 12px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .entity-dot {
   display: inline-block;
+  flex: none;
   width: 8px;
   height: 8px;
   border-radius: 2px;
+}
+
+.entity-dot.tone-a {
+  background: #625fa3;
+}
+
+.entity-dot.tone-b {
+  background: #35859e;
 }
 
 .entity-dot.tone-c {
@@ -347,31 +384,37 @@
 }
 
 .perf-entity-focus {
-  min-height: 26px;
-  padding: 2px 9px;
-  font-size: 12px;
+  min-height: 24px;
+  padding: 2px 8px;
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .perf-entity-metrics {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
 }
 
 .perf-entity-metrics > div {
   display: grid;
   gap: 2px;
+  min-width: 0;
 }
 
 .perf-entity-metrics span {
   font-size: 11px;
   color: var(--muted);
+  white-space: nowrap;
 }
 
 .perf-entity-metrics strong {
   font-size: 14px;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .perf-entity-foot {
@@ -641,6 +684,14 @@
   border-radius: 999px;
 }
 
+.perf-op-bar span.tone-a {
+  background: #625fa3;
+}
+
+.perf-op-bar span.tone-b {
+  background: #35859e;
+}
+
 .perf-op-bar span.tone-c {
   background: #3b6ea0;
 }
@@ -807,6 +858,16 @@
   font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
+}
+
+.perf-entity-badge.tone-a {
+  background: #efeffa;
+  color: #3f3d7a;
+}
+
+.perf-entity-badge.tone-b {
+  background: #e7f4f8;
+  color: #21596b;
 }
 
 .perf-entity-badge.tone-c {
@@ -1122,25 +1183,42 @@
   .perf-kpi-tile {
     border-bottom: 1px solid var(--line);
   }
+  .perf-entity-split {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .perf-entity-metrics {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
 @media (max-width: 900px) {
-  .perf-entity-split,
   .perf-analytics-grid,
   .perf-growth-grid,
   .perf-detail-drawer {
     grid-template-columns: 1fr;
+  }
+  .perf-entity-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .perf-settings-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
+@media (max-width: 680px) {
+  .perf-entity-split {
+    grid-template-columns: 1fr;
+  }
+  .perf-entity-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 560px) {
   .perf-kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .perf-entity-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .perf-settings-grid {

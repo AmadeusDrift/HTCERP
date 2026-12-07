@@ -70,7 +70,7 @@ function liveReport(): StoreSales & { sync: NonNullable<StoreSales['sync']> } {
 }
 
 function workbenchReport(): PerformanceWorkbenchResponse {
-  const summary = (entity: 'c' | 'jimei', label: string) => ({
+  const summary = (entity: 'a' | 'b' | 'c' | 'jimei', label: string) => ({
     entity,
     label,
     units: entity === 'c' ? 12 : 0,
@@ -159,6 +159,8 @@ function workbenchReport(): PerformanceWorkbenchResponse {
       alertCounts: { stockout: 0, urgent: 0, safety: 0, overstock: 0 },
     },
     entities: {
+      a: summary('a', 'A 组'),
+      b: summary('b', 'B 组'),
       c: summary('c', 'C组'),
       jimei: summary('jimei', '集美'),
     },

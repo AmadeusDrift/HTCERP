@@ -3,11 +3,13 @@ import { PublicError } from '../contracts/errors'
 import { marketplace } from '../weekly-feedback/model'
 import { deriveU4SkuPattern, resolveInheritedU2Seller } from '../weekly-feedback/owner-rules'
 
-export type SkuTeamPrefix = { prefix: string; team: 'a' | 'b' | 'c' }
-export type SalesSkuTeamChange = SkuTeamPrefix & { previousTeam?: SkuTeamPrefix['team'] }
-export type ProductTeamOwners = Record<SkuTeamPrefix['team'], string[]>
-export type ProductOwnerAccount = { id: string; username: string; team: SkuTeamPrefix['team'] | null }
-export const skuTeamNames = { a: 'A组', b: 'B组', c: 'C组' } as const
+export const productTeamKeys = ['a', 'b', 'c', 'jimei'] as const
+export type ProductTeam = (typeof productTeamKeys)[number]
+export type SkuTeamPrefix = { prefix: string; team: ProductTeam }
+export type SalesSkuTeamChange = SkuTeamPrefix & { previousTeam?: ProductTeam }
+export type ProductTeamOwners = Record<ProductTeam, string[]>
+export type ProductOwnerAccount = { id: string; username: string; team: ProductTeam | null }
+export const skuTeamNames = { a: 'A组', b: 'B组', c: 'C组', jimei: '集美' } as const
 
 export function individualSalesOperator(operator: string | null | undefined) {
   const name = operator?.replace(/\s+/g, ' ').trim()
@@ -53,8 +55,8 @@ export async function productTeamOwners(db: D1Database): Promise<ProductTeamOwne
     .prepare(`SELECT t.team, a.username AS name FROM daily_sales_team_members t
     JOIN accounts a ON a.id=t.account_id WHERE a.active=1 AND a.role IN ('operator','admin')
     UNION SELECT 'c', owner_name FROM c_team_sales_product_owners ORDER BY name`)
-    .all<{ team: SkuTeamPrefix['team']; name: string }>()
-  const owners: ProductTeamOwners = { a: [], b: [], c: [] }
+    .all<{ team: ProductTeam; name: string }>()
+  const owners: ProductTeamOwners = { a: [], b: [], c: [], jimei: [] }
   for (const { team, name } of results) owners[team].push(name)
   return owners
 }
@@ -70,7 +72,7 @@ export async function productOwnerAccounts(db: D1Database) {
 
 export async function saveProductOwnerAccount(db: D1Database, input: unknown) {
   const parsed = z
-    .object({ accountId: z.string().min(1).max(120), team: z.enum(['a', 'b', 'c']) })
+    .object({ accountId: z.string().min(1).max(120), team: z.enum(productTeamKeys) })
     .strict()
     .safeParse(input)
   if (!parsed.success) throw new PublicError('INVALID_INPUT', '请选择运营账号和运营组。', 400)
@@ -93,8 +95,8 @@ const salesPrefixSchema = z.object({
     .max(120)
     .regex(/^[A-Z0-9._-]+$/i)
     .transform((value) => value.toUpperCase()),
-  team: z.enum(['a', 'b', 'c']),
-  previousTeam: z.enum(['a', 'b', 'c']).optional(),
+  team: z.enum(productTeamKeys),
+  previousTeam: z.enum(productTeamKeys).optional(),
 })
 
 export function prepareSalesSkuTeamChange(db: D1Database, seller: string, input: unknown) {
