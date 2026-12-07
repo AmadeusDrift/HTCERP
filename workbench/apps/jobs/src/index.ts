@@ -86,9 +86,12 @@ import {
   haulHistoryArchiveWorkflow,
 } from '../../../packages/store-sales/history-archive'
 import {
+  inventoryExportMergeWorkflow,
   inventoryReportWorkflow,
+  isU2InventoryMergeWorkflow,
   isU2InventoryReportWorkflow,
   prepareCachedRollingInventory,
+  scheduleInventoryExportMerge,
   scheduleRollingInventory,
 } from '../../../packages/store-sales/inventory-refresh'
 import {
@@ -134,6 +137,7 @@ export class ResearchWorkflow extends WorkflowEntrypoint<OpsBindings, WorkflowIn
     if (id.startsWith(dispatchWorkflowPrefix))
       return fulfillmentDispatchWorkflow(this.env, step, id.slice(dispatchWorkflowPrefix.length))
     if (isU2InventoryReportWorkflow(id)) return inventoryReportWorkflow(this.env, step, id)
+    if (isU2InventoryMergeWorkflow(id)) return inventoryExportMergeWorkflow(this.env, step, id)
     if (id.startsWith(shirtPriceBatchPrefix)) return shirtPriceBatchWorkflow(this.env, step, id)
     if (id.startsWith('inventory-delta-assess-')) return assessInventoryDelta(this.env, step)
     if (id.startsWith('inventory-delta-')) return inventoryDeltaWorkflow(this.env, id, step)
@@ -361,6 +365,7 @@ export default {
       ctx.waitUntil(scheduleTkSalesTick(env, event.scheduledTime).catch(() => null))
       ctx.waitUntil(scheduleRollingInventory(env, event.scheduledTime))
       ctx.waitUntil(prepareCachedRollingInventory(env))
+      ctx.waitUntil(scheduleInventoryExportMerge(env, event.scheduledTime))
       ctx.waitUntil(prepareCachedInventory(env))
       ctx.waitUntil(scheduleCaptainPage(env, event.scheduledTime))
       ctx.waitUntil(

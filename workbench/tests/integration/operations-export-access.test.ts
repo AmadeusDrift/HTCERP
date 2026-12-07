@@ -196,3 +196,142 @@ it('filters archived U2 input and never returns its previous unfiltered CSV', as
     sourceIdentity.seller = 'self'
   }
 })
+
+it('serves pre-compressed gzip, HEAD probes, byte ranges, and prefers newer merged U2 exports', async () => {
+  const app = new Hono<AppEnv>()
+  app.use('*', async (c, next) => {
+    c.set('actor', {
+      id: 'actor',
+      role: 'operator',
+      username: 'test',
+      email: 'test@example.com',
+      local: true,
+      position: null,
+    })
+    await next()
+  })
+  app.route('/exports', exportRoutes)
+
+  const baseCreated = '2026-12-07T00:00:00.000Z'
+  const mergedThrough = '2026-12-07T02:45:00.000Z'
+  const builtAt = '2026-12-07T02:46:00.000Z'
+  const csvKey = 'inventory-daily-export/run-1/merged-1796611500000-low-cost.csv'
+  const gzKey = csvKey + '.gz'
+  const mergedCsv = '\ufeff' + csvRow(inventoryColumns) + csvRow(inventoryColumns.map(() => 'v'))
+  const csvBytes = new TextEncoder().encode(mergedCsv)
+  const gzBytes = new Uint8Array(
+    await new Response(
+      new Response(csvBytes).body!.pipeThrough(new CompressionStream('gzip')),
+    ).arrayBuffer(),
+  )
+  const objects = new Map<string, { bytes: Uint8Array; etag: string }>([
+    [csvKey, { bytes: csvBytes, etag: '"etag-csv"' }],
+    [gzKey, { bytes: gzBytes, etag: '"etag-gz"' }],
+  ])
+
+  const env = {
+    DB: {
+      prepare: (sql: string) => ({
+        bind: () => ({
+          all: async () => ({
+            results: [{ id: 'run-1', inventory_source_at: baseCreated }],
+          }),
+          first: async () => {
+            if (sql.includes('u2_inventory_merged_exports'))
+              return {
+                base_run_id: 'run-1',
+                base_report_created_at: baseCreated,
+                delta_through_at: mergedThrough,
+                applied_skus: 128,
+                csv_key: csvKey,
+                csv_size: csvBytes.byteLength,
+                gz_key: gzKey,
+                gz_size: gzBytes.byteLength,
+                built_at: builtAt,
+              }
+            if (sql.includes('s.title')) return 'U2'
+            return null
+          },
+        }),
+      }),
+    },
+    ARCHIVE: {
+      head: async (key: string) => {
+        const obj = objects.get(key)
+        return obj
+          ? { size: obj.bytes.byteLength, uploaded: new Date(builtAt), httpEtag: obj.etag }
+          : null
+      },
+      get: async (key: string, options?: { range?: { offset: number; length: number } }) => {
+        const obj = objects.get(key)
+        if (!obj) return null
+        const slice = options?.range
+          ? obj.bytes.subarray(options.range.offset, options.range.offset + options.range.length)
+          : obj.bytes
+        return {
+          body: new Response(slice as BodyInit).body,
+          size: slice.byteLength,
+          httpEtag: obj.etag,
+        }
+      },
+    },
+  }
+
+  sourceIdentity.seller = 'A39SUWL7QNLD9M'
+  try {
+    const status = await app.request('/exports/status', {}, env)
+    expect(await status.json()).toMatchObject({
+      snapshot: mergedThrough,
+      inventoryReportCreatedAt: baseCreated,
+      inventoryMergedThrough: mergedThrough,
+      inventoryMergedSkus: 128,
+      size: csvBytes.byteLength,
+      inventoryGzipSize: gzBytes.byteLength,
+    })
+
+    // HEAD probe with Accept-Encoding: gzip reports compressed size without body
+    const head = await app.request(
+      '/exports/inventory.csv',
+      { method: 'HEAD', headers: { 'Accept-Encoding': 'gzip, br' } },
+      env,
+    )
+    expect(head.status).toBe(200)
+    expect(head.headers.get('Content-Encoding')).toBe('gzip')
+    expect(head.headers.get('Content-Length')).toBe(String(gzBytes.byteLength))
+    expect(head.headers.get('Accept-Ranges')).toBe('bytes')
+    expect(await head.text()).toBe('')
+
+    // GET with Accept-Encoding: gzip streams pre-compressed gzip bytes
+    const gzResp = await app.request(
+      '/exports/inventory.csv',
+      { headers: { 'Accept-Encoding': 'gzip' } },
+      env,
+    )
+    expect(gzResp.status).toBe(200)
+    expect(gzResp.headers.get('Content-Encoding')).toBe('gzip')
+    expect(gzResp.headers.get('Vary')).toBe('Accept-Encoding')
+    const rawGz = new Uint8Array(await gzResp.arrayBuffer())
+    expect(rawGz).toEqual(gzBytes)
+
+    // Range request on plain CSV returns 206 Partial Content
+    const partial = await app.request(
+      '/exports/inventory.csv',
+      { headers: { Range: 'bytes=0-15' } },
+      env,
+    )
+    expect(partial.status).toBe(206)
+    expect(partial.headers.get('Content-Range')).toBe(`bytes 0-15/${csvBytes.byteLength}`)
+    expect(partial.headers.get('Content-Length')).toBe('16')
+    expect(new Uint8Array(await partial.arrayBuffer())).toEqual(csvBytes.subarray(0, 16))
+
+    // Out-of-bounds range returns 416
+    const invalidRange = await app.request(
+      '/exports/inventory.csv',
+      { headers: { Range: 'bytes=999999-1000000' } },
+      env,
+    )
+    expect(invalidRange.status).toBe(416)
+  } finally {
+    sourceIdentity.seller = 'self'
+  }
+})

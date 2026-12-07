@@ -24,12 +24,72 @@ export function csvRow(fields: (string | number | null)[]) {
   )
 }
 
-export function inventoryCsv(body: ReadableStream<Uint8Array>, store?: typeof lowCostStore) {
+export type InventoryRowDelta = {
+  warehouse: number
+  fulfillable: number
+  unsellable: number
+  reserved: number
+  total: number
+  inboundWorking: number
+  inboundShipped: number
+  inboundReceiving: number
+  researching: number
+  reservedFutureSupply: number | null
+  futureSupplyBuyable: number | null
+  fcTransfer: number
+  onhandBuyable: number
+}
+
+const deltaColumnValue = (
+  column: string,
+  delta: InventoryRowDelta,
+  fallback: string,
+): string | number => {
+  switch (column) {
+    case 'afn-warehouse-quantity':
+      return delta.warehouse
+    case 'afn-fulfillable-quantity':
+      return delta.fulfillable
+    case 'afn-unsellable-quantity':
+      return delta.unsellable
+    case 'afn-reserved-quantity':
+      return delta.reserved
+    case 'afn-total-quantity':
+      return delta.total
+    case 'afn-inbound-working-quantity':
+      return delta.inboundWorking
+    case 'afn-inbound-shipped-quantity':
+      return delta.inboundShipped
+    case 'afn-inbound-receiving-quantity':
+      return delta.inboundReceiving
+    case 'afn-researching-quantity':
+      return delta.researching
+    case 'afn-reserved-future-supply':
+      return delta.reservedFutureSupply ?? fallback
+    case 'afn-future-supply-buyable':
+      return delta.futureSupplyBuyable ?? fallback
+    case 'afn-fc-transfer-quantity':
+      return delta.fcTransfer
+    case 'afn-onhand-buyable-quantity':
+      return delta.onhandBuyable
+    default:
+      return fallback
+  }
+}
+
+export function inventoryCsv(
+  body: ReadableStream<Uint8Array>,
+  store?: typeof lowCostStore,
+  deltas?: ReadonlyMap<string, InventoryRowDelta>,
+  onApplied?: () => void,
+) {
   const decoder = new TextDecoder('utf-8', { fatal: true })
   const encoder = new TextEncoder()
   let rest = '',
     index: number[] | undefined,
     width = 0,
+    skuColumn = -1,
+    conditionColumn = -1,
     storeColumn = -1
   function convert(line: string) {
     if (!line) return ''
@@ -39,12 +99,23 @@ export function inventoryCsv(body: ReadableStream<Uint8Array>, store?: typeof lo
       if (index.includes(-1) || new Set(fields).size !== fields.length)
         throw Error('库存源报告表头与模板不符')
       width = fields.length
+      skuColumn = fields.indexOf('sku')
+      conditionColumn = fields.indexOf('condition')
       storeColumn = fields.indexOf('store')
       return '\ufeff' + csvRow(inventoryColumns)
     }
     if (fields.length !== width) throw Error('库存源报告行不完整')
     if (store && fields[storeColumn] !== store) return ''
-    return csvRow(index.map((i) => fields[i]))
+    const condition = fields[conditionColumn]
+    const delta =
+      deltas && (condition === 'New' || condition === 'NewItem')
+        ? deltas.get(fields[skuColumn])
+        : undefined
+    if (!delta) return csvRow(index.map((i) => fields[i]))
+    onApplied?.()
+    return csvRow(
+      index.map((i, colIndex) => deltaColumnValue(inventoryColumns[colIndex], delta, fields[i])),
+    )
   }
   return body.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
@@ -76,6 +147,25 @@ export async function inventoryGenerations(env: Pick<Bindings, 'DB'>, seller: st
 export const inventoryFile = (id: string) => 'inventory-source/' + id + '/inventory/operations.csv'
 export const rawInventoryFile = (id: string) => 'inventory-source/' + id + '/inventory/raw.tsv'
 export const lowCostInventoryFile = (key: string) => key.replace(/\.csv$/, '-low-cost.csv')
+export const gzipInventoryFile = (key: string) => key + '.gz'
+
+export async function cacheGzipInventoryCsv(
+  bucket: R2Bucket,
+  csvKey: string,
+  gzKey = gzipInventoryFile(csvKey),
+) {
+  if (await bucket.head(gzKey)) return
+  const source = await bucket.get(csvKey)
+  if (!source) throw Error('库存 CSV 缓存缺失')
+  await archiveReportStream(
+    bucket,
+    gzKey,
+    source.body.pipeThrough(new CompressionStream('gzip')),
+    'utf-8',
+    'text/csv; charset=utf-8',
+    'gzip',
+  )
+}
 
 export async function cacheInventoryCsv(
   bucket: R2Bucket,
@@ -83,16 +173,18 @@ export async function cacheInventoryCsv(
   csvKey: string,
   store?: typeof lowCostStore,
 ) {
-  if (await bucket.head(csvKey)) return
-  const raw = await bucket.get(rawKey)
-  if (!raw) throw Error('库存报告归档缺失')
-  await archiveReportStream(
-    bucket,
-    csvKey,
-    inventoryCsv(raw.body, store),
-    'utf-8',
-    'text/csv; charset=utf-8',
-  )
+  if (!(await bucket.head(csvKey))) {
+    const raw = await bucket.get(rawKey)
+    if (!raw) throw Error('库存报告归档缺失')
+    await archiveReportStream(
+      bucket,
+      csvKey,
+      inventoryCsv(raw.body, store),
+      'utf-8',
+      'text/csv; charset=utf-8',
+    )
+  }
+  await cacheGzipInventoryCsv(bucket, csvKey)
 }
 
 export async function prepareCachedInventory(env: Pick<Bindings, 'DB' | 'ARCHIVE' | 'CONNECTIONS_KEY'>) {

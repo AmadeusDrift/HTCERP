@@ -419,13 +419,14 @@ export async function archiveReportStream(
   stream: ReadableStream<Uint8Array>,
   sourceCharset = 'utf-8',
   contentType = 'text/tab-separated-values; charset=utf-8',
+  contentEncoding?: string,
 ) {
   await archiveStream(
     bucket,
     key,
     stream,
     {
-      httpMetadata: { contentType },
+      httpMetadata: { contentType, ...(contentEncoding ? { contentEncoding } : {}) },
       customMetadata: { sourceCharset, archiveCharset: 'utf-8' },
     },
     'SOURCE_REPORT_SIZE_LIMIT',

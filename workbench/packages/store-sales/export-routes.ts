@@ -5,6 +5,7 @@ import { PublicError } from '../contracts/errors'
 import { sourceConnection } from '../inventory-sync/source'
 import { u2InventorySeller } from '../inventory-sync/stock-cache'
 import {
+  gzipInventoryFile,
   inventoryCsv,
   inventoryFile,
   inventoryGenerations,
@@ -16,7 +17,13 @@ import {
 import { captainExports } from './captain-exports'
 import { dailySalesWindow } from './daily'
 import { exportDateRange } from './export-date-range'
-import { inventoryRefreshFile, rawInventoryRefreshFile, readInventoryRefresh } from './inventory-refresh'
+import {
+  inventoryRefreshFile,
+  type MergedInventoryExport,
+  rawInventoryRefreshFile,
+  readInventoryRefresh,
+  readMergedInventoryExport,
+} from './inventory-refresh'
 import { orderCsv } from './order-csv'
 
 export const exportRoutes = new Hono<AppEnv>()
@@ -27,67 +34,219 @@ exportRoutes.use('*', async (c, next) => {
   await next()
 })
 exportRoutes.route('/captain', captainExports)
-function download(filename: string) {
+function download(filename: string, noTransform = false) {
   return {
     'Content-Type': 'text/csv; charset=utf-8',
     'Content-Disposition': 'attachment; filename="' + filename + '"',
-    'Cache-Control': 'private, no-store',
+    'Cache-Control': noTransform ? 'private, no-store, no-transform' : 'private, no-store',
   }
+}
+
+function acceptsGzip(header: string | undefined) {
+  if (!header) return false
+  return /\bgzip\b(?!\s*;\s*q\s*=\s*0(?:\.0*)?\b)/i.test(header)
+}
+
+function parseByteRange(header: string | undefined, size: number) {
+  if (!header || !size) return null
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(header.trim())
+  if (!match || (!match[1] && !match[2])) return null
+  let start: number
+  let end: number
+  if (!match[1]) {
+    const suffix = Number(match[2])
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return 'invalid' as const
+    start = Math.max(0, size - suffix)
+    end = size - 1
+  } else {
+    start = Number(match[1])
+    end = match[2] ? Math.min(Number(match[2]), size - 1) : size - 1
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= size || start > end)
+      return 'invalid' as const
+  }
+  return { offset: start, length: end - start + 1, end }
+}
+
+type WorkerResponseInit = ResponseInit & { encodeBody?: 'manual' | 'auto' }
+
+function inventoryFilename(seller: string, lowCost: boolean, timestamp: string) {
+  const date = new Date(timestamp).toISOString().replace(/[:.]/g, '-')
+  return (
+    'spapi-' +
+    encodeURIComponent(seller) +
+    '-fba-inventory-' +
+    (lowCost ? 'low-cost-' : '') +
+    date +
+    '.csv'
+  )
 }
 exportRoutes.post('/prepare-inventory', async (c) => {
   if (c.var.actor.role !== 'admin') throw new PublicError('FORBIDDEN', '仅管理员可准备库存缓存。', 403)
   await prepareCachedInventory(c.env)
   return c.json({ ok: true })
 })
+type InventoryCandidate = {
+  key: string
+  gzKey: string
+  rawKey: string | null
+  createdAt: string | null
+  timestamp: string
+  lowCost: boolean
+  mergedThrough: string | null
+  mergedSkus: number | null
+}
+
 async function inventoryCandidates(
   env: AppEnv['Bindings'],
   identity: { seller: string; revision: string },
   latest: Awaited<ReturnType<typeof readInventoryRefresh>>['latest'],
-) {
+  merged: MergedInventoryExport | null,
+): Promise<InventoryCandidate[]> {
   const runs = await inventoryGenerations(env, identity.seller, identity.revision)
-  const candidates = runs.map((run) => ({
-    key: inventoryFile(run.id),
-    rawKey: rawInventoryFile(run.id),
-    createdAt: run.inventory_source_at,
-    timestamp: new Date(run.inventory_source_at ?? run.started_at).toISOString(),
-  }))
-  if (latest)
-    candidates.push({
-      key: inventoryRefreshFile(latest.id),
+  const lowCost = identity.seller === u2InventorySeller
+  const baseCandidates: InventoryCandidate[] = runs.map((run) => {
+    const key = lowCost ? lowCostInventoryFile(inventoryFile(run.id)) : inventoryFile(run.id)
+    return {
+      key,
+      gzKey: gzipInventoryFile(key),
+      rawKey: rawInventoryFile(run.id),
+      createdAt: run.inventory_source_at,
+      timestamp: new Date(run.inventory_source_at ?? run.started_at).toISOString(),
+      lowCost,
+      mergedThrough: null,
+      mergedSkus: null,
+    }
+  })
+  if (latest) {
+    const key = lowCost
+      ? lowCostInventoryFile(inventoryRefreshFile(latest.id))
+      : inventoryRefreshFile(latest.id)
+    baseCandidates.push({
+      key,
+      gzKey: gzipInventoryFile(key),
       rawKey: rawInventoryRefreshFile(latest.id),
       createdAt: latest.report_created_at,
       timestamp: new Date(latest.report_created_at ?? latest.requested_at).toISOString(),
-    })
-  const lowCost = identity.seller === u2InventorySeller
-  return candidates
-    .map((candidate) => ({
-      ...candidate,
-      key: lowCost ? lowCostInventoryFile(candidate.key) : candidate.key,
       lowCost,
-    }))
-    .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
+      mergedThrough: null,
+      mergedSkus: null,
+    })
+  }
+  baseCandidates.sort((a, b) => b.timestamp.localeCompare(a.timestamp))
+  if (lowCost && merged) {
+    const latestBaseMs = baseCandidates[0] ? Date.parse(baseCandidates[0].timestamp) : 0
+    const mergedBaseMs = Date.parse(merged.base_report_created_at)
+    const mergedThroughMs = Date.parse(merged.delta_through_at)
+    if (
+      Number.isFinite(mergedBaseMs) &&
+      Number.isFinite(mergedThroughMs) &&
+      mergedBaseMs >= latestBaseMs &&
+      mergedThroughMs > mergedBaseMs
+    ) {
+      baseCandidates.unshift({
+        key: merged.csv_key,
+        gzKey: merged.gz_key,
+        rawKey: null,
+        createdAt: merged.base_report_created_at,
+        timestamp: new Date(mergedThroughMs).toISOString(),
+        lowCost: true,
+        mergedThrough: new Date(mergedThroughMs).toISOString(),
+        mergedSkus: merged.applied_skus,
+      })
+    }
+  }
+  return baseCandidates
 }
-exportRoutes.get('/inventory.csv', async (c) => {
+exportRoutes.on(['GET', 'HEAD'], '/inventory.csv', async (c) => {
   const { identity } = await sourceConnection(c.env)
-  const inventory = await readInventoryRefresh(c.env.DB, identity.seller, identity.revision)
-  for (const candidate of await inventoryCandidates(c.env, identity, inventory.latest)) {
-    const file = await c.env.ARCHIVE.get(candidate.key)
+  const [inventory, merged] = await Promise.all([
+    readInventoryRefresh(c.env.DB, identity.seller, identity.revision),
+    readMergedInventoryExport(c.env.DB, identity.seller, identity.revision),
+  ])
+  const isHead = c.req.method === 'HEAD'
+  const wantGzip = acceptsGzip(c.req.header('accept-encoding'))
+  const rangeHeader = c.req.header('range')
+  const ifRange = c.req.header('if-range')
+  for (const candidate of await inventoryCandidates(c.env, identity, inventory.latest, merged)) {
+    const filename = inventoryFilename(identity.seller, candidate.lowCost, candidate.timestamp)
+    const gzMeta = wantGzip ? await c.env.ARCHIVE.head?.(candidate.gzKey) : null
+    const targetKey = gzMeta ? candidate.gzKey : candidate.key
+    const encoding = gzMeta ? 'gzip' : null
+    const meta = gzMeta ?? (await c.env.ARCHIVE.head?.(candidate.key))
+    if (meta && typeof meta.size === 'number') {
+      const headers: Record<string, string> = {
+        ...download(filename, Boolean(encoding)),
+        Vary: 'Accept-Encoding',
+        'Accept-Ranges': 'bytes',
+        ...(meta.httpEtag ? { ETag: meta.httpEtag } : {}),
+        ...(encoding ? { 'Content-Encoding': encoding } : {}),
+      }
+      const etagMatches = !ifRange || (Boolean(meta.httpEtag) && ifRange.trim() === meta.httpEtag)
+      const parsedRange = etagMatches ? parseByteRange(rangeHeader, meta.size) : null
+      if (parsedRange === 'invalid') {
+        return new Response(null, {
+          status: 416,
+          headers: { ...headers, 'Content-Range': 'bytes */' + meta.size },
+        })
+      }
+      if (isHead) {
+        const init: WorkerResponseInit = {
+          status: parsedRange ? 206 : 200,
+          headers: {
+            ...headers,
+            'Content-Length': String(parsedRange ? parsedRange.length : meta.size),
+            ...(parsedRange
+              ? { 'Content-Range': `bytes ${parsedRange.offset}-${parsedRange.end}/${meta.size}` }
+              : {}),
+          },
+          ...(encoding ? { encodeBody: 'manual' } : {}),
+        }
+        return new Response(null, init)
+      }
+      const file = parsedRange
+        ? await c.env.ARCHIVE.get(targetKey, {
+            range: { offset: parsedRange.offset, length: parsedRange.length },
+          })
+        : await c.env.ARCHIVE.get(targetKey)
+      if (file?.body) {
+        const init: WorkerResponseInit = {
+          status: parsedRange ? 206 : 200,
+          headers: {
+            ...headers,
+            'Content-Length': String(parsedRange ? parsedRange.length : file.size),
+            ...(parsedRange
+              ? { 'Content-Range': `bytes ${parsedRange.offset}-${parsedRange.end}/${meta.size}` }
+              : {}),
+          },
+          ...(encoding ? { encodeBody: 'manual' } : {}),
+        }
+        return new Response(file.body, init)
+      }
+    }
+    const file = !isHead ? await c.env.ARCHIVE.get(candidate.key) : null
     // Published U2 archives from before this filter still have their original TSV.
-    const raw = !file && candidate.lowCost ? await c.env.ARCHIVE.get(candidate.rawKey) : null
-    const body = file?.body ?? (raw && inventoryCsv(raw.body, lowCostStore))
+    if (isHead) {
+      const rawHead =
+        candidate.lowCost && candidate.rawKey ? await c.env.ARCHIVE.head?.(candidate.rawKey) : null
+      if (rawHead) {
+        return new Response(null, {
+          status: 200,
+          headers: { ...download(filename), Vary: 'Accept-Encoding' },
+        })
+      }
+      continue
+    }
+    const raw =
+      !file && candidate.lowCost && candidate.rawKey ? await c.env.ARCHIVE.get(candidate.rawKey) : null
+    const body = file?.body ?? (raw ? inventoryCsv(raw.body, lowCostStore) : null)
     if (body) {
-      const date = new Date(candidate.timestamp).toISOString().replace(/[:.]/g, '-')
       return new Response(body, {
         headers: {
-          ...download(
-            'spapi-' +
-              encodeURIComponent(identity.seller) +
-              '-fba-inventory-' +
-              (candidate.lowCost ? 'low-cost-' : '') +
-              date +
-              '.csv',
-          ),
-          ...(file && { 'Content-Length': String(file.size) }),
+          ...download(filename),
+          Vary: 'Accept-Encoding',
+          ...(file && typeof file.size === 'number'
+            ? { 'Content-Length': String(file.size), 'Accept-Ranges': 'bytes' }
+            : {}),
         },
       })
     }
@@ -123,26 +282,39 @@ exportRoutes.get('/orders.csv', async (c) => {
 exportRoutes.get('/', (c) => c.redirect('/performance', 302))
 exportRoutes.get('/status', async (c) => {
   const { identity } = await sourceConnection(c.env)
-  const inventory = await readInventoryRefresh(c.env.DB, identity.seller, identity.revision)
+  const [inventory, merged] = await Promise.all([
+    readInventoryRefresh(c.env.DB, identity.seller, identity.revision),
+    readMergedInventoryExport(c.env.DB, identity.seller, identity.revision),
+  ])
   let snapshot = ''
   let size = 0
+  let inventoryGzipSize: number | null = null
   let inventoryReportCreatedAt: string | null = null
   let inventoryCachedAt: string | null = null
-  const candidates = await inventoryCandidates(c.env, identity, inventory.latest)
+  let inventoryMergedThrough: string | null = null
+  let inventoryMergedSkus: number | null = null
+  const candidates = await inventoryCandidates(c.env, identity, inventory.latest, merged)
   const resolved = await Promise.all(
     candidates.map(async (candidate) => {
       const file =
         (await c.env.ARCHIVE.head(candidate.key)) ??
-        (candidate.lowCost ? await c.env.ARCHIVE.head(candidate.rawKey) : null)
-      return file ? { candidate, file } : null
+        (candidate.lowCost && candidate.rawKey ? await c.env.ARCHIVE.head(candidate.rawKey) : null)
+      if (!file) return null
+      const gz = await c.env.ARCHIVE.head(candidate.gzKey)
+      return { candidate, file, gz }
     }),
   )
   const firstFound = resolved.find((item): item is NonNullable<typeof item> => item !== null)
   if (firstFound) {
     snapshot = new Date(firstFound.candidate.timestamp).toISOString()
-    inventoryReportCreatedAt = firstFound.candidate.createdAt ? snapshot : null
+    inventoryReportCreatedAt = firstFound.candidate.createdAt
+      ? new Date(firstFound.candidate.createdAt).toISOString()
+      : null
     inventoryCachedAt = firstFound.file.uploaded.toISOString()
     size = firstFound.file.size
+    inventoryGzipSize = firstFound.gz?.size ?? null
+    inventoryMergedThrough = firstFound.candidate.mergedThrough
+    inventoryMergedSkus = firstFound.candidate.mergedSkus
   }
   const state = await c.env.DB.prepare(
     'SELECT through_at,coverage_from FROM performance_sync_state WHERE seller=? AND connection_revision=?',
@@ -160,10 +332,13 @@ exportRoutes.get('/status', async (c) => {
     through,
     snapshot: snapshot || null,
     size,
+    inventoryGzipSize,
     inventoryReportCreatedAt,
     inventoryCachedAt,
     inventoryRefreshState: inventory.refresh?.state ?? null,
     inventoryStockThrough: inventory.stockThrough,
+    inventoryMergedThrough,
+    inventoryMergedSkus,
     ...exportDateRange(through, state?.coverage_from ?? null),
   })
 })

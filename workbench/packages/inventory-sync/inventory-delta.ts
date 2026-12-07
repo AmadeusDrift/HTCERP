@@ -2,6 +2,7 @@ import type { WorkflowStep } from 'cloudflare:workers'
 import { AmazonUS } from '../amazon/adapter'
 import type { OpsBindings } from '../operations/model'
 import { deltaScanId } from './delta-scan-id'
+import { cacheExportInventoryDeltas, lowCostExportInventoryDeltas } from './export-stock-delta'
 import { fiveUnitNewListings } from './new-listing-targets'
 import { ReplenishmentQueue } from './queue'
 import { highSalesStockTarget, type InventoryObservation, inventoryKey } from './rules'
@@ -322,6 +323,17 @@ export async function inventoryDeltaWorkflow(env: OpsBindings, id: string, step:
           const batch = observed.slice(offset, offset + 100)
           await cacheSellableStock(env.DB, base.seller, identity.revision, batch)
           added += await recordInventoryDelta(env, base.id, base.seller, 'stock', cutoff, batch)
+        }
+        if (base.seller === u2InventorySeller) {
+          const exportDeltas = lowCostExportInventoryDeltas(items, cutoff)
+          for (let offset = 0; offset < exportDeltas.length; offset += 100) {
+            await cacheExportInventoryDeltas(
+              env.DB,
+              base.seller,
+              identity.revision,
+              exportDeltas.slice(offset, offset + 100),
+            )
+          }
         }
         return { matches: observed.length, added }
       },

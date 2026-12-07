@@ -8,10 +8,13 @@ type Status = {
   through: string | null
   snapshot: string | null
   size: number
+  inventoryGzipSize?: number | null
   inventoryReportCreatedAt?: string | null
   inventoryCachedAt?: string | null
   inventoryRefreshState?: 'queued' | 'running' | 'complete' | 'failed' | null
   inventoryStockThrough?: string | null
+  inventoryMergedThrough?: string | null
+  inventoryMergedSkus?: number | null
   first: string
   last: string
   today: string
@@ -27,7 +30,22 @@ const beijing = new Intl.DateTimeFormat('zh-CN', {
   hour12: false,
 })
 
-function CsvButton({ url, label }: { url: string | null; label: string }) {
+function filenameFromDisposition(disposition: string) {
+  const extended = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
+  return extended
+    ? decodeURIComponent(extended)
+    : disposition.match(/filename="([^"]+)"/)?.[1] || 'report.csv'
+}
+
+function CsvButton({
+  url,
+  label,
+  native = false,
+}: {
+  url: string | null
+  label: string
+  native?: boolean
+}) {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   async function save() {
@@ -35,6 +53,29 @@ function CsvButton({ url, label }: { url: string | null; label: string }) {
     setBusy(true)
     setMessage('')
     try {
+      if (native) {
+        const probe = await fetch(url, { method: 'HEAD' })
+        if (!probe.ok || !probe.headers.get('content-type')?.includes('text/csv')) {
+          const fallback = await fetch(url)
+          const detail = await fallback.json().catch(() => null)
+          throw new Error(
+            detail &&
+              typeof detail === 'object' &&
+              'message' in detail &&
+              typeof detail.message === 'string'
+              ? detail.message
+              : '下载失败，请刷新后重试。',
+          )
+        }
+        const link = document.createElement('a')
+        link.href = url
+        link.download = filenameFromDisposition(probe.headers.get('content-disposition') ?? '')
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+        setMessage('已交由浏览器下载，可在下载栏查看进度')
+        return
+      }
       const response = await fetch(url)
       if (!response.ok || !response.headers.get('content-type')?.includes('text/csv')) {
         const detail = await response.json().catch(() => null)
@@ -50,11 +91,7 @@ function CsvButton({ url, label }: { url: string | null; label: string }) {
       const href = URL.createObjectURL(await response.blob())
       const link = document.createElement('a')
       link.href = href
-      const disposition = response.headers.get('content-disposition') ?? ''
-      const extended = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
-      link.download = extended
-        ? decodeURIComponent(extended)
-        : disposition.match(/filename="([^"]+)"/)?.[1] || 'report.csv'
+      link.download = filenameFromDisposition(response.headers.get('content-disposition') ?? '')
       document.body.appendChild(link)
       link.click()
       link.remove()
@@ -70,7 +107,7 @@ function CsvButton({ url, label }: { url: string | null; label: string }) {
     <div className="perf-export-action">
       <button type="button" className="btn" disabled={!url || busy} onClick={save}>
         <Download size={15} />
-        {busy ? '正在下载…' : label}
+        {busy ? (native ? '正在准备下载…' : '正在下载…') : label}
       </button>
       <small role="status">{message}</small>
     </div>
@@ -168,6 +205,14 @@ function U2ExportsCard() {
                       : '正在更新完整报告，可下载当前缓存'}
                   </small>
                 )}
+                {s.inventoryMergedThrough && (
+                  <small>
+                    增量库存已合入至 {beijing.format(new Date(s.inventoryMergedThrough))}（北京时间）
+                    {typeof s.inventoryMergedSkus === 'number' && s.inventoryMergedSkus > 0
+                      ? ` · 更新 ${s.inventoryMergedSkus.toLocaleString()} 个 SKU`
+                      : ''}
+                  </small>
+                )}
                 {s.inventoryStockThrough && (
                   <small>
                     补库可售增量已查至 {beijing.format(new Date(s.inventoryStockThrough))}（香港时间）
@@ -189,6 +234,9 @@ function U2ExportsCard() {
                           '（北京时间） · '
                         : '已缓存 · '}
                       {(s.size / 1048576).toFixed(1)} MB
+                      {typeof s.inventoryGzipSize === 'number' && s.inventoryGzipSize > 0
+                        ? `（压缩传输 ${(s.inventoryGzipSize / 1048576).toFixed(1)} MB）`
+                        : ''}
                     </small>
                   </>
                 ) : (
@@ -197,6 +245,7 @@ function U2ExportsCard() {
               </div>
               <div className="perf-export-actions">
                 <CsvButton
+                  native
                   label="下载库存 CSV"
                   url={s.snapshot ? '/api/operations-exports/inventory.csv' : null}
                 />

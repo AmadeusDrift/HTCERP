@@ -3,16 +3,30 @@ import { readFileSync } from 'node:fs'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { afterEach, expect, it, vi } from 'vitest'
 import {
+  cacheExportInventoryDeltas,
+  lowCostExportInventoryDeltas,
+} from '../../packages/inventory-sync/export-stock-delta'
+import {
   forgetInventoryReport,
   sharedInventoryReport,
 } from '../../packages/inventory-sync/shared-inventory-report'
 import { cacheSellableStock, recentSellableStock } from '../../packages/inventory-sync/stock-cache'
 import type { OpsBindings } from '../../packages/operations/model'
-import { csvRow, inventoryColumns, lowCostInventoryFile } from '../../packages/store-sales/cached-files'
 import {
+  csvRow,
+  gzipInventoryFile,
+  inventoryColumns,
+  lowCostInventoryFile,
+  lowCostStore,
+} from '../../packages/store-sales/cached-files'
+import {
+  inventoryExportMergeWorkflow,
   inventoryRefreshFile,
   inventoryReportWorkflow,
+  rawInventoryRefreshFile,
   readInventoryRefresh,
+  readMergedInventoryExport,
+  scheduleInventoryExportMerge,
   scheduleRollingInventory,
 } from '../../packages/store-sales/inventory-refresh'
 
@@ -38,7 +52,8 @@ vi.mock('../../packages/inventory-sync/source', () => ({
     }
   },
   archiveReportStream: async (bucket: R2Bucket, key: string, stream: ReadableStream) => {
-    await bucket.put(key, await new Response(stream).text())
+    const bytes = new Uint8Array(await new Response(stream).arrayBuffer())
+    await bucket.put(key, bytes)
   },
 }))
 function setup() {
@@ -48,10 +63,13 @@ function setup() {
     '0074_u2_inventory_rolling_cache',
     '0061_inventory_deltas',
     '0084_shared_inventory_report',
+    '0112_u2_inventory_incremental_export',
   ])
     sql.exec(readFileSync('migrations/' + version + '.sql', 'utf8'))
   const instances = new Set<string>()
-  const files = new Map<string, string>()
+  const files = new Map<string, Uint8Array>()
+  const toBytes = (body: string | Uint8Array) =>
+    typeof body === 'string' ? new TextEncoder().encode(body) : body
   const env = {
     DB: {
       prepare: (query: string) => ({
@@ -77,9 +95,20 @@ function setup() {
       },
     },
     ARCHIVE: {
-      head: async (key: string) => (files.has(key) ? {} : null),
-      get: async (key: string) => (files.has(key) ? { body: new Response(files.get(key)).body } : null),
-      put: async (key: string, body: string) => files.set(key, body),
+      head: async (key: string) => {
+        const data = files.get(key)
+        return data ? { size: data.byteLength, uploaded: new Date(), httpEtag: '"' + key + '"' } : null
+      },
+      get: async (key: string) => {
+        const data = files.get(key)
+        return data ? { body: new Response(data as BodyInit).body, size: data.byteLength } : null
+      },
+      put: async (key: string, body: string | Uint8Array) => {
+        files.set(key, toBytes(body))
+      },
+      delete: async (keys: string | string[]) => {
+        for (const key of Array.isArray(keys) ? keys : [keys]) files.delete(key)
+      },
     },
   } as unknown as OpsBindings
   return { sql, env, instances, files }
@@ -144,7 +173,15 @@ it('keeps one rolling report in flight and publishes a 24-column cache after com
     expect(loading.refresh?.state).toBe('queued')
     expect(loading.latest).toBeNull()
     await inventoryReportWorkflow(env, step, id)
-    expect(files.get(lowCostInventoryFile(inventoryRefreshFile(id)))).toBe(csvRow(inventoryColumns))
+    const csvKey = lowCostInventoryFile(inventoryRefreshFile(id))
+    expect(new TextDecoder().decode(files.get(csvKey))).toBe(csvRow(inventoryColumns))
+    expect(files.has(gzipInventoryFile(csvKey))).toBe(true)
+    const gunzipped = await new Response(
+      new Response(files.get(gzipInventoryFile(csvKey)) as BodyInit).body!.pipeThrough(
+        new DecompressionStream('gzip'),
+      ),
+    ).text()
+    expect(gunzipped).toBe(csvRow(inventoryColumns))
     expect(
       (await readInventoryRefresh(env.DB, fixture.identity.seller, fixture.identity.revision)).latest
         ?.report_created_at,
@@ -333,6 +370,245 @@ it('reads fresh sellable stock for U2 in the current authorization and keeps the
       0,
     )
     expect((await recentSellableStock(env.DB, seller, 'old', ['U2-JIT-1'], now)).size).toBe(0)
+  } finally {
+    sql.close()
+  }
+})
+
+it('waits a 30-minute cooldown after a slow full report completes before requesting the next one', async () => {
+  const start = Date.parse('2026-11-25T01:10:00Z')
+  vi.useFakeTimers().setSystemTime(start)
+  const { sql, env, instances } = setup()
+  fixture.poll.mockImplementation(() => (Date.now() >= start + 58 * 60_000 ? 'DONE' : 'IN_PROGRESS'))
+  const elapsedStep = {
+    ...step,
+    sleep: async (_: string, ms: number) => {
+      vi.setSystemTime(Date.now() + ms)
+    },
+  } as WorkflowStep
+  try {
+    await scheduleRollingInventory(env, start)
+    await inventoryReportWorkflow(env, elapsedStep, [...instances][0])
+    const finishedAt = Date.now()
+    // Elapsed since requested_at is already >= 60 min, but completion was only 5 min ago.
+    await scheduleRollingInventory(env, finishedAt + 5 * 60_000)
+    expect(instances.size).toBe(1)
+    await scheduleRollingInventory(env, finishedAt + 29 * 60_000)
+    expect(instances.size).toBe(1)
+    await scheduleRollingInventory(env, finishedAt + 30 * 60_000)
+    expect(instances.size).toBe(2)
+  } finally {
+    sql.close()
+  }
+})
+
+it('extracts full Low-Cost Store inventory metrics and merges them into compressed U2 exports', async () => {
+  const baseAt = Date.parse('2026-11-25T01:10:06.000Z')
+  vi.useFakeTimers().setSystemTime(baseAt)
+  const { sql, env, instances, files } = setup()
+  const { seller, revision } = fixture.identity
+  try {
+    await scheduleRollingInventory(env, baseAt - 6_000)
+    const baseRunId = [...instances][0]
+    await inventoryReportWorkflow(env, step, baseRunId)
+
+    // Seed a realistic raw.tsv with two Low-Cost Store SKUs (including non-JIT) and one MAIN SKU.
+    const rowOf = (values: Partial<Record<(typeof inventoryColumns)[number], string>>) =>
+      inventoryColumns.map((col) => values[col] ?? '0').join('\t')
+    const rawTsv = [
+      inventoryColumns.join('\t'),
+      rowOf({
+        sku: 'NORMAL-SKU-1',
+        fnsku: 'X001',
+        asin: 'B001',
+        'product-name': '普通款',
+        condition: 'New',
+        'your-price': '9.99',
+        'per-unit-volume': '0.12',
+        'afn-warehouse-quantity': '10',
+        'afn-fulfillable-quantity': '10',
+        'afn-total-quantity': '10',
+        'afn-onhand-buyable-quantity': '10',
+        store: lowCostStore,
+      }),
+      rowOf({
+        sku: 'U2-JIT-UNCHANGED',
+        fnsku: 'X002',
+        asin: 'B002',
+        'product-name': '未变款',
+        condition: 'New',
+        'your-price': '6.50',
+        'afn-warehouse-quantity': '7',
+        'afn-fulfillable-quantity': '7',
+        'afn-total-quantity': '7',
+        'afn-onhand-buyable-quantity': '7',
+        store: lowCostStore,
+      }),
+      rowOf({
+        sku: 'MAIN-STORE-SKU',
+        condition: 'New',
+        store: 'MAIN',
+      }),
+    ].join('\n')
+    files.set(rawInventoryRefreshFile(baseRunId), new TextEncoder().encode(rawTsv))
+
+    const deltaAt = baseAt + 15 * 60_000
+    vi.setSystemTime(deltaAt + 60_000)
+    sql
+      .prepare(
+        "INSERT INTO inventory_delta_cursors(seller,revision,lane,watermark,last_success_at,lease_id,lease_until) VALUES(?,?,'stock',?,?,'',0)",
+      )
+      .run(seller, revision, deltaAt, deltaAt + 30_000)
+
+    const parsed = lowCostExportInventoryDeltas(
+      [
+        {
+          sellerSku: 'NORMAL-SKU-1',
+          condition: 'NewItem',
+          stores: [lowCostStore],
+          lastUpdatedTime: new Date(deltaAt - 30_000).toISOString(),
+          inventoryDetails: {
+            fulfillableQuantity: 12,
+            inboundWorkingQuantity: 5,
+            inboundShippedQuantity: 8,
+            inboundReceivingQuantity: 2,
+            reservedQuantity: {
+              totalReservedQuantity: 6,
+              pendingCustomerOrderQuantity: 3,
+              pendingTransfersQuantity: 2,
+              fcProcessingQuantity: 1,
+            },
+            unfulfillableQuantity: { totalUnfulfillableQuantity: 3 },
+            researchingQuantity: { totalResearchingQuantity: 1 },
+            futureSupplyQuantity: {
+              reservedFutureSupplyQuantity: 4,
+              futureSupplyBuyableQuantity: 9,
+            },
+          },
+        },
+        // Invalid transfer > reserved must be skipped
+        {
+          sellerSku: 'BAD-TRANSFER',
+          condition: 'NewItem',
+          stores: [lowCostStore],
+          lastUpdatedTime: new Date(deltaAt - 10_000).toISOString(),
+          inventoryDetails: {
+            fulfillableQuantity: 1,
+            inboundWorkingQuantity: 0,
+            inboundShippedQuantity: 0,
+            inboundReceivingQuantity: 0,
+            reservedQuantity: { totalReservedQuantity: 1, pendingTransfersQuantity: 5 },
+            unfulfillableQuantity: { totalUnfulfillableQuantity: 0 },
+            researchingQuantity: { totalResearchingQuantity: 0 },
+          },
+        },
+      ],
+      deltaAt,
+    )
+    expect(parsed).toEqual([
+      {
+        sku: 'NORMAL-SKU-1',
+        sourceAt: deltaAt - 30_000,
+        fulfillable: 12,
+        unsellable: 3,
+        reserved: 6,
+        fcTransfer: 2,
+        researching: 1,
+        inboundWorking: 5,
+        inboundShipped: 8,
+        inboundReceiving: 2,
+        reservedFutureSupply: 4,
+        futureSupplyBuyable: 9,
+        warehouse: 22, // 12 + 3 + 6 + 1 (does not double-count fcTransfer inside reserved)
+        total: 37, // 22 + 5 + 8 + 2
+        onhandBuyable: 14, // 12 + 2
+      },
+    ])
+
+    await cacheExportInventoryDeltas(env.DB, seller, revision, parsed)
+    await scheduleInventoryExportMerge(env, deltaAt + 60_000)
+    const mergeId = [...instances].find((id) => id.startsWith('u2-inventory-merge-'))
+    expect(mergeId).toBeDefined()
+    const outcome = await inventoryExportMergeWorkflow(env, step, mergeId!)
+    expect(outcome?.applied).toBe(1)
+
+    const merged = await readMergedInventoryExport(env.DB, seller, revision)
+    expect(merged).toMatchObject({
+      base_run_id: baseRunId,
+      base_report_created_at: fixture.created,
+      delta_through_at: new Date(deltaAt).toISOString(),
+      applied_skus: 1,
+    })
+
+    const csvText = new TextDecoder().decode(files.get(merged!.csv_key))
+    const lines = csvText
+      .replace(/^\ufeff/, '')
+      .trim()
+      .split('\r\n')
+    expect(lines).toHaveLength(3) // header + 2 Low-Cost Store SKUs (MAIN excluded)
+    expect(lines[1]).toBe(
+      csvRow([
+        'NORMAL-SKU-1',
+        'X001',
+        'B001',
+        '普通款',
+        'New',
+        '9.99',
+        '0',
+        '0',
+        '0',
+        22,
+        12,
+        3,
+        6,
+        37,
+        '0.12',
+        5,
+        8,
+        2,
+        1,
+        4,
+        9,
+        2,
+        14,
+        lowCostStore,
+      ]).trimEnd(),
+    )
+    expect(lines[2]).toContain('"U2-JIT-UNCHANGED"')
+    expect(lines[2]).toContain('"6.50"')
+    const gunzipped = await new Response(
+      new Response(files.get(merged!.gz_key) as BodyInit).body!.pipeThrough(
+        new DecompressionStream('gzip'),
+      ),
+    ).text()
+    expect(gunzipped).toBe(csvText.replace(/^\ufeff/, ''))
+
+    // Second merge with newer watermark removes previous merged artifacts.
+    const nextDeltaAt = deltaAt + 12 * 60_000
+    vi.setSystemTime(nextDeltaAt + 60_000)
+    sql
+      .prepare("UPDATE inventory_delta_cursors SET watermark=?,last_success_at=? WHERE lane='stock'")
+      .run(nextDeltaAt, nextDeltaAt + 30_000)
+    await cacheExportInventoryDeltas(env.DB, seller, revision, [
+      {
+        ...parsed[0],
+        sourceAt: nextDeltaAt - 10_000,
+        fulfillable: 9,
+        warehouse: 19,
+        total: 34,
+        onhandBuyable: 11,
+      },
+    ])
+    const prevCsv = merged!.csv_key
+    const prevGz = merged!.gz_key
+    await scheduleInventoryExportMerge(env, nextDeltaAt + 60_000)
+    const secondMergeId = [...instances].find(
+      (id) => id.startsWith('u2-inventory-merge-') && id !== mergeId,
+    )
+    expect(secondMergeId).toBeDefined()
+    await inventoryExportMergeWorkflow(env, step, secondMergeId!)
+    expect(files.has(prevCsv)).toBe(false)
+    expect(files.has(prevGz)).toBe(false)
   } finally {
     sql.close()
   }
