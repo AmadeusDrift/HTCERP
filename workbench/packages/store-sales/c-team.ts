@@ -1,4 +1,5 @@
 import { wecomTextBytes } from '../group-notifications/delivery'
+import { explicitSalesProductCode } from '../product-data/sales-identities'
 import { individualSalesOperator } from '../product-data/team-prefixes'
 import { type DailySalesReport, dailySalesWindow, salesComparison } from './daily'
 
@@ -163,7 +164,7 @@ export function cTeamSalesMessages(
     const identity = report.salesProductIdentitiesBySku?.[sku]
     const name =
       identity?.name ?? report.productNamesBySku?.[sku] ?? cSalesProductName(sku) ?? unknownName(sku)
-    addProduct(identity?.code ?? name, name, units)
+    addProduct(explicitSalesProductCode(identity) ?? name, name, units)
     const owner = report.productOperatorsBySku?.[sku] ?? cSalesOwner(sku, rules)
     if (owner) ownerUnits.set(owner, (ownerUnits.get(owner) ?? 0) + units)
     else unassignedUnits += units
@@ -178,7 +179,8 @@ export function cTeamSalesMessages(
     const name =
       '集美·' +
       (identity?.name ?? report.productNamesBySku?.[sku] ?? jimeiProductName(sku) ?? unknownName(sku))
-    addProduct(identity ? '集美:' + identity.code : name, name, units)
+    const explicitCode = explicitSalesProductCode(identity)
+    addProduct(explicitCode ? '集美:' + explicitCode : name, name, units)
     namedJimeiUnits += units
     const owner =
       individualSalesOperator(report.productOperatorsBySku?.[sku]) ??

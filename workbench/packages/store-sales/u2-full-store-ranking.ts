@@ -1,5 +1,10 @@
 import { wecomTextBytes } from '../group-notifications/delivery'
-import type { SalesProductIdentity } from '../product-data/sales-identities'
+import {
+  erpSalesProductCode,
+  explicitSalesProductCode,
+  isErpSalesProductCode,
+  type SalesProductIdentity,
+} from '../product-data/sales-identities'
 import { individualSalesOperator } from '../product-data/team-prefixes'
 import { beijingSalesTime } from './c-team'
 import type { DailySalesReport } from './daily'
@@ -49,7 +54,9 @@ export function buildU2FullStoreRanking(
       continue
     }
     const identity = identities.get(sku)
-    const code = identity?.code ?? `SKU:${normalized}`
+    const code = identity
+      ? (explicitSalesProductCode(identity) ?? erpSalesProductCode(identity.name))
+      : `SKU:${normalized}`
     const name =
       identity?.name ||
       report.productNamesBySku?.[sku] ||
@@ -89,14 +96,18 @@ export function buildU2FullStoreRanking(
     .slice(0, 30)
   const names = new Map<string, number>()
   for (const { name } of ranked) names.set(name, (names.get(name) ?? 0) + 1)
-  const products = ranked.map((product, index) => ({
-    ...product,
-    rank: index + 1,
-    name:
-      names.get(product.name) === 1
-        ? product.name
-        : `${product.name}（${product.code.split(':')[1] ?? product.code}）`,
-  }))
+  const products = ranked.map((product, index) => {
+    const disambiguator = isErpSalesProductCode(product.code)
+      ? 'ERP'
+      : product.code.startsWith('SKU:')
+        ? product.code.slice(4)
+        : product.code
+    return {
+      ...product,
+      rank: index + 1,
+      name: names.get(product.name) === 1 ? product.name : `${product.name}（${disambiguator}）`,
+    }
+  })
   return { total, excludedUnits, missingUnits, products }
 }
 

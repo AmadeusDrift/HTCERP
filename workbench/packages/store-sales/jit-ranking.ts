@@ -1,4 +1,9 @@
 import { wecomTextBytes } from '../group-notifications/delivery'
+import {
+  erpSalesProductCode,
+  explicitSalesProductCode,
+  isErpSalesProductCode,
+} from '../product-data/sales-identities'
 import { individualSalesOperator } from '../product-data/team-prefixes'
 import { beijingSalesTime, cTeamProductName, jimeiProductName } from './c-team'
 import { type DailySalesReport, skuIsJimei } from './daily'
@@ -136,7 +141,7 @@ export function jitSalesRankingMessage(report: DailySalesReport) {
       rankingProductName(sku) ??
       `待确认品名（${jitProductFamily(sku)}）`
     const owner = report.productOperatorsBySku?.[sku] || individualSalesOperator(operator) || '未分配'
-    addRankedSale(products, name, count, owner, identity?.code)
+    addRankedSale(products, name, count, owner, explicitSalesProductCode(identity))
   }
   if ([...products.values()].reduce((sum, product) => sum + product.units, 0) !== total) return null
   const { start, end } = report.window
@@ -169,7 +174,9 @@ export function allProductSalesRankingMessage(report: DailySalesReport) {
       `待确认品名（${jitProductFamily(sku)}）`
     const owner = report.productOperatorsBySku?.[sku] || individualSalesOperator(operator) || '未分配'
     const key = report.salesProductIdentitiesBySku
-      ? (identity?.code ?? `SKU:${jitProductFamily(sku)}`)
+      ? identity
+        ? (explicitSalesProductCode(identity) ?? erpSalesProductCode(identity.name))
+        : `SKU:${jitProductFamily(sku)}`
       : name
     addRankedSale(products, name, count, owner, key)
   }
@@ -247,7 +254,7 @@ export function salesRankingMessage(
         all.length > 1 ? `${owner} ${count}` : owner,
       )
       const name = product.name ?? key
-      const code = key.startsWith('ERP:') ? key.split(':', 2)[1] : key.replace(/^SKU:/, '')
+      const code = isErpSalesProductCode(key) ? 'ERP' : key.replace(/^SKU:/, '')
       const label = (nameCounts.get(name) ?? 0) > 1 ? `${name} (${code})` : name
       return `${index + 1}. ${label} | ${number.format(product.units)} | ${salesShare(product.units, total)} | ${owners.join('、')}`
     })

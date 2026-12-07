@@ -1,3 +1,4 @@
+import { explicitSalesProductCode } from '../product-data/sales-identities'
 import { individualSalesOperator } from '../product-data/team-prefixes'
 import workbookNames from './ab-product-names.json'
 import { beijingSalesTime, cTeamProductName, jimeiProductName } from './c-team'
@@ -53,7 +54,7 @@ export function abTeamSalesMessages(report: DailySalesReport, trial = false) {
         name,
         units,
         report.productOperatorsBySku?.[sku] || individualSalesOperator(operator) || '未分配',
-        identity?.code,
+        explicitSalesProductCode(identity),
       )
   }
   const { start, end } = report.window ?? dailySalesWindow(report.date)

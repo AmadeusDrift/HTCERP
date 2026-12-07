@@ -1348,3 +1348,132 @@ it('preserves issued units, includes shipping once, and excludes incomplete line
     unknownListings: 1,
   })
 })
+
+it('merges ERP-fallback product aliases and exact-SKU rows sharing one product name across sales reports', async () => {
+  const { db, env } = investigationFixture()
+  try {
+    const items = [
+      { id: 'c1', sku: 'HUC.SLNKFBH-1624-JIT-00055-B', units: 2 },
+      { id: 'c2', sku: 'HUC.SLNKH-1624-JIT-00421-A', units: 4 },
+      { id: 'c3', sku: 'HUC.SLNKH-1624-JIT-00278-A', units: 1 },
+      { id: 'c4', sku: 'HUCTCGJ-JIT-00001', units: 11 },
+      { id: 'c5', sku: 'HUC.TCGJ-JIT-00280', units: 3 },
+      { id: 'c6', sku: 'HUC.DKH-JIT-2020-03241', units: 9 },
+      { id: 'c7', sku: 'HUC.DKH-JIT-3030-00673', units: 1 },
+      { id: 'a1', sku: 'HUHX3045-JIT-001', units: 5 },
+      { id: 'a2', sku: 'JAHX-0085-JIT-001', units: 2 },
+    ]
+    const attributes = new Map([
+      ['HUC.SLNKFBH-1624-JIT-00055-B', { code: 'HUC.SLNKFBH-1624', name: '三联内框帆布画1624' }],
+      ['HUC.SLNKH-1624-JIT-00421-A', { code: 'HUC.SLNKH-1624', name: '三联内框帆布画1624' }],
+      ['HUC.SLNKH-1624-JIT-00278-A', { code: 'HUC.SLNKH-1624-JIT-00278', name: '三联内框帆布画1624' }],
+      ['HUCTCGJ-JIT-00001', { code: 'HUCTCGJ', name: '7.3cm圆形陶瓷挂件' }],
+      ['HUC.TCGJ-JIT-00280', { code: 'HUC.TCGJ', name: '7.3cm圆形陶瓷挂件' }],
+      ['HUC.DKH-JIT-2020-03241', { code: 'HUC.DKH-JIT-2020', name: '多框画' }],
+      ['HUC.DKH-JIT-3030-00673', { code: 'HUC.DKH', name: '多框画' }],
+      ['HUHX3045-JIT-001', { code: 'HUHX3045', name: '3045画芯' }],
+      ['JAHX-0085-JIT-001', { code: 'JAHX-0085', name: '3045画芯' }],
+    ])
+    const identities = await readSalesProductIdentities(
+      env.DB,
+      'SELLERA',
+      items.map((item) => item.sku),
+      attributes,
+    )
+    expect(identities.get('HUC.SLNKFBH-1624-JIT-00055-B')).toEqual(
+      identities.get('HUC.SLNKH-1624-JIT-00421-A'),
+    )
+    expect(identities.get('HUC.SLNKH-1624-JIT-00278-A')).toEqual(
+      identities.get('HUC.SLNKH-1624-JIT-00421-A'),
+    )
+
+    const base = aggregateDailySales(
+      '2026-12-07',
+      [{ id: 'order', items }],
+      (sku) => (sku.startsWith('HUC') ? 'c' : 'a'),
+      { a: ['a'], b: ['b'], c: ['c'] },
+      undefined,
+      true,
+    )
+    const report = {
+      ...base,
+      window: dailySalesWindow(base.date),
+      allSkuUnits: items.map(({ sku, units }): [string, number] => [sku, units]),
+      salesProductIdentitiesBySku: Object.fromEntries(identities),
+    }
+
+    const cText = cTeamSalesMessages(report)?.join('\n') ?? ''
+    expect(cText).toContain('三联内框帆布画1624｜7 件')
+    expect(cText.match(/三联内框帆布画1624/g)).toHaveLength(1)
+    expect(cText).toContain('7.3cm圆形陶瓷挂件｜14 件')
+    expect(cText.match(/7\.3cm圆形陶瓷挂件/g)).toHaveLength(1)
+    expect(cText).toContain('多框画｜10 件')
+    expect(cText.match(/多框画/g)).toHaveLength(1)
+
+    const jitText = jitSalesRankingMessage(report) ?? ''
+    expect(jitText).toContain('三联内框帆布画1624｜7 件')
+    expect(jitText.match(/三联内框帆布画1624/g)).toHaveLength(1)
+    expect(jitText).toContain('3045画芯｜7 件')
+    expect(jitText.match(/3045画芯/g)).toHaveLength(1)
+
+    const abText = abTeamSalesMessages(report)?.join('\n') ?? ''
+    expect(abText).toContain('3045画芯｜7 件')
+    expect(abText.match(/3045画芯/g)).toHaveLength(1)
+
+    const allText = allProductSalesRankingMessage(report) ?? ''
+    expect(allText).toContain('三联内框帆布画1624 | 7 |')
+    expect(allText.match(/三联内框帆布画1624/g)).toHaveLength(1)
+    expect(allText).toContain('3045画芯 | 7 |')
+    expect(allText.match(/3045画芯/g)).toHaveLength(1)
+  } finally {
+    db.close()
+  }
+})
+
+it('merges legacy stored ERP identity keys and mixed ERP/fallback rows sharing the same name', () => {
+  const items = [
+    { id: 'c1', sku: 'HUC.SLNKFBH-1624-JIT-00055-B', units: 2 },
+    { id: 'c2', sku: 'HUC.SLNKH-1624-JIT-00421-A', units: 5 },
+    { id: 'c3', sku: 'HUC.FXJP-HEI-JIT-00001', units: 1 },
+    { id: 'c4', sku: 'HUC.FXJP-HEI-JIT-00002', units: 2 },
+  ]
+  const base = aggregateDailySales(
+    '2026-12-07',
+    [{ id: 'order', items }],
+    () => 'c',
+    { a: [], b: [], c: ['c'] },
+    undefined,
+    true,
+  )
+  const report = {
+    ...base,
+    window: dailySalesWindow(base.date),
+    allSkuUnits: items.map(({ sku, units }): [string, number] => [sku, units]),
+    salesProductIdentitiesBySku: {
+      'HUC.SLNKFBH-1624-JIT-00055-B': {
+        code: 'ERP:HUC.SLNKFBH-1624:三联内框帆布画1624',
+        name: '三联内框帆布画1624',
+      },
+      'HUC.SLNKH-1624-JIT-00421-A': {
+        code: 'ERP:HUC.SLNKH-1624:三联内框帆布画1624',
+        name: '三联内框帆布画1624',
+      },
+      'HUC.FXJP-HEI-JIT-00001': {
+        code: 'ERP:HUC.FXJP-HEI:方形军牌（黑色）',
+        name: '方形军牌（黑色）',
+      },
+    },
+  }
+
+  const cText = cTeamSalesMessages(report)?.join('\n') ?? ''
+  expect(cText).toContain('三联内框帆布画1624｜7 件')
+  expect(cText.match(/三联内框帆布画1624/g)).toHaveLength(1)
+  expect(cText).toContain('方形军牌（黑色）｜3 件')
+  expect(cText.match(/方形军牌（黑色）/g)).toHaveLength(1)
+
+  const jitText = jitSalesRankingMessage(report) ?? ''
+  expect(jitText).toContain('三联内框帆布画1624｜7 件')
+  expect(jitText.match(/三联内框帆布画1624/g)).toHaveLength(1)
+  expect(jitText).toContain('方形军牌（黑色）｜3 件')
+  expect(jitText.match(/方形军牌（黑色）/g)).toHaveLength(1)
+})

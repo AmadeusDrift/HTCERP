@@ -8,6 +8,10 @@ const SKU_LINK_MAX_CONCURRENCY = 4
 const SKU_LINK_FULL_SCAN_LIMIT = 2000
 
 export type SalesProductIdentity = { code: string; name: string }
+export const isErpSalesProductCode = (code: string) => code.startsWith('ERP:')
+export const erpSalesProductCode = (name: string) => `ERP:${name}`
+export const explicitSalesProductCode = (identity?: SalesProductIdentity) =>
+  identity && !isErpSalesProductCode(identity.code) ? identity.code : undefined
 export type ProductSkuIdentity = SalesProductIdentity & {
   revision: number
   skus: string[]
@@ -284,7 +288,7 @@ export async function readSalesProductIdentities(
     } else {
       const attribute = attributes.get(sku)
       if (attribute?.name)
-        matched.set(sku, { code: `ERP:${attribute.code}:${attribute.name}`, name: attribute.name })
+        matched.set(sku, { code: erpSalesProductCode(attribute.name), name: attribute.name })
     }
   }
   return matched
