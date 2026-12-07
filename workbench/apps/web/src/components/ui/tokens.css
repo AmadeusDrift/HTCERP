@@ -1,0 +1,86 @@
+/* HTCERP Unified Design System Tokens (Cold Slate-Blue, Scoped, Zero Reset)
+ * Safe for gradual pilot adoption alongside legacy styles.css.
+ */
+:root {
+  /* Surface & Canvas */
+  --erp-bg: #f4f6f9;
+  --erp-surface: #ffffff;
+  --erp-surface-subtle: #f7f9fc;
+  --erp-surface-muted: #eff3f8;
+  --erp-surface-hover: #eef3f8;
+  --erp-surface-selected: #e9f2fb;
+  --erp-surface-header: #f2f5f9;
+
+  /* Ink / Typography */
+  --erp-ink: #17212c;
+  --erp-ink-secondary: #3d4d5e;
+  --erp-ink-muted: #627284;
+  --erp-ink-subtle: #7e8d9e;
+
+  /* Borders */
+  --erp-border: #dce3ec;
+  --erp-border-strong: #c3cedb;
+  --erp-border-focus: #4d78a6;
+
+  /* Brand Accent (Restrained Cold Slate-Blue) */
+  --erp-accent: #365779;
+  --erp-accent-hover: #294563;
+  --erp-accent-soft: #ebf2f9;
+  --erp-accent-border: #adc4dc;
+
+  /* Semantic Status Tokens (Always paired with text/icon, never color-only) */
+  --erp-success-ink: #19644c;
+  --erp-success-bg: #e7f6f0;
+  --erp-success-border: #b6dfce;
+
+  --erp-warning-ink: #844f0d;
+  --erp-warning-bg: #fef4e0;
+  --erp-warning-border: #eed29c;
+
+  --erp-danger-ink: #9d322c;
+  --erp-danger-bg: #fdeeed;
+  --erp-danger-border: #e6b8b5;
+
+  --erp-info-ink: #29527a;
+  --erp-info-bg: #e9f2fa;
+  --erp-info-border: #bad1e8;
+
+  --erp-teal-ink: #1b6067;
+  --erp-teal-bg: #e6f5f6;
+  --erp-teal-border: #b1dce0;
+
+  /* Typography */
+  --erp-font-sans:
+    "Inter Variable", "Noto Sans SC Variable", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --erp-font-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, monospace;
+
+  /* Radius */
+  --erp-radius-sm: 4px;
+  --erp-radius-md: 6px;
+  --erp-radius-lg: 8px;
+  --erp-radius-pill: 999px;
+
+  /* Elevation */
+  --erp-shadow-xs: 0 1px 2px rgba(23, 33, 44, 0.05);
+  --erp-shadow-sm: 0 2px 8px rgba(23, 33, 44, 0.08);
+  --erp-shadow-lg: 0 16px 40px rgba(23, 33, 44, 0.16);
+
+  /* Z-index layers */
+  --erp-z-sticky: 6;
+  --erp-z-sticky-corner: 12;
+  --erp-z-popover: 40;
+  --erp-z-sheet: 60;
+  --erp-z-toast: 80;
+
+  /* Motion */
+  --erp-ease: cubic-bezier(0.2, 0, 0, 1);
+  --erp-duration-fast: 120ms;
+  --erp-duration-base: 180ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --erp-duration-fast: 0ms;
+    --erp-duration-base: 0ms;
+  }
+}

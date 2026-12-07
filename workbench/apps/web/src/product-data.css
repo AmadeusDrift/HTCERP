@@ -568,32 +568,32 @@
   font-size: 12px;
 }
 
-.product-table table {
+.product-table table:not(.erp-table) {
   width: 100%;
   font-size: 13px;
 }
-.product-table :is(th, td) {
+.product-table table:not(.erp-table) :is(th, td) {
   padding: 8px 10px;
   white-space: nowrap;
 }
-.product-table th {
+.product-table table:not(.erp-table) th {
   color: var(--muted);
   font-size: 12px;
   font-weight: 600;
 }
-.product-table tbody tr:hover {
+.product-table table:not(.erp-table) tbody tr:hover {
   background: var(--light);
 }
-.product-table .product-column-actions {
+.product-table table:not(.erp-table) .product-column-actions {
   position: sticky;
   right: 0;
   background: #fff;
   box-shadow: -6px 0 10px -8px rgba(15, 23, 42, 0.14);
 }
-.product-table th.product-column-actions {
+.product-table table:not(.erp-table) th.product-column-actions {
   background: #f3f6f9;
 }
-.product-table tbody tr:hover td.product-column-actions {
+.product-table table:not(.erp-table) tbody tr:hover td.product-column-actions {
   background: var(--light);
 }
 .product-pod-chip {
@@ -997,5 +997,96 @@
 @media (max-width: 560px) {
   .sales-group-cards {
     grid-template-columns: 1fr;
+  }
+}
+
+/* --- P1 High-Density DataTable Pilot & Detail Sheet --- */
+.product-code-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--erp-accent-hover, var(--accent-dark));
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.product-code-trigger:hover {
+  background: transparent;
+  color: var(--erp-accent, var(--accent));
+  text-decoration: underline;
+}
+.product-table-controls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.product-sheet-card {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--erp-border, var(--line));
+  border-radius: var(--erp-radius-md, var(--radius));
+  background: var(--erp-surface, #fff);
+}
+.product-sheet-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--erp-ink, var(--ink));
+  margin: 0;
+}
+.product-sheet-dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+  margin: 0;
+}
+.product-sheet-dl.product-sheet-metrics {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.product-sheet-dl dt {
+  font-size: 11px;
+  color: var(--erp-ink-muted, var(--muted));
+  margin-bottom: 2px;
+}
+.product-sheet-dl dd {
+  margin: 0;
+  font-size: 13px;
+  color: var(--erp-ink, var(--ink));
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.product-sheet-span2 {
+  grid-column: 1 / -1;
+}
+.product-sheet-link-item {
+  display: grid;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid var(--erp-border, var(--line));
+  border-radius: var(--erp-radius-sm, 4px);
+  background: var(--erp-surface-subtle, #f8fafc);
+  font-size: 12px;
+}
+
+@media (max-width: 640px) {
+  .product-table th.is-sticky-left,
+  .product-table td.is-sticky-left,
+  .product-table th.is-sticky-right,
+  .product-table td.is-sticky-right {
+    position: static;
+    box-shadow: none;
+  }
+  .product-sheet-dl.product-sheet-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

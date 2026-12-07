@@ -3,23 +3,35 @@ import {
   ArrowLeft,
   ChevronDown,
   ChevronRight,
+  ClipboardCopy,
+  ClipboardPaste,
+  Columns3,
   Download,
+  Eye,
   Layers,
   List,
   Plus,
+  Rows3,
   Search,
   SlidersHorizontal,
 } from 'lucide-react'
-import { type ReactNode, useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { FulfillmentRule } from '../../../packages/order-sorting/fulfillment-rules'
 import { type AttributeRow, matchAttribute } from '../../../packages/order-sorting/rules'
 import type { SortingState } from '../../../packages/order-sorting/service'
 import type { ProductSalesAttributions } from '../../../packages/product-data/effective-sales'
-import { productFactories, resolvedProductFactory } from '../../../packages/product-data/factory'
 import {
+  type ProductFactory,
+  productFactories,
+  productFactoryColumn,
+  resolvedProductFactory,
+} from '../../../packages/product-data/factory'
+import {
+  productAttributeColumns,
   productMeasurements,
   productWeightColumn,
   splitLegacyProductMeasurements,
+  weightGrams,
 } from '../../../packages/product-data/measurements'
 import { deriveSeriesKey, type PendingSalesProduct } from '../../../packages/product-data/sales-gaps'
 import { isCGroupProduct, isSkuInProductCode } from '../../../packages/product-data/sku'
@@ -31,11 +43,28 @@ import {
   type SkuTeamPrefix,
   skuTeamNames,
 } from '../../../packages/product-data/team-prefixes'
+import {
+  Button,
+  Checkbox,
+  DataTable,
+  type DataTableColumn,
+  type DataTableDensity,
+  type DataTableSort,
+  Input,
+  SelectField,
+  StatusBadge,
+  ToastStack,
+  Tooltip,
+  useToastList,
+} from './components/ui'
 import { FileDropZone } from './file-drop-zone'
 import { FulfillmentRulesPanel, fulfillmentRulePath } from './fulfillment-pack'
 import { asset, download, downloadProductAttributes } from './order-sorting-files'
 import { invalidatePackClassification } from './order-sorting-queries'
+import { ProductBatchPasteDialog } from './product-batch-paste-dialog'
 import { ProductDataEditor } from './product-data-editor'
+import { serializeProductRowsToTsv } from './product-data-paste'
+import { ProductDetailSheet } from './product-detail-sheet'
 import {
   currentCostMonth,
   type MonthlyCostTarget,
@@ -75,46 +104,184 @@ const knownCostStores = ['U2', 'U4'] as const
 
 type ColumnPreset = 'ops' | 'specs' | 'all'
 type ColumnDef = {
+  id: string
   index: number | string
   label: string
   kind: string
   presets: readonly ColumnPreset[]
+  sticky?: 'left' | 'right'
+  width?: number
+  minWidth?: number
+  numeric?: boolean
+  sortable?: boolean
+  lockVisible?: boolean
 }
 
 const columns: readonly ColumnDef[] = [
-  { index: 2, label: '产品代码', kind: 'code', presets: ['ops', 'specs', 'all'] },
-  { index: 4, label: '名称', kind: 'name', presets: ['ops', 'specs', 'all'] },
-  { index: 'sales-team', label: '运营组', kind: 'group', presets: ['ops', 'all'] },
-  { index: 1, label: '归属运营', kind: 'group', presets: ['ops', 'all'] },
-  { index: 'rule-factory', label: '生产工厂', kind: 'rule-factory', presets: ['ops', 'all'] },
-  { index: 'rule-craft', label: '工艺', kind: 'rule-craft', presets: ['ops', 'all'] },
-  { index: 'purchasePrice', label: '采购单价', kind: 'monthly-cost', presets: ['ops', 'all'] },
-  { index: 'unitFreight', label: '单件运费', kind: 'monthly-cost', presets: ['ops', 'all'] },
-  { index: 'total', label: '单件成本', kind: 'monthly-cost', presets: ['ops', 'all'] },
-  { index: 'rule-quantity', label: '每售采购件数', kind: 'rule-quantity', presets: ['all'] },
-  { index: 0, label: '分组键', kind: 'group', presets: ['all'] },
-  { index: 6, label: '材质', kind: 'material', presets: ['specs', 'all'] },
-  { index: productWeightColumn, label: '重量（g）', kind: 'number', presets: ['specs', 'all'] },
+  {
+    id: 'code',
+    index: 2,
+    label: '产品代码',
+    kind: 'code',
+    presets: ['ops', 'specs', 'all'],
+    sticky: 'left',
+    width: 158,
+    sortable: true,
+    lockVisible: true,
+  },
+  {
+    id: 'name',
+    index: 4,
+    label: '名称',
+    kind: 'name',
+    presets: ['ops', 'specs', 'all'],
+    sticky: 'left',
+    width: 185,
+    sortable: true,
+    lockVisible: true,
+  },
+  {
+    id: 'sales-team',
+    index: 'sales-team',
+    label: '运营组',
+    kind: 'group',
+    presets: ['ops', 'all'],
+    minWidth: 84,
+    sortable: true,
+  },
+  {
+    id: 'owner',
+    index: 1,
+    label: '归属运营',
+    kind: 'group',
+    presets: ['ops', 'all'],
+    minWidth: 96,
+    sortable: true,
+  },
+  {
+    id: 'rule-factory',
+    index: 'rule-factory',
+    label: '生产工厂',
+    kind: 'rule-factory',
+    presets: ['ops', 'all'],
+    minWidth: 102,
+    sortable: true,
+  },
+  {
+    id: 'rule-craft',
+    index: 'rule-craft',
+    label: '工艺',
+    kind: 'rule-craft',
+    presets: ['ops', 'all'],
+    minWidth: 112,
+  },
+  {
+    id: 'purchasePrice',
+    index: 'purchasePrice',
+    label: '采购单价',
+    kind: 'monthly-cost',
+    presets: ['ops', 'all'],
+    numeric: true,
+    minWidth: 100,
+  },
+  {
+    id: 'unitFreight',
+    index: 'unitFreight',
+    label: '单件运费',
+    kind: 'monthly-cost',
+    presets: ['ops', 'all'],
+    numeric: true,
+    minWidth: 100,
+  },
+  {
+    id: 'total',
+    index: 'total',
+    label: '单件成本',
+    kind: 'monthly-cost',
+    presets: ['ops', 'all'],
+    numeric: true,
+    minWidth: 104,
+  },
+  {
+    id: 'rule-quantity',
+    index: 'rule-quantity',
+    label: '每售采购件数',
+    kind: 'rule-quantity',
+    presets: ['all'],
+    numeric: true,
+    minWidth: 98,
+  },
+  {
+    id: 'group-key',
+    index: 0,
+    label: '分组键',
+    kind: 'group',
+    presets: ['all'],
+    minWidth: 96,
+    sortable: true,
+  },
+  {
+    id: 'material',
+    index: 6,
+    label: '材质',
+    kind: 'material',
+    presets: ['specs', 'all'],
+    minWidth: 120,
+    sortable: true,
+  },
+  {
+    id: 'weight',
+    index: productWeightColumn,
+    label: '重量（g）',
+    kind: 'number',
+    presets: ['specs', 'all'],
+    numeric: true,
+    minWidth: 92,
+    sortable: true,
+  },
   ...productMeasurements.map(({ index, label }) => ({
+    id: `dim-${index}`,
     index,
     label: label + '（mm）',
     kind: 'number',
     presets: ['specs', 'all'] as const,
+    numeric: true,
+    minWidth: 88,
+    sortable: true,
   })),
-  { index: 7, label: '含贴标单价', kind: 'number', presets: ['specs', 'all'] },
-  { index: 'actions', label: '操作', kind: 'actions', presets: ['ops', 'specs', 'all'] },
+  {
+    id: 'label-price',
+    index: 7,
+    label: '含贴标单价',
+    kind: 'number',
+    presets: ['specs', 'all'],
+    numeric: true,
+    minWidth: 96,
+    sortable: true,
+  },
+  {
+    id: 'actions',
+    index: 'actions',
+    label: '操作',
+    kind: 'actions',
+    presets: ['ops', 'specs', 'all'],
+    sticky: 'right',
+    minWidth: 168,
+    lockVisible: true,
+  },
 ]
 
 const noProducts: AttributeRow[] = []
 const statePath = '/order-sorting/state'
 const itemSavePath = '/order-sorting/product-data/item'
+const batchItemsSavePath = '/order-sorting/product-data/batch-items'
 const productFilters = [
   { key: 'group', index: 0, label: '分组键', all: '全部分组' },
   { key: 'owner', index: 1, label: '运营', all: '全部运营' },
   { key: 'material', index: 6, label: '材质', all: '全部材质' },
 ] as const
 const emptyFilters = { group: '', owner: '', material: '' }
-const pageSize = 25
+const pendingPageSize = 25
 const pendingSalesPath = '/order-sorting/product-data/pending-sales'
 const salesTime = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai',
@@ -131,6 +298,28 @@ type ItemSaveResult = {
   index: number | null
   row: AttributeRow | null
   totalRows: number
+}
+
+type BatchSaveResult = {
+  revision: number
+  updatedAt: number
+  updatedCount: number
+  insertedCount: number
+  totalRows: number
+  rows: AttributeRow[]
+}
+
+type InlineEditState = {
+  rowIndex: number
+  colIndex: number
+  draft: string
+  lowRisk: boolean
+}
+
+type CellSaveState = {
+  key: string
+  status: 'saving' | 'saved' | 'error'
+  message?: string
 }
 
 async function bytes(file: File) {
@@ -155,22 +344,72 @@ function isRowJimei(row: AttributeRow) {
   return code.startsWith('HUJM') || /J1T/i.test(code) || /J1T/i.test(sku)
 }
 
+type ProductRowEntry = {
+  row: AttributeRow
+  index: number
+  detail: AttributeRow
+}
+
+function rowKeyOf(entry: ProductRowEntry) {
+  return `${entry.index}-${entry.detail[2] ?? ''}`
+}
+
 export function ProductDataPage() {
   const { admin, edit } = useAccess()
   const { params } = useLocation()
   const queryClient = useQueryClient()
+  const toast = useToastList()
   const packDate = params.get('packDate')
   const visibleViews = edit ? views : views.slice(0, 1)
   const view = visibleViews.find(({ id }) => id === params.get('view'))?.id ?? 'products'
 
   const [columnPreset, setColumnPreset] = useState<ColumnPreset>('ops')
+  const [hiddenColumns, setHiddenColumns] = useState<Set<string>>(() => new Set())
+  const [columnMenuOpen, setColumnMenuOpen] = useState(false)
+  const [density, setDensity] = useState<DataTableDensity>('compact')
+  const [sort, setSort] = useState<DataTableSort | null>(null)
+  const [pageSize, setPageSize] = useState(25)
   const [moreFiltersOpen, setMoreFiltersOpen] = useState(false)
-  const visibleColumns = columns.filter(
+
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
+  const [bulkFactory, setBulkFactory] = useState<ProductFactory | ''>('')
+  const [pasteOpen, setPasteOpen] = useState(false)
+  const [detailRowIndex, setDetailRowIndex] = useState<number | null>(null)
+
+  const [inlineEdit, setInlineEdit] = useState<InlineEditState | null>(null)
+  const [cellStatus, setCellStatus] = useState<CellSaveState | null>(null)
+  const columnMenuRef = useRef<HTMLDivElement>(null)
+  const inlineInputRef = useRef<HTMLInputElement>(null)
+  const productSearchId = useId()
+
+  const inlineRowIndex = inlineEdit?.rowIndex ?? null
+  const inlineColIndex = inlineEdit?.colIndex ?? null
+  useEffect(() => {
+    if (inlineRowIndex === null || inlineColIndex === null) return
+    const frame = requestAnimationFrame(() => inlineInputRef.current?.focus())
+    return () => cancelAnimationFrame(frame)
+  }, [inlineRowIndex, inlineColIndex])
+
+  useEffect(() => {
+    if (!columnMenuOpen) return
+    const onPointerDown = (event: MouseEvent) => {
+      if (!columnMenuRef.current?.contains(event.target as Node)) {
+        setColumnMenuOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    return () => document.removeEventListener('mousedown', onPointerDown)
+  }, [columnMenuOpen])
+
+  const presetColumns = columns.filter(
     (column) =>
       column.presets.includes(columnPreset) &&
       (column.kind === 'monthly-cost'
         ? admin
         : edit || typeof column.index === 'number' || column.index === 'actions'),
+  )
+  const visibleColumns = presetColumns.filter(
+    (column) => column.lockVisible || !hiddenColumns.has(column.id),
   )
 
   const [costMonth, setCostMonth] = useState(() => params.get('costMonth') || currentCostMonth())
@@ -247,7 +486,6 @@ export function ProductDataPage() {
     salesOnly?: boolean
   } | null>(null)
 
-  // Sync URL query params when navigating from /performance "补成本" jump link
   useEffect(() => {
     const qSearch = params.get('search')
     const qMonth = params.get('costMonth')
@@ -383,8 +621,9 @@ export function ProductDataPage() {
       clearFilters()
       setPage(Math.floor(savedRows.length / pageSize))
     }
-    // Immediately close modal & confirm save; refresh secondary queries in background without blocking UX
-    setMessage(next === undefined ? '销量归属已保存。' : next ? '产品资料已保存。' : '产品资料已移除。')
+    const text = next === undefined ? '销量归属已保存。' : next ? '产品资料已保存。' : '产品资料已移除。'
+    setMessage(text)
+    toast.push(text, 'success')
     setEditor(null)
     void Promise.all([
       queryClient.invalidateQueries({ queryKey: [fulfillmentRulePath] }),
@@ -396,6 +635,134 @@ export function ProductDataPage() {
         predicate: ({ queryKey }) => String(queryKey[0]).startsWith(fulfillmentRulePath + '/pending/'),
       }),
     ])
+  }
+
+  async function applyBatchItems(
+    items: { index: number | null; row: AttributeRow }[],
+    summaryPrefix = '批量保存完成',
+  ) {
+    if (!config) throw new Error('尚未初始化产品清单。')
+    const saved = await request<BatchSaveResult>(batchItemsSavePath, {
+      revision: config.revision,
+      items,
+    })
+    queryClient.setQueryData<SortingState>([statePath], (current) => {
+      if (!current?.config) return current
+      return {
+        ...current,
+        config: {
+          ...current.config,
+          revision: saved.revision,
+          updatedAt: saved.updatedAt,
+          rows: saved.rows,
+        },
+      }
+    })
+    setFeedbackView('products')
+    const summary = `${summaryPrefix}：更新 ${saved.updatedCount} 条、新增 ${saved.insertedCount} 条（版本 v${saved.revision}）。`
+    setMessage(summary)
+    toast.push(summary, 'success')
+    void Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['/order-sorting/product-data/sales-attributions'] }),
+      queryClient.invalidateQueries({ queryKey: [pendingSalesPath] }),
+      invalidatePackClassification(queryClient),
+    ])
+  }
+
+  /**
+   * Inline cell save with strict distinction between:
+   * - low-risk fields (name, material): optimistic TanStack Query cache update with automatic rollback on failure;
+   * - critical fields (weight): server-validated revision check before marking saved.
+   */
+  async function commitInlineEdit(active: InlineEditState) {
+    if (!config) return
+    const target = savedRows[active.rowIndex]
+    if (!target) {
+      setInlineEdit(null)
+      return
+    }
+    const base = splitLegacyProductMeasurements(target)
+    const nextRow: AttributeRow = Array.from(
+      { length: productAttributeColumns },
+      (_, i) => base[i] ?? null,
+    )
+    const rawTrimmed = active.draft.trim()
+    let parsedValue: string | number | null = rawTrimmed || null
+
+    if (active.colIndex === productWeightColumn) {
+      const parsedWeight = weightGrams(rawTrimmed)
+      if (parsedWeight === undefined) {
+        const msg = '重量请输入大于 0 的数值（单位 g）。'
+        setCellStatus({ key: `${active.rowIndex}:${active.colIndex}`, status: 'error', message: msg })
+        toast.push(msg, 'danger')
+        return
+      }
+      parsedValue = parsedWeight
+    }
+
+    if ((nextRow[active.colIndex] ?? null) === parsedValue) {
+      setInlineEdit(null)
+      return
+    }
+    nextRow[active.colIndex] = parsedValue
+
+    const cellKey = `${active.rowIndex}:${active.colIndex}`
+    setCellStatus({ key: cellKey, status: 'saving' })
+
+    let previousSnapshot: SortingState | undefined
+    if (active.lowRisk) {
+      await queryClient.cancelQueries({ queryKey: [statePath] })
+      previousSnapshot = queryClient.getQueryData<SortingState>([statePath])
+      queryClient.setQueryData<SortingState>([statePath], (current) => {
+        if (!current?.config) return current
+        const optimisticRows = [...current.config.rows]
+        optimisticRows[active.rowIndex] = nextRow
+        return {
+          ...current,
+          config: { ...current.config, rows: optimisticRows },
+        }
+      })
+      setInlineEdit(null)
+    }
+
+    try {
+      const saved = await request<ItemSaveResult>(itemSavePath, {
+        revision: config.revision,
+        index: active.rowIndex,
+        row: nextRow,
+      })
+      queryClient.setQueryData<SortingState>([statePath], (current) => {
+        if (!current?.config || !saved.row) return current
+        const confirmedRows = [...current.config.rows]
+        confirmedRows[active.rowIndex] = saved.row
+        return {
+          ...current,
+          config: {
+            ...current.config,
+            revision: saved.revision,
+            updatedAt: saved.updatedAt,
+            rows: confirmedRows,
+          },
+        }
+      })
+      if (!active.lowRisk) setInlineEdit(null)
+      setCellStatus({ key: cellKey, status: 'saved' })
+      toast.push(`已更新 ${String(nextRow[2] ?? '')}（v${saved.revision}）`, 'success')
+      void queryClient.invalidateQueries({ queryKey: [pendingSalesPath] })
+      window.setTimeout(() => {
+        setCellStatus((cur) => (cur?.key === cellKey && cur.status === 'saved' ? null : cur))
+      }, 1800)
+    } catch (failure) {
+      if (active.lowRisk && previousSnapshot) {
+        queryClient.setQueryData([statePath], previousSnapshot)
+        // Restore draft so user never loses typed input on rollback
+        setInlineEdit(active)
+      }
+      const msg = failure instanceof Error ? failure.message : '表内保存失败，请重试。'
+      setCellStatus({ key: cellKey, status: 'error', message: msg })
+      setError(new Error(msg))
+      toast.push(msg, 'danger')
+    }
   }
 
   function maintainRuleProduct(
@@ -537,7 +904,7 @@ export function ProductDataPage() {
     return assignedTeam(row) ?? (isCGroupProduct(code, group) ? 'c' : undefined)
   }
 
-  const products = useMemo(
+  const products = useMemo<ProductRowEntry[]>(
     () => savedRows.map((row, index) => ({ row, index, detail: splitLegacyProductMeasurements(row) })),
     [savedRows],
   )
@@ -639,20 +1006,55 @@ export function ProductDataPage() {
     )
   })
 
-  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize))
+  const sorted = (() => {
+    if (!sort) return filtered
+    const col = columns.find((c) => c.id === sort.columnId)
+    if (!col) return filtered
+    const dir = sort.direction === 'asc' ? 1 : -1
+    const extract = (entry: ProductRowEntry): string | number => {
+      if (col.index === 'sales-team') return displayTeam(entry.detail) ?? ''
+      if (col.index === 'rule-factory')
+        return resolvedProductFactory(entry.detail, matchedRule(entry.detail)) ?? ''
+      if (typeof col.index === 'number') {
+        const val = entry.detail[col.index]
+        if (col.numeric) {
+          const n = Number(val)
+          return Number.isFinite(n) ? n : -1
+        }
+        return filterValue(entry.detail, col.index)
+      }
+      return ''
+    }
+    return [...filtered].sort((a, b) => {
+      const va = extract(a)
+      const vb = extract(b)
+      if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * dir
+      return String(va).localeCompare(String(vb), 'zh-CN', { numeric: true }) * dir
+    })
+  })()
+
+  const pageCount = Math.max(1, Math.ceil(sorted.length / pageSize))
   const currentPage = Math.min(page, pageCount - 1)
-  const visible = filtered.slice(currentPage * pageSize, (currentPage + 1) * pageSize)
+  const visible = sorted.slice(currentPage * pageSize, (currentPage + 1) * pageSize)
+
   const registeredStore = costStore.trim().toUpperCase()
   const validCostMonth = /^\d{4}-\d{2}$/.test(costMonth)
+  const detailEntry = detailRowIndex !== null ? products[detailRowIndex] : undefined
+  const detailCode = detailEntry
+    ? String(detailEntry.detail[2] ?? '')
+        .trim()
+        .toUpperCase()
+    : ''
   const visibleCodes = [
     ...new Set(
-      visible
-        .map(({ detail }) =>
+      [
+        ...visible.map(({ detail }) =>
           String(detail[2] ?? '')
             .trim()
             .toUpperCase(),
-        )
-        .filter(Boolean),
+        ),
+        detailCode,
+      ].filter(Boolean),
     ),
   ]
   const monthlyCosts = useProductMonthlyCosts(
@@ -673,6 +1075,269 @@ export function ProductDataPage() {
     const items = pendingSales.data ?? []
     return new Set(items.map((item) => item.seriesKey || deriveSeriesKey(item.sku, item.code))).size
   }, [pendingSales.data])
+
+  const selectedEntries = useMemo(
+    () => visible.filter((entry) => selectedIds.has(rowKeyOf(entry))),
+    [visible, selectedIds],
+  )
+
+  async function bulkApplyFactory() {
+    if (!bulkFactory || !selectedEntries.length) return
+    await perform(`正在批量更新 ${selectedEntries.length} 条工厂归属`, async () => {
+      const payload = selectedEntries.map(({ index, detail }) => {
+        const next: AttributeRow = Array.from(
+          { length: productAttributeColumns },
+          (_, i) => detail[i] ?? null,
+        )
+        next[productFactoryColumn] = bulkFactory
+        return { index, row: next }
+      })
+      await applyBatchItems(payload, `已批量设置工厂「${bulkFactory}」`)
+      setSelectedIds(new Set())
+      setBulkFactory('')
+    })
+  }
+
+  async function copySelectedTsv() {
+    if (!selectedEntries.length) return
+    const tsv = serializeProductRowsToTsv(selectedEntries.map((entry) => entry.detail))
+    try {
+      await navigator.clipboard.writeText(tsv)
+      toast.push(
+        `已复制 ${selectedEntries.length} 条产品资料到剪贴板（可直接粘贴至 Excel）。`,
+        'success',
+      )
+    } catch {
+      toast.push('浏览器未授予剪贴板权限，请使用「导出清单」。', 'warning')
+    }
+  }
+
+  function renderInlineEditableCell(
+    entry: ProductRowEntry,
+    colIndex: number,
+    lowRisk: boolean,
+    display: string,
+  ) {
+    const key = `${entry.index}:${colIndex}`
+    const isEditing = inlineEdit?.rowIndex === entry.index && inlineEdit?.colIndex === colIndex
+    const status = cellStatus?.key === key ? cellStatus : null
+
+    if (isEditing) {
+      return (
+        <input
+          ref={inlineInputRef}
+          className="erp-inline-cell-input"
+          aria-label={`表内编辑 ${String(entry.detail[2] ?? '')}`}
+          value={inlineEdit.draft}
+          onChange={(event) => setInlineEdit({ ...inlineEdit, draft: event.target.value })}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              void commitInlineEdit(inlineEdit)
+            } else if (event.key === 'Escape') {
+              event.preventDefault()
+              setInlineEdit(null)
+              setCellStatus(null)
+            }
+          }}
+          onBlur={() => void commitInlineEdit(inlineEdit)}
+        />
+      )
+    }
+
+    if (!edit) {
+      return <span title={display}>{display || '—'}</span>
+    }
+
+    const startEditing = () => {
+      if (busy) return
+      setInlineEdit({
+        rowIndex: entry.index,
+        colIndex,
+        draft: display,
+        lowRisk,
+      })
+      setCellStatus(null)
+    }
+
+    return (
+      <button
+        type="button"
+        className="erp-inline-cell"
+        title={`${display || '空'}（双击或按 Enter 表内编辑）`}
+        onDoubleClick={startEditing}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault()
+            startEditing()
+          }
+        }}
+      >
+        <span>{display || '—'}</span>
+        {status && (
+          <span className={`erp-inline-status-chip is-${status.status}`}>
+            {status.status === 'saving' ? '保存中' : status.status === 'saved' ? '已保存' : '失败'}
+          </span>
+        )}
+      </button>
+    )
+  }
+
+  const tableColumns: DataTableColumn<ProductRowEntry>[] = visibleColumns.map((col) => ({
+    id: col.id,
+    header: col.label,
+    width: col.width,
+    minWidth: col.minWidth,
+    sticky: col.sticky,
+    numeric: col.numeric,
+    sortable: col.sortable,
+    headerClassName: 'product-column-' + col.kind,
+    cellClassName: 'product-column-' + col.kind,
+    render: (entry) => {
+      const { row, index, detail } = entry
+      const code = String(detail[2] ?? '')
+        .trim()
+        .toUpperCase()
+      const rule = matchedRule(detail)
+      const team = displayTeam(detail)
+      const factory = resolvedProductFactory(detail, rule)
+      const costRows = costsByCode.get(code) ?? []
+      const costCell = (field: 'purchasePrice' | 'unitFreight' | 'total') =>
+        !code || !registeredStore || !validCostMonth
+          ? '—'
+          : monthlyCosts.isLoading
+            ? '加载中…'
+            : monthlyCosts.error
+              ? '读取失败'
+              : productMonthlyCostValue(costRows, field)
+
+      if (col.index === 'actions') {
+        return (
+          <div className="actions product-row-actions">
+            <Button
+              size="xs"
+              variant="ghost"
+              aria-label={`查看详情 ${code || '第' + (index + 2) + '行'}`}
+              onClick={() => setDetailRowIndex(index)}
+            >
+              <Eye size={13} aria-hidden="true" />
+              详情
+            </Button>
+            {edit && (
+              <button
+                type="button"
+                className="secondary"
+                disabled={!!busy || editorLoading}
+                aria-label={`编辑资料 ${code || '第' + (index + 2) + '行'}`}
+                onClick={() => openProduct(index, row)}
+              >
+                编辑
+              </button>
+            )}
+            {admin && (
+              <button
+                type="button"
+                className="secondary"
+                disabled={!code || !registeredStore || !validCostMonth}
+                aria-label={`登记月度成本 ${code}`}
+                onClick={() => {
+                  const sample = String(detail[3] ?? '')
+                    .trim()
+                    .toUpperCase()
+                  setCostTarget({
+                    code,
+                    name: String(detail[4] ?? '').trim(),
+                    sample: sample === code ? '' : sample,
+                  })
+                }}
+              >
+                登记成本
+              </button>
+            )}
+            {edit && !factory && fulfillmentRules.isSuccess && (
+              <button
+                type="button"
+                className="secondary"
+                disabled={!!busy || editorLoading}
+                aria-label={`设置工厂 ${code}`}
+                onClick={() => openProduct(index, row, { focusFactory: true })}
+              >
+                设工厂
+              </button>
+            )}
+          </div>
+        )
+      }
+
+      if (col.index === 2) {
+        return (
+          <button
+            type="button"
+            className="product-code-trigger"
+            title={`查看 ${code || '产品'} 详情抽屉`}
+            onClick={() => setDetailRowIndex(index)}
+          >
+            <span>{filterValue(detail, 2) || '—'}</span>
+          </button>
+        )
+      }
+
+      if (col.index === 4) {
+        return renderInlineEditableCell(entry, 4, true, filterValue(detail, 4))
+      }
+      if (col.index === 6) {
+        return renderInlineEditableCell(entry, 6, true, filterValue(detail, 6))
+      }
+      if (col.index === productWeightColumn) {
+        return renderInlineEditableCell(
+          entry,
+          productWeightColumn,
+          false,
+          filterValue(detail, productWeightColumn),
+        )
+      }
+
+      if (col.index === 'sales-team') {
+        return team === 'jimei' ? (
+          <StatusBadge tone="teal" dot>
+            集美
+          </StatusBadge>
+        ) : team ? (
+          <StatusBadge tone={team === 'c' ? 'info' : 'neutral'} dot>
+            {skuTeamNames[team]}
+          </StatusBadge>
+        ) : (
+          '—'
+        )
+      }
+      if (col.index === 'rule-factory') {
+        return factory ?? <span className="muted">未设置</span>
+      }
+      if (col.index === 'rule-craft') {
+        return !rule ? (
+          <span className="muted">—</span>
+        ) : rule.excluded ? (
+          <span className="dispatch-state">已排除</span>
+        ) : (
+          <>
+            {rule.craft ?? '—'}
+            {rule.pod && <span className="product-pod-chip">八点半</span>}
+          </>
+        )
+      }
+      if (col.index === 'rule-quantity') {
+        return !rule || rule.excluded ? '—' : String(rule.piecesPerSale ?? 1)
+      }
+      if (col.index === 'purchasePrice' || col.index === 'unitFreight' || col.index === 'total') {
+        return costCell(col.index)
+      }
+      if (typeof col.index === 'number') {
+        const text = filterValue(detail, col.index)
+        return <span title={text}>{text || '—'}</span>
+      }
+      return '—'
+    },
+  }))
 
   return (
     <div className="product-data-page">
@@ -731,35 +1396,38 @@ export function ProductDataPage() {
               className="product-list"
               extra={
                 <div className="actions product-primary-actions">
-                  <button
-                    type="button"
-                    className="secondary"
-                    disabled={!config || !!busy}
-                    onClick={() => void exportRows()}
-                  >
-                    <Download size={15} aria-hidden="true" /> 导出清单
-                  </button>
+                  <Button size="sm" disabled={!config || !!busy} onClick={() => void exportRows()}>
+                    <Download size={14} aria-hidden="true" /> 导出清单
+                  </Button>
                   {edit && (
                     <>
-                      <button
-                        type="button"
-                        className="secondary"
+                      <Tooltip content="从 Excel 复制多行粘贴，逐行预览字段变更并原子写入">
+                        <Button
+                          size="sm"
+                          disabled={!config || !!busy || editorLoading}
+                          onClick={() => setPasteOpen(true)}
+                        >
+                          <ClipboardPaste size={14} aria-hidden="true" /> 批量粘贴
+                        </Button>
+                      </Tooltip>
+                      <Button
+                        size="sm"
                         disabled={!!busy || editorLoading}
                         onClick={() => maintainSalesPrefix()}
                       >
                         新增销量归属
-                      </button>
-                      <button
-                        type="button"
-                        className="primary"
+                      </Button>
+                      <Button
+                        variant="primary"
+                        size="sm"
                         disabled={!config || !!busy || editorLoading}
                         onClick={() => {
                           setProductList('catalog')
                           openProduct(null, [])
                         }}
                       >
-                        <Plus size={15} aria-hidden="true" /> 新增产品
-                      </button>
+                        <Plus size={14} aria-hidden="true" /> 新增产品
+                      </Button>
                     </>
                   )}
                 </div>
@@ -818,6 +1486,58 @@ export function ProductDataPage() {
                           </button>
                         ))}
                       </fieldset>
+
+                      <div className="product-table-controls">
+                        <Button
+                          size="sm"
+                          variant="subtle"
+                          aria-label={density === 'compact' ? '切换为舒适行高' : '切换为紧凑行高'}
+                          onClick={() =>
+                            setDensity((d) => (d === 'compact' ? 'comfortable' : 'compact'))
+                          }
+                        >
+                          <Rows3 size={13} aria-hidden="true" />
+                          {density === 'compact' ? '紧凑行高' : '标准行高'}
+                        </Button>
+
+                        <div className="erp-popover-wrap" ref={columnMenuRef}>
+                          <Button
+                            size="sm"
+                            variant="subtle"
+                            aria-expanded={columnMenuOpen}
+                            onClick={() => setColumnMenuOpen((open) => !open)}
+                          >
+                            <Columns3 size={13} aria-hidden="true" />
+                            列显示
+                          </Button>
+                          {columnMenuOpen && (
+                            <fieldset className="erp-popover" aria-label="列可见性控制">
+                              <div className="erp-popover-title">切换当前视图可见列</div>
+                              {presetColumns
+                                .filter((col) => !col.lockVisible)
+                                .map((col) => {
+                                  const shown = !hiddenColumns.has(col.id)
+                                  return (
+                                    <Checkbox
+                                      key={col.id}
+                                      checked={shown}
+                                      label={col.label}
+                                      onChange={(checked) => {
+                                        setHiddenColumns((prev) => {
+                                          const next = new Set(prev)
+                                          if (checked) next.delete(col.id)
+                                          else next.add(col.id)
+                                          return next
+                                        })
+                                      }}
+                                    />
+                                  )
+                                })}
+                            </fieldset>
+                          )}
+                        </div>
+                      </div>
+
                       {admin && (
                         <fieldset className="product-cost-capsule" aria-label="月度成本筛选">
                           <label className="cost-capsule-field">
@@ -872,6 +1592,7 @@ export function ProductDataPage() {
                           <button
                             type="button"
                             className="secondary"
+                            aria-label="下载成本模板"
                             disabled={!!busy || !registeredStore || !validCostMonth}
                             onClick={() =>
                               void perform('正在生成成本模板', () =>
@@ -918,20 +1639,24 @@ export function ProductDataPage() {
                   <>
                     <div className="product-filter-card">
                       <fieldset className="product-filter-bar" aria-label="产品筛选">
-                        <label className="product-filter-search">
+                        <label className="product-filter-search" htmlFor={productSearchId}>
                           搜索产品
-                          <span>
-                            <Search size={16} aria-hidden="true" />
-                            <input
-                              type="search"
-                              value={search}
-                              placeholder="产品代码、SKU、品名或运营"
-                              onChange={(event) => {
-                                setSearch(event.target.value)
-                                setPage(0)
-                              }}
-                            />
-                          </span>
+                          <Input
+                            id={productSearchId}
+                            type="search"
+                            aria-label="搜索产品"
+                            icon={<Search size={14} aria-hidden="true" />}
+                            value={search}
+                            placeholder="产品代码、SKU、品名或运营"
+                            onChange={(event) => {
+                              setSearch(event.target.value)
+                              setPage(0)
+                            }}
+                            onClear={() => {
+                              setSearch('')
+                              setPage(0)
+                            }}
+                          />
                         </label>
                         {edit && (
                           <label>
@@ -1101,6 +1826,11 @@ export function ProductDataPage() {
                           {activeFilters ? `${filtered.length} / ${products.length}` : products.length}
                         </strong>{' '}
                         个产品
+                        {edit && (
+                          <span className="muted" style={{ marginLeft: 8 }}>
+                            · 双击名称/材质/重量可表内快改，点击产品代码展开详情抽屉
+                          </span>
+                        )}
                       </div>
                       {admin && (
                         <span className="muted product-cost-context-hint">
@@ -1108,6 +1838,44 @@ export function ProductDataPage() {
                         </span>
                       )}
                     </div>
+
+                    {edit && selectedEntries.length > 0 && (
+                      <section className="erp-bulk-bar" aria-label="批量操作栏">
+                        <span>
+                          当前页已选 <strong>{selectedEntries.length}</strong>{' '}
+                          条产品（仅作用于当前页已选项）
+                        </span>
+                        <div className="erp-bulk-actions">
+                          <SelectField
+                            size="sm"
+                            aria-label="批量目标工厂"
+                            value={bulkFactory}
+                            onChange={(event) =>
+                              setBulkFactory(event.target.value as ProductFactory | '')
+                            }
+                            options={[
+                              { value: '', label: '批量设生产工厂…' },
+                              ...productFactories.map((f) => ({ value: f, label: f })),
+                            ]}
+                          />
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            disabled={!bulkFactory || !!busy}
+                            onClick={() => void bulkApplyFactory()}
+                          >
+                            应用到已选 {selectedEntries.length} 条
+                          </Button>
+                          <Button size="sm" onClick={() => void copySelectedTsv()}>
+                            <ClipboardCopy size={13} aria-hidden="true" />
+                            复制为 TSV
+                          </Button>
+                          <Button size="sm" variant="ghost" onClick={() => setSelectedIds(new Set())}>
+                            清空已选
+                          </Button>
+                        </div>
+                      </section>
+                    )}
 
                     {edit && fulfillmentRules.error && (
                       <ErrorBox
@@ -1142,170 +1910,107 @@ export function ProductDataPage() {
                       />
                     )}
 
-                    <div className="table-wrap product-table">
-                      <table aria-label="产品资料表">
-                        <thead>
-                          <tr>
-                            {visibleColumns.map(({ index, label, kind }) => (
-                              <th key={String(index)} className={'product-column-' + kind}>
-                                {label}
-                              </th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {visible.map(({ row, index, detail }) => {
-                            const code = String(detail[2] ?? '')
-                              .trim()
-                              .toUpperCase()
-                            const rule = matchedRule(detail)
-                            const team = displayTeam(detail)
-                            const factory = resolvedProductFactory(detail, rule)
-                            const costRows = costsByCode.get(code) ?? []
-                            const costCell = (field: 'purchasePrice' | 'unitFreight' | 'total') =>
-                              !code || !registeredStore || !validCostMonth
-                                ? '—'
-                                : monthlyCosts.isLoading
-                                  ? '加载中…'
-                                  : monthlyCosts.error
-                                    ? '读取失败'
-                                    : productMonthlyCostValue(costRows, field)
-                            const sortingFields: Record<string, ReactNode> = {
-                              'sales-team':
-                                team === 'jimei' ? (
-                                  <span className="sales-team-pill tone-teal">集美</span>
-                                ) : team ? (
-                                  <span
-                                    className={`sales-team-pill tone-${team === 'c' ? 'blue' : 'slate'}`}
-                                  >
-                                    {skuTeamNames[team]}
-                                  </span>
-                                ) : (
-                                  '—'
-                                ),
-                              'rule-factory': factory ?? <span className="muted">未设置</span>,
-                              'rule-craft': !rule ? (
-                                <span className="muted">—</span>
-                              ) : rule.excluded ? (
-                                <span className="dispatch-state">已排除</span>
-                              ) : (
-                                <>
-                                  {rule.craft ?? '—'}
-                                  {rule.pod && <span className="product-pod-chip">八点半</span>}
-                                </>
-                              ),
-                              'rule-quantity':
-                                !rule || rule.excluded ? '—' : String(rule.piecesPerSale ?? 1),
-                              purchasePrice: costCell('purchasePrice'),
-                              unitFreight: costCell('unitFreight'),
-                              total: costCell('total'),
-                            }
-                            return (
-                              <tr key={`${index}-${detail[2] ?? ''}`}>
-                                {visibleColumns.map(({ index: column, kind }) =>
-                                  column === 'actions' ? (
-                                    <td key={column} className={'product-column-' + kind}>
-                                      <div className="actions product-row-actions">
-                                        {edit && (
-                                          <button
-                                            type="button"
-                                            className="secondary"
-                                            disabled={!!busy || editorLoading}
-                                            aria-label={`编辑资料 ${code || '第' + (index + 2) + '行'}`}
-                                            onClick={() => openProduct(index, row)}
-                                          >
-                                            编辑
-                                          </button>
-                                        )}
-                                        {admin && (
-                                          <button
-                                            type="button"
-                                            className="secondary"
-                                            disabled={!code || !registeredStore || !validCostMonth}
-                                            aria-label={`登记月度成本 ${code}`}
-                                            onClick={() => {
-                                              const sample = String(detail[3] ?? '')
-                                                .trim()
-                                                .toUpperCase()
-                                              setCostTarget({
-                                                code,
-                                                name: String(detail[4] ?? '').trim(),
-                                                sample: sample === code ? '' : sample,
-                                              })
-                                            }}
-                                          >
-                                            登记成本
-                                          </button>
-                                        )}
-                                        {edit && !factory && fulfillmentRules.isSuccess && (
-                                          <button
-                                            type="button"
-                                            className="secondary"
-                                            disabled={!!busy || editorLoading}
-                                            aria-label={`设置工厂 ${code}`}
-                                            onClick={() =>
-                                              openProduct(index, row, { focusFactory: true })
-                                            }
-                                          >
-                                            设工厂
-                                          </button>
-                                        )}
-                                      </div>
-                                    </td>
-                                  ) : typeof column === 'string' ? (
-                                    <td key={column} className={'product-column-' + kind}>
-                                      {sortingFields[column]}
-                                    </td>
-                                  ) : (
-                                    <td key={column} className={'product-column-' + kind}>
-                                      <span title={filterValue(detail, column)}>
-                                        {filterValue(detail, column) || '—'}
-                                      </span>
-                                    </td>
-                                  ),
-                                )}
-                              </tr>
-                            )
-                          })}
-                          {!visible.length && (
-                            <tr>
-                              <td className="product-empty" colSpan={visibleColumns.length}>
-                                {activeFilters ? '当前筛选下没有产品' : '暂无产品资料'}
-                              </td>
-                            </tr>
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    <div className="product-list-toolbar product-list-footer">
-                      <span>{config && `清单版本 v${config.revision}`}</span>
-                      <div className="actions">
-                        <button
-                          type="button"
-                          className="secondary"
-                          disabled={!currentPage}
-                          onClick={() => setPage(currentPage - 1)}
-                        >
-                          上一页
-                        </button>
-                        <span>
-                          {currentPage + 1} / {pageCount}
-                        </span>
-                        <button
-                          type="button"
-                          className="secondary"
-                          disabled={currentPage + 1 >= pageCount}
-                          onClick={() => setPage(currentPage + 1)}
-                        >
-                          下一页
-                        </button>
-                      </div>
-                    </div>
+                    <DataTable
+                      ariaLabel="产品资料表"
+                      wrapClassName="product-table"
+                      rows={visible}
+                      columns={tableColumns}
+                      getRowId={rowKeyOf}
+                      density={density}
+                      sort={sort}
+                      onSortChange={(next) => {
+                        setSort(next)
+                        setPage(0)
+                      }}
+                      selectable={edit}
+                      selectedIds={selectedIds}
+                      onToggleRow={(id, checked) => {
+                        setSelectedIds((prev) => {
+                          const next = new Set(prev)
+                          if (checked) next.add(id)
+                          else next.delete(id)
+                          return next
+                        })
+                      }}
+                      onTogglePage={(ids, checked) => {
+                        setSelectedIds((prev) => {
+                          const next = new Set(prev)
+                          for (const id of ids) {
+                            if (checked) next.add(id)
+                            else next.delete(id)
+                          }
+                          return next
+                        })
+                      }}
+                      empty={{
+                        kind: activeFilters ? 'filtered' : 'empty',
+                        title: activeFilters ? '当前筛选下没有产品' : '暂无产品资料',
+                        description: activeFilters
+                          ? '可以放宽筛选条件或一键重置当前筛选。'
+                          : '请导入属性清单或新增第一条产品档案。',
+                        action: activeFilters ? (
+                          <Button size="sm" onClick={clearFilters}>
+                            清除全部筛选
+                          </Button>
+                        ) : undefined,
+                      }}
+                      pagination={{
+                        page: currentPage,
+                        pageSize,
+                        total: sorted.length,
+                        onPageChange: (nextPage) => setPage(nextPage),
+                        onPageSizeChange: (nextSize) => {
+                          setPageSize(nextSize)
+                          setPage(0)
+                        },
+                        metaLeft: config ? <span>清单版本 v{config.revision}</span> : null,
+                      }}
+                    />
                   </>
                 )}
               </div>
             </Panel>
+          )}
+
+          {detailEntry && (
+            <ProductDetailSheet
+              open={detailRowIndex !== null}
+              row={detailEntry.detail}
+              code={detailCode}
+              team={displayTeam(detailEntry.detail)}
+              operator={productOperator(detailEntry.detail)}
+              factory={resolvedProductFactory(detailEntry.detail, matchedRule(detailEntry.detail))}
+              rule={matchedRule(detailEntry.detail)}
+              admin={admin}
+              edit={edit}
+              costStore={registeredStore}
+              costMonth={costMonth}
+              costRows={costsByCode.get(detailCode) ?? []}
+              onEdit={() => {
+                const target = detailEntry
+                setDetailRowIndex(null)
+                openProduct(target.index, target.row)
+              }}
+              onEditCost={() => {
+                const sample = String(detailEntry.detail[3] ?? '')
+                  .trim()
+                  .toUpperCase()
+                setCostTarget({
+                  code: detailCode,
+                  name: String(detailEntry.detail[4] ?? '').trim(),
+                  sample: sample === detailCode ? '' : sample,
+                })
+              }}
+              onClose={() => setDetailRowIndex(null)}
+            />
+          )}
+
+          {edit && pasteOpen && (
+            <ProductBatchPasteDialog
+              rows={savedRows}
+              onApply={(items) => applyBatchItems(items, 'Excel 批量粘贴写入完成')}
+              onClose={() => setPasteOpen(false)}
+            />
           )}
 
           {admin && costTarget && (
@@ -1320,6 +2025,7 @@ export function ProductDataPage() {
                 setFeedbackView('products')
                 setError(null)
                 setMessage('月度成本已保存。')
+                toast.push('月度成本已保存。', 'success')
                 void queryClient.invalidateQueries({ queryKey: monthlyCostQueryKey })
               }}
             />
@@ -1332,9 +2038,9 @@ export function ProductDataPage() {
                 setCostImportOpen(false)
                 setFeedbackView('products')
                 setError(null)
-                setMessage(
-                  `成本导入完成，新增 ${inserted} 条、更新 ${updated} 条、无变化 ${unchanged} 条。`,
-                )
+                const msg = `成本导入完成，新增 ${inserted} 条、更新 ${updated} 条、无变化 ${unchanged} 条。`
+                setMessage(msg)
+                toast.push(msg, 'success')
                 void queryClient.invalidateQueries({ queryKey: monthlyCostQueryKey })
               }}
             />
@@ -1451,6 +2157,8 @@ export function ProductDataPage() {
           )}
         </>
       )}
+
+      <ToastStack items={toast.items} onDismiss={toast.dismiss} />
     </div>
   )
 }
@@ -1543,7 +2251,7 @@ function PendingSalesList({
   }, [filtered, sortBy])
 
   const activeTotal = mode === 'series' ? seriesGroups.length : filtered.length
-  const pageCount = Math.max(1, Math.ceil(activeTotal / pageSize))
+  const pageCount = Math.max(1, Math.ceil(activeTotal / pendingPageSize))
   const currentPage = Math.min(page, pageCount - 1)
 
   function toggleSeries(key: string) {
@@ -1654,114 +2362,116 @@ function PendingSalesList({
         </p>
       ) : mode === 'series' ? (
         <section className="pending-series-list" aria-label="按系列聚合的待补销量资料">
-          {seriesGroups.slice(currentPage * pageSize, (currentPage + 1) * pageSize).map((group) => {
-            const isOpen = !!expanded[group.seriesKey]
-            const teamMeta = group.team ? pendingTeamLabels[group.team] : null
-            return (
-              <article key={group.seriesKey} className="pending-series-card">
-                <div className="pending-series-head">
-                  <button
-                    type="button"
-                    className="pending-series-info"
-                    aria-expanded={isOpen}
-                    aria-label={`展开系列 ${group.seriesKey}`}
-                    onClick={() => toggleSeries(group.seriesKey)}
-                  >
-                    <span className="pending-series-chevron" aria-hidden="true">
-                      {isOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                    </span>
-                    <span className="pending-series-content">
-                      <span className="pending-series-title-row">
-                        <strong className="product-code">{group.seriesKey}</strong>
-                        {teamMeta && (
-                          <span className={`sales-team-pill tone-${teamMeta.tone}`}>
-                            {teamMeta.label}
-                          </span>
-                        )}
-                        <span className="pending-series-count">{group.items.length} 个 SKU</span>
-                        {group.knownName && (
-                          <span className="pending-series-name">{group.knownName}</span>
-                        )}
-                      </span>
-                      <span className="pending-series-meta">
-                        <span className="product-gap-tags">
-                          {group.missingNameCount > 0 && (
-                            <span className="product-gap-tag">
-                              缺品名{group.items.length > 1 ? ` (${group.missingNameCount})` : ''}
-                            </span>
-                          )}
-                          {group.missingOwnerCount > 0 && (
-                            <span className="product-gap-tag">
-                              缺运营{group.items.length > 1 ? ` (${group.missingOwnerCount})` : ''}
-                            </span>
-                          )}
-                        </span>
-                        <span className="muted">
-                          近统计合计 <strong>{group.totalUnits}</strong> 件 · 最近出单{' '}
-                          {group.latestSeenAt ? salesTime.format(new Date(group.latestSeenAt)) : '—'}
-                        </span>
-                      </span>
-                    </span>
-                  </button>
-                  <div className="actions">
+          {seriesGroups
+            .slice(currentPage * pendingPageSize, (currentPage + 1) * pendingPageSize)
+            .map((group) => {
+              const isOpen = !!expanded[group.seriesKey]
+              const teamMeta = group.team ? pendingTeamLabels[group.team] : null
+              return (
+                <article key={group.seriesKey} className="pending-series-card">
+                  <div className="pending-series-head">
                     <button
                       type="button"
-                      className="primary pending-series-fill-btn"
-                      disabled={!canEdit}
-                      onClick={() => onEdit(group.leadItem, group.seriesKey)}
+                      className="pending-series-info"
+                      aria-expanded={isOpen}
+                      aria-label={`展开系列 ${group.seriesKey}`}
+                      onClick={() => toggleSeries(group.seriesKey)}
                     >
-                      {group.items.length > 1 ? '按系列补资料' : '补资料'}
+                      <span className="pending-series-chevron" aria-hidden="true">
+                        {isOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                      </span>
+                      <span className="pending-series-content">
+                        <span className="pending-series-title-row">
+                          <strong className="product-code">{group.seriesKey}</strong>
+                          {teamMeta && (
+                            <span className={`sales-team-pill tone-${teamMeta.tone}`}>
+                              {teamMeta.label}
+                            </span>
+                          )}
+                          <span className="pending-series-count">{group.items.length} 个 SKU</span>
+                          {group.knownName && (
+                            <span className="pending-series-name">{group.knownName}</span>
+                          )}
+                        </span>
+                        <span className="pending-series-meta">
+                          <span className="product-gap-tags">
+                            {group.missingNameCount > 0 && (
+                              <span className="product-gap-tag">
+                                缺品名{group.items.length > 1 ? ` (${group.missingNameCount})` : ''}
+                              </span>
+                            )}
+                            {group.missingOwnerCount > 0 && (
+                              <span className="product-gap-tag">
+                                缺运营{group.items.length > 1 ? ` (${group.missingOwnerCount})` : ''}
+                              </span>
+                            )}
+                          </span>
+                          <span className="muted">
+                            近统计合计 <strong>{group.totalUnits}</strong> 件 · 最近出单{' '}
+                            {group.latestSeenAt ? salesTime.format(new Date(group.latestSeenAt)) : '—'}
+                          </span>
+                        </span>
+                      </span>
                     </button>
+                    <div className="actions">
+                      <button
+                        type="button"
+                        className="primary pending-series-fill-btn"
+                        disabled={!canEdit}
+                        onClick={() => onEdit(group.leadItem, group.seriesKey)}
+                      >
+                        {group.items.length > 1 ? '按系列补资料' : '补资料'}
+                      </button>
+                    </div>
                   </div>
-                </div>
-                {isOpen && (
-                  <div className="pending-series-children">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>子 SKU</th>
-                          <th>当前品名</th>
-                          <th>缺项</th>
-                          <th>最近统计销量</th>
-                          <th>单独操作</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {group.items.map((item) => (
-                          <tr key={item.sku}>
-                            <td>
-                              <span className="product-code">{item.sku}</span>
-                            </td>
-                            <td>{item.name || '—'}</td>
-                            <td>
-                              <div className="product-gap-tags">
-                                {item.missingName && <span className="product-gap-tag">缺品名</span>}
-                                {item.missingOwner && <span className="product-gap-tag">缺运营</span>}
-                              </div>
-                            </td>
-                            <td>
-                              {item.units} 件 ·{' '}
-                              <span className="muted">{salesTime.format(new Date(item.seenAt))}</span>
-                            </td>
-                            <td>
-                              <button
-                                type="button"
-                                className="secondary"
-                                disabled={!canEdit}
-                                onClick={() => onEdit(item)}
-                              >
-                                单独补录
-                              </button>
-                            </td>
+                  {isOpen && (
+                    <div className="pending-series-children">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>子 SKU</th>
+                            <th>当前品名</th>
+                            <th>缺项</th>
+                            <th>最近统计销量</th>
+                            <th>单独操作</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </article>
-            )
-          })}
+                        </thead>
+                        <tbody>
+                          {group.items.map((item) => (
+                            <tr key={item.sku}>
+                              <td>
+                                <span className="product-code">{item.sku}</span>
+                              </td>
+                              <td>{item.name || '—'}</td>
+                              <td>
+                                <div className="product-gap-tags">
+                                  {item.missingName && <span className="product-gap-tag">缺品名</span>}
+                                  {item.missingOwner && <span className="product-gap-tag">缺运营</span>}
+                                </div>
+                              </td>
+                              <td>
+                                {item.units} 件 ·{' '}
+                                <span className="muted">{salesTime.format(new Date(item.seenAt))}</span>
+                              </td>
+                              <td>
+                                <button
+                                  type="button"
+                                  className="secondary"
+                                  disabled={!canEdit}
+                                  onClick={() => onEdit(item)}
+                                >
+                                  单独补录
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </article>
+              )
+            })}
         </section>
       ) : (
         <div className="table-wrap product-rule-table">
@@ -1776,37 +2486,41 @@ function PendingSalesList({
               </tr>
             </thead>
             <tbody>
-              {filtered.slice(currentPage * pageSize, (currentPage + 1) * pageSize).map((item) => (
-                <tr key={item.sku}>
-                  <td>
-                    <strong className="product-code">{item.sku}</strong>
-                    <small className="sorting-filename">
-                      系列 {item.seriesKey || deriveSeriesKey(item.sku, item.code)}
-                    </small>
-                  </td>
-                  <td>{item.name || '—'}</td>
-                  <td>
-                    <div className="product-gap-tags">
-                      {item.missingName && <span className="product-gap-tag">缺品名</span>}
-                      {item.missingOwner && <span className="product-gap-tag">缺运营</span>}
-                    </div>
-                  </td>
-                  <td>
-                    {item.units} 件{' '}
-                    <small className="sorting-filename">{salesTime.format(new Date(item.seenAt))}</small>
-                  </td>
-                  <td>
-                    <button
-                      type="button"
-                      className="secondary"
-                      disabled={!canEdit}
-                      onClick={() => onEdit(item)}
-                    >
-                      补资料
-                    </button>
-                  </td>
-                </tr>
-              ))}
+              {filtered
+                .slice(currentPage * pendingPageSize, (currentPage + 1) * pendingPageSize)
+                .map((item) => (
+                  <tr key={item.sku}>
+                    <td>
+                      <strong className="product-code">{item.sku}</strong>
+                      <small className="sorting-filename">
+                        系列 {item.seriesKey || deriveSeriesKey(item.sku, item.code)}
+                      </small>
+                    </td>
+                    <td>{item.name || '—'}</td>
+                    <td>
+                      <div className="product-gap-tags">
+                        {item.missingName && <span className="product-gap-tag">缺品名</span>}
+                        {item.missingOwner && <span className="product-gap-tag">缺运营</span>}
+                      </div>
+                    </td>
+                    <td>
+                      {item.units} 件{' '}
+                      <small className="sorting-filename">
+                        {salesTime.format(new Date(item.seenAt))}
+                      </small>
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={!canEdit}
+                        onClick={() => onEdit(item)}
+                      >
+                        补资料
+                      </button>
+                    </td>
+                  </tr>
+                ))}
             </tbody>
           </table>
         </div>
