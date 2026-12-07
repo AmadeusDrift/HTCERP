@@ -897,6 +897,10 @@ export type SkuSnapshotRollup = {
   latestFreightUnitCnyMicros: bigint | null
 }
 
+function isMissingSnapshotTable(error: unknown): boolean {
+  return error instanceof Error && /no such table:\s*order_line_cost_snapshots/i.test(error.message)
+}
+
 /**
  * Load all latest immutable order cost snapshots grouped by SKU for a seller/date range
  * without pagination truncation, automatically excluding lines that were later cancelled.
@@ -909,60 +913,69 @@ export async function loadSnapshotRollupBySku(
   fromDate: string,
   toDate: string,
 ): Promise<{ bySku: Map<string, SkuSnapshotRollup>; summary: SnapshotCoverageSummary }> {
-  if (!(await hasOrderCostSnapshotTable(db))) {
-    return {
-      bySku: new Map(),
-      summary: {
-        totalLines: 0,
-        completeLines: 0,
-        partialLines: 0,
-        missingLines: 0,
-        frozenGrossProfitCny: null,
-        frozenTotalCostCny: null,
-      },
-    }
-  }
-
-  const { results } = await db
-    .prepare(
-      `WITH ranked AS (
-         SELECT
+  let results: Array<{
+    sku: string | null
+    cost_status: SnapshotCostStatus
+    quantity: number
+    purchase_price_micros: number | null
+    unit_freight_micros: number | null
+    cost_currency: string | null
+    fx_rate_micros: number
+    fulfillment_fee_cents: number
+    total_cost_cny_micros: number | null
+    estimated_profit_cny_micros: number | null
+  }>
+  try {
+    const page = await db
+      .prepare(
+        `SELECT
            s.sku, s.cost_status, s.quantity, s.purchase_price_micros, s.unit_freight_micros,
            s.cost_currency, s.fx_rate_micros, s.fulfillment_fee_cents,
-           s.total_cost_cny_micros, s.estimated_profit_cny_micros,
-           s.sale_date, s.order_purchased_at, s.snapshot_version,
-           s.seller, s.connection_revision, s.order_id, s.item_id,
-           ROW_NUMBER() OVER (
-             PARTITION BY s.seller, s.connection_revision, s.order_id, s.item_id
-             ORDER BY s.snapshot_version DESC
-           ) AS rn
+           s.total_cost_cny_micros, s.estimated_profit_cny_micros
          FROM order_line_cost_snapshots s
+         LEFT JOIN performance_order_lines ol
+           ON ol.seller = s.seller AND ol.connection_revision = s.connection_revision
+          AND ol.order_id = s.order_id AND ol.item_id = s.item_id
          WHERE s.seller = ? AND s.connection_revision = ? AND s.sale_date >= ? AND s.sale_date <= ?
-       )
-       SELECT
-         r.sku, r.cost_status, r.quantity, r.purchase_price_micros, r.unit_freight_micros,
-         r.cost_currency, r.fx_rate_micros, r.fulfillment_fee_cents,
-         r.total_cost_cny_micros, r.estimated_profit_cny_micros
-       FROM ranked r
-       LEFT JOIN performance_order_lines ol
-         ON ol.seller = r.seller AND ol.connection_revision = r.connection_revision
-        AND ol.order_id = r.order_id AND ol.item_id = r.item_id
-       WHERE r.rn = 1 AND COALESCE(ol.cancelled, 0) = 0
-       ORDER BY r.sale_date DESC, r.order_purchased_at DESC, r.snapshot_version DESC`,
-    )
-    .bind(identity.seller, identity.revision, fromDate, toDate)
-    .all<{
-      sku: string | null
-      cost_status: SnapshotCostStatus
-      quantity: number
-      purchase_price_micros: number | null
-      unit_freight_micros: number | null
-      cost_currency: string | null
-      fx_rate_micros: number
-      fulfillment_fee_cents: number
-      total_cost_cny_micros: number | null
-      estimated_profit_cny_micros: number | null
-    }>()
+           AND NOT EXISTS (
+             SELECT 1 FROM order_line_cost_snapshots v
+             WHERE v.seller = s.seller AND v.connection_revision = s.connection_revision
+               AND v.order_id = s.order_id AND v.item_id = s.item_id
+               AND v.snapshot_version > s.snapshot_version
+           )
+           AND COALESCE(ol.cancelled, 0) = 0
+         ORDER BY s.sale_date DESC, s.order_purchased_at DESC, s.snapshot_version DESC`,
+      )
+      .bind(identity.seller, identity.revision, fromDate, toDate)
+      .all<{
+        sku: string | null
+        cost_status: SnapshotCostStatus
+        quantity: number
+        purchase_price_micros: number | null
+        unit_freight_micros: number | null
+        cost_currency: string | null
+        fx_rate_micros: number
+        fulfillment_fee_cents: number
+        total_cost_cny_micros: number | null
+        estimated_profit_cny_micros: number | null
+      }>()
+    results = page.results
+  } catch (error) {
+    if (isMissingSnapshotTable(error)) {
+      return {
+        bySku: new Map(),
+        summary: {
+          totalLines: 0,
+          completeLines: 0,
+          partialLines: 0,
+          missingLines: 0,
+          frozenGrossProfitCny: null,
+          frozenTotalCostCny: null,
+        },
+      }
+    }
+    throw error
+  }
 
   const bySku = new Map<string, SkuSnapshotRollup>()
   let completeLines = 0

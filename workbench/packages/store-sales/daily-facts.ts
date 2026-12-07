@@ -1,6 +1,45 @@
 import type { SourceIdentity } from '../inventory-sync/source'
 import { dailySalesWindow } from './daily'
-import { salesDay } from './report'
+import { daysBefore, salesDay } from './report'
+
+const MAX_DATE_QUERY_CONCURRENCY = 4
+
+async function runWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let nextIndex = 0
+  const runWorker = async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex++
+      results[index] = await worker(items[index])
+    }
+  }
+  const workerCount = Math.min(limit, items.length)
+  await Promise.all(Array.from({ length: workerCount }, runWorker))
+  return results
+}
+
+function groupContiguousDateRanges(sortedDates: readonly string[]): Array<{ from: string; to: string }> {
+  if (!sortedDates.length) return []
+  const ranges: Array<{ from: string; to: string }> = []
+  let start = sortedDates[0]
+  let prev = sortedDates[0]
+  for (let i = 1; i < sortedDates.length; i++) {
+    const curr = sortedDates[i]
+    if (daysBefore(prev, -1) === curr) {
+      prev = curr
+    } else {
+      ranges.push({ from: start, to: prev })
+      start = curr
+      prev = curr
+    }
+  }
+  ranges.push({ from: start, to: prev })
+  return ranges
+}
 
 export type DailySkuFactRow = {
   sale_date: string
@@ -134,21 +173,30 @@ export async function ensureDailyFacts(
     else if (count === 0) zeroDates.push(date)
   }
   if (zeroDates.length) {
-    const checks = await Promise.all(
-      zeroDates.map(async (date) => {
+    const minStart = dailySalesWindow(zeroDates[0]).start
+    const maxEnd = dailySalesWindow(zeroDates[zeroDates.length - 1]).end
+    const anyLineInSpan = await db
+      .prepare(
+        `SELECT 1 FROM performance_order_lines
+         WHERE seller=? AND connection_revision=? AND purchased_at>=? AND purchased_at<? LIMIT 1`,
+      )
+      .bind(identity.seller, identity.revision, minStart, maxEnd)
+      .first()
+    if (anyLineInSpan) {
+      const checks = await runWithConcurrency(zeroDates, MAX_DATE_QUERY_CONCURRENCY, async (date) => {
         const { start, end } = dailySalesWindow(date)
         const found = await db
           .prepare(
             `SELECT 1 FROM performance_order_lines
-             WHERE seller=? AND connection_revision=? AND purchased_at>=? AND purchased_at<? LIMIT 1`,
+               WHERE seller=? AND connection_revision=? AND purchased_at>=? AND purchased_at<? LIMIT 1`,
           )
           .bind(identity.seller, identity.revision, start, end)
           .first()
         return found ? date : null
-      }),
-    )
-    for (const date of checks) {
-      if (date) missing.push(date)
+      })
+      for (const date of checks) {
+        if (date) missing.push(date)
+      }
     }
   }
   if (missing.length) await rebuildDailyFactsForDates(db, identity, missing)
@@ -159,11 +207,10 @@ async function fallbackDailyFacts(
   identity: SourceIdentity,
   dates: readonly string[],
 ): Promise<DailySkuFactRow[]> {
-  const rows = await Promise.all(
-    dates.map(async (date) => {
-      const { start, end } = dailySalesWindow(date)
-      const { results } = await db
-        .prepare(`SELECT
+  const rows = await runWithConcurrency(dates, MAX_DATE_QUERY_CONCURRENCY, async (date) => {
+    const { start, end } = dailySalesWindow(date)
+    const { results } = await db
+      .prepare(`SELECT
           ?3 AS sale_date,
           COALESCE(sku, '') AS sku_key,
           sku,
@@ -184,11 +231,10 @@ async function fallbackDailyFacts(
         FROM performance_order_lines
         WHERE seller=?1 AND connection_revision=?2 AND purchased_at>=?4 AND purchased_at<?5
         GROUP BY COALESCE(sku, ''), sku`)
-        .bind(identity.seller, identity.revision, date, start, end)
-        .all<DailySkuFactRow>()
-      return results
-    }),
-  )
+      .bind(identity.seller, identity.revision, date, start, end)
+      .all<DailySkuFactRow>()
+    return results
+  })
   return rows.flat()
 }
 
@@ -201,21 +247,45 @@ export async function readDailyFactsRange(
   const sorted = [...new Set(dates)].sort()
   try {
     await ensureDailyFacts(db, identity, sorted)
-    const from = sorted[0]
-    const to = sorted[sorted.length - 1]
-    const { results } = await db
-      .prepare(
-        `SELECT sale_date,sku_key,sku,asin,title,units,cancelled_units,line_count,
-          item_cents,shipping_cents,discount_cents,tax_cents,
-          known_cents_sum,known_cents_units,known_cents_lines,
-          unknown_cents_units,unknown_cents_lines
-         FROM performance_daily_sku_facts
-         WHERE seller=? AND connection_revision=? AND sale_date>=? AND sale_date<=?
-         ORDER BY sale_date DESC, units DESC, sku_key ASC`,
+    const spans = groupContiguousDateRanges(sorted)
+    if (spans.length === 1) {
+      const { results } = await db
+        .prepare(
+          `SELECT sale_date,sku_key,sku,asin,title,units,cancelled_units,line_count,
+            item_cents,shipping_cents,discount_cents,tax_cents,
+            known_cents_sum,known_cents_units,known_cents_lines,
+            unknown_cents_units,unknown_cents_lines
+           FROM performance_daily_sku_facts
+           WHERE seller=? AND connection_revision=? AND sale_date>=? AND sale_date<=?
+           ORDER BY sale_date DESC, units DESC, sku_key ASC`,
+        )
+        .bind(identity.seller, identity.revision, spans[0].from, spans[0].to)
+        .all<DailySkuFactRow>()
+      return results
+    }
+    const pages = await runWithConcurrency(spans, MAX_DATE_QUERY_CONCURRENCY, async (span) => {
+      const { results } = await db
+        .prepare(
+          `SELECT sale_date,sku_key,sku,asin,title,units,cancelled_units,line_count,
+            item_cents,shipping_cents,discount_cents,tax_cents,
+            known_cents_sum,known_cents_units,known_cents_lines,
+            unknown_cents_units,unknown_cents_lines
+           FROM performance_daily_sku_facts
+           WHERE seller=? AND connection_revision=? AND sale_date>=? AND sale_date<=?
+           ORDER BY sale_date DESC, units DESC, sku_key ASC`,
+        )
+        .bind(identity.seller, identity.revision, span.from, span.to)
+        .all<DailySkuFactRow>()
+      return results
+    })
+    return pages
+      .flat()
+      .sort(
+        (a, b) =>
+          b.sale_date.localeCompare(a.sale_date) ||
+          b.units - a.units ||
+          a.sku_key.localeCompare(b.sku_key),
       )
-      .bind(identity.seller, identity.revision, from, to)
-      .all<DailySkuFactRow>()
-    return results
   } catch (error) {
     if (isMissingRollupTable(error)) return fallbackDailyFacts(db, identity, sorted)
     throw error

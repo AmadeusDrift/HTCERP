@@ -2,7 +2,10 @@ import { z } from 'zod'
 import { PublicError } from '../contracts/errors'
 import { marketplace } from '../weekly-feedback/model'
 import { resolveInheritedU2Seller } from '../weekly-feedback/owner-rules'
-import { isSkuInProductCode } from './sku'
+
+const SKU_LINK_BATCH_SIZE = 500
+const SKU_LINK_MAX_CONCURRENCY = 4
+const SKU_LINK_FULL_SCAN_LIMIT = 2000
 
 export type SalesProductIdentity = { code: string; name: string }
 export type ProductSkuIdentity = SalesProductIdentity & {
@@ -12,6 +15,60 @@ export type ProductSkuIdentity = SalesProductIdentity & {
 }
 type ProductLink = SalesProductIdentity & { kind: 'sku' | 'prefix'; pattern: string }
 const normalize = (sku: string) => sku.trim().toUpperCase()
+
+/**
+ * Indexes entries by uppercase product code so `isSkuInProductCode(uppercaseSku, code)`
+ * resolves the longest matching code in O(dashes) Map lookups instead of O(M) linear scans.
+ */
+export function buildProductCodeMatcher<T>(
+  entries: readonly T[],
+  getCode: (entry: T) => string,
+): (uppercaseSku: string) => T | undefined {
+  const byCode = new Map<string, T>()
+  for (const entry of entries) {
+    const code = getCode(entry).trim().toUpperCase()
+    if (!byCode.has(code)) byCode.set(code, entry)
+  }
+  if (byCode.size === 0) return () => undefined
+  return (uppercaseSku: string) => {
+    const exact = byCode.get(uppercaseSku)
+    if (exact !== undefined) return exact
+    let pos = uppercaseSku.lastIndexOf('-')
+    while (pos >= 0) {
+      const dashHit = byCode.get(uppercaseSku.slice(0, pos))
+      if (dashHit !== undefined) return dashHit
+      if (
+        pos >= 3 &&
+        uppercaseSku.charCodeAt(pos - 3) === 46 &&
+        uppercaseSku.charCodeAt(pos - 2) === 74 &&
+        uppercaseSku.charCodeAt(pos - 1) === 65
+      ) {
+        const jaHit = byCode.get(uppercaseSku.slice(0, pos - 3))
+        if (jaHit !== undefined) return jaHit
+      }
+      pos = pos > 0 ? uppercaseSku.lastIndexOf('-', pos - 1) : -1
+    }
+    return undefined
+  }
+}
+
+async function runWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let nextIndex = 0
+  const runWorker = async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex++
+      results[index] = await worker(items[index])
+    }
+  }
+  const workerCount = Math.min(limit, items.length)
+  await Promise.all(Array.from({ length: workerCount }, runWorker))
+  return results
+}
 const hasAsciiControl = (value: string) => {
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i)
@@ -117,19 +174,70 @@ export async function readSalesProductIdentities(
 ) {
   if (!skus.length) return new Map<string, SalesProductIdentity>()
   const keys = [...new Set(skus.map(normalize))]
-  const loadLinks = async (targetSeller: string, lookupKeys: string[]) =>
-    (
-      await db
+
+  const loadExactLinks = async (
+    targetSeller: string,
+    lookupKeys: readonly string[],
+  ): Promise<ProductLink[]> => {
+    if (!lookupKeys.length) return []
+    if (lookupKeys.length <= SKU_LINK_BATCH_SIZE) {
+      const { results } = await db
         .prepare(`SELECT l.match_kind AS kind,l.pattern,p.code,p.name
-      FROM product_sales_sku_links l JOIN product_sales_products p
-        ON p.seller=l.seller AND p.marketplace=l.marketplace AND p.code=l.product_code
-      WHERE l.seller=? AND l.marketplace=? AND (l.match_kind='prefix' OR l.pattern IN (SELECT value FROM json_each(?)))
-      ORDER BY length(l.pattern) DESC,l.pattern`)
+          FROM product_sales_sku_links l
+          JOIN json_each(?3) k ON k.value=l.pattern
+          JOIN product_sales_products p
+            ON p.seller=l.seller AND p.marketplace=l.marketplace AND p.code=l.product_code
+          WHERE l.seller=?1 AND l.marketplace=?2 AND l.match_kind='sku'`)
         .bind(targetSeller, marketplace, JSON.stringify(lookupKeys))
         .all<ProductLink>()
-    ).results
+      return results
+    }
+    // Fast path: when a seller has <= 2,000 exact SKU links, one indexed scan avoids large json_each payloads and multi-batch round-trips.
+    const { results: probe } = await db
+      .prepare(`SELECT l.match_kind AS kind,l.pattern,p.code,p.name
+        FROM product_sales_sku_links l JOIN product_sales_products p
+          ON p.seller=l.seller AND p.marketplace=l.marketplace AND p.code=l.product_code
+        WHERE l.seller=?1 AND l.marketplace=?2 AND l.match_kind='sku'
+        LIMIT ?3`)
+      .bind(targetSeller, marketplace, SKU_LINK_FULL_SCAN_LIMIT + 1)
+      .all<ProductLink>()
+    if (probe.length <= SKU_LINK_FULL_SCAN_LIMIT) return probe
 
-  const [results, u2Seller] = await Promise.all([
+    const batches: string[][] = []
+    for (let offset = 0; offset < lookupKeys.length; offset += SKU_LINK_BATCH_SIZE) {
+      batches.push(lookupKeys.slice(offset, offset + SKU_LINK_BATCH_SIZE))
+    }
+    const pages = await runWithConcurrency(batches, SKU_LINK_MAX_CONCURRENCY, async (batch) => {
+      const { results } = await db
+        .prepare(`SELECT l.match_kind AS kind,l.pattern,p.code,p.name
+          FROM product_sales_sku_links l
+          JOIN json_each(?3) k ON k.value=l.pattern
+          JOIN product_sales_products p
+            ON p.seller=l.seller AND p.marketplace=l.marketplace AND p.code=l.product_code
+          WHERE l.seller=?1 AND l.marketplace=?2 AND l.match_kind='sku'`)
+        .bind(targetSeller, marketplace, JSON.stringify(batch))
+        .all<ProductLink>()
+      return results
+    })
+    return pages.flat()
+  }
+
+  const loadLinks = async (targetSeller: string, lookupKeys: readonly string[]) => {
+    const [prefixPage, exactRows] = await Promise.all([
+      db
+        .prepare(`SELECT l.match_kind AS kind,l.pattern,p.code,p.name
+          FROM product_sales_sku_links l JOIN product_sales_products p
+            ON p.seller=l.seller AND p.marketplace=l.marketplace AND p.code=l.product_code
+          WHERE l.seller=?1 AND l.marketplace=?2 AND l.match_kind='prefix'
+          ORDER BY length(l.pattern) DESC,l.pattern`)
+        .bind(targetSeller, marketplace)
+        .all<ProductLink>(),
+      loadExactLinks(targetSeller, lookupKeys),
+    ])
+    return { prefixes: prefixPage.results, exactRows }
+  }
+
+  const [ownLinks, u2Seller] = await Promise.all([
     loadLinks(seller, keys),
     resolveInheritedU2Seller(db, seller),
   ])
@@ -142,30 +250,35 @@ export async function readSalesProductIdentities(
         ),
       ]
     : []
-  const inheritedResults = u2Seller ? await loadLinks(u2Seller, inheritedKeys) : []
+  const inheritedLinks = u2Seller
+    ? await loadLinks(u2Seller, inheritedKeys)
+    : { prefixes: [] as ProductLink[], exactRows: [] as ProductLink[] }
 
-  const exact = new Map(
-    results.filter((link) => link.kind === 'sku').map((link) => [link.pattern, link]),
-  )
-  const prefixes = results.filter((link) => link.kind === 'prefix')
-  const inheritedExact = new Map(
-    inheritedResults.filter((link) => link.kind === 'sku').map((link) => [link.pattern, link]),
-  )
-  const inheritedPrefixes = inheritedResults.filter((link) => link.kind === 'prefix')
+  const exact = new Map(ownLinks.exactRows.map((link) => [link.pattern, link]))
+  const matchPrefix = buildProductCodeMatcher(ownLinks.prefixes, (link) => link.pattern)
+  const inheritedExact = new Map(inheritedLinks.exactRows.map((link) => [link.pattern, link]))
+  const matchInheritedPrefix = buildProductCodeMatcher(inheritedLinks.prefixes, (link) => link.pattern)
   const matched = new Map<string, SalesProductIdentity>()
   for (const sku of skus) {
     const key = normalize(sku)
     const huKey = key.startsWith('H4') && key.length > 2 ? 'HU' + key.slice(2) : null
-    const product =
+    let product =
       exact.get(key) ??
-      prefixes.find((link) => isSkuInProductCode(key, link.pattern)) ??
+      matchPrefix(key) ??
       inheritedExact.get(key) ??
-      (huKey ? inheritedExact.get(huKey) : undefined) ??
-      inheritedPrefixes.find(
-        (link) =>
-          isSkuInProductCode(key, link.pattern) ||
-          (huKey !== null && isSkuInProductCode(huKey, link.pattern)),
-      )
+      (huKey ? inheritedExact.get(huKey) : undefined)
+    if (!product) {
+      const directPrefix = matchInheritedPrefix(key)
+      const huPrefix = huKey !== null ? matchInheritedPrefix(huKey) : undefined
+      product =
+        directPrefix && huPrefix
+          ? huPrefix.pattern.length > directPrefix.pattern.length ||
+            (huPrefix.pattern.length === directPrefix.pattern.length &&
+              huPrefix.pattern < directPrefix.pattern)
+            ? huPrefix
+            : directPrefix
+          : (directPrefix ?? huPrefix)
+    }
     if (product) {
       matched.set(sku, { code: product.code, name: product.name })
     } else {

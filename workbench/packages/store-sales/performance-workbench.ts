@@ -9,27 +9,28 @@ import {
   microsToNumber,
   multiplyMicrosByInt,
   parseRateToMicros,
+  parseToCents,
   ratioPercent,
   roundDivHalfUp,
 } from '../contracts/money'
 import { type SourceIdentity, sourceConnection } from '../inventory-sync/source'
 import type { OpsBindings } from '../operations/model'
-import { type ResolvedProductInfo, resolveProductCatalogInfo } from '../product-data/records'
+import {
+  preloadSharedProductCatalogContext,
+  type ResolvedProductInfo,
+  resolveWorkbenchProductCatalog,
+} from '../product-data/records'
 import { remotePerformanceIdentity, remotePerformanceState } from '../remote-amazon/performance'
 import { marketplace } from '../weekly-feedback/model'
-import {
-  type CatalogSnapshotRow,
-  readCatalogSnapshots,
-  syncLatestCatalogSnapshotFromRuns,
-} from './catalog-snapshots'
+import { type CatalogSnapshotRow, readCatalogSnapshots } from './catalog-snapshots'
 import { dailySalesWindow } from './daily'
 import { type DailySkuFactRow, readDailyFactsRange } from './daily-facts'
 import { loadSnapshotRollupBySku, type SnapshotCoverageSummary } from './order-cost-snapshots'
 import {
   currentPerformanceSettings,
+  isoWeekWindow,
   listWeeklyFulfillmentFees,
   type PerformanceSettings,
-  resolveFulfillmentFeeCents,
   type WeeklyFulfillmentFee,
 } from './performance-settings'
 import { daysBefore, salesDay, skuIsJit } from './report'
@@ -406,10 +407,8 @@ function resolveDateRange(
 }
 
 async function resolveShopScopes(db: D1Database, env: OpsBindings, shopFilter: WorkbenchShopFilter) {
-  const scopes: ShopScope[] = []
-  const shopInfos: ShopSyncInfo[] = []
-
-  if (shopFilter === 'all' || shopFilter === 'U2') {
+  const loadU2 = async (): Promise<{ scope?: ShopScope; info: ShopSyncInfo } | null> => {
+    if (shopFilter !== 'all' && shopFilter !== 'U2') return null
     const u2 = await sourceConnection(env).catch(() => null)
     if (
       u2 &&
@@ -446,10 +445,10 @@ async function resolveShopScopes(db: D1Database, env: OpsBindings, shopFilter: W
         through: state?.through_at ?? null,
         catalogUpdatedAt: catLatest?.updated_at ?? null,
       }
-      shopInfos.push(info)
-      scopes.push({ shop: 'U2', identity: u2.identity, syncInfo: info })
-    } else {
-      shopInfos.push({
+      return { scope: { shop: 'U2', identity: u2.identity, syncInfo: info }, info }
+    }
+    return {
+      info: {
         shop: 'U2',
         configured: false,
         seller: null,
@@ -457,11 +456,12 @@ async function resolveShopScopes(db: D1Database, env: OpsBindings, shopFilter: W
         coverageFrom: null,
         through: null,
         catalogUpdatedAt: null,
-      })
+      },
     }
   }
 
-  if (shopFilter === 'all' || shopFilter === 'U4') {
+  const loadU4 = async (): Promise<{ scope?: ShopScope; info: ShopSyncInfo } | null> => {
+    if (shopFilter !== 'all' && shopFilter !== 'U4') return null
     const u4 = await remotePerformanceIdentity(db).catch(() => null)
     if (u4) {
       const [state, catLatest] = await Promise.all([
@@ -482,10 +482,10 @@ async function resolveShopScopes(db: D1Database, env: OpsBindings, shopFilter: W
         through: state?.through_at ?? null,
         catalogUpdatedAt: catLatest?.updated_at ?? null,
       }
-      shopInfos.push(info)
-      scopes.push({ shop: 'U4', identity: u4, syncInfo: info })
-    } else {
-      shopInfos.push({
+      return { scope: { shop: 'U4', identity: u4, syncInfo: info }, info }
+    }
+    return {
+      info: {
         shop: 'U4',
         configured: false,
         seller: null,
@@ -493,11 +493,77 @@ async function resolveShopScopes(db: D1Database, env: OpsBindings, shopFilter: W
         coverageFrom: null,
         through: null,
         catalogUpdatedAt: null,
-      })
+      },
     }
   }
 
+  const [u2Res, u4Res] = await Promise.all([loadU2(), loadU4()])
+  const scopes: ShopScope[] = []
+  const shopInfos: ShopSyncInfo[] = []
+  for (const res of [u2Res, u4Res]) {
+    if (!res) continue
+    shopInfos.push(res.info)
+    if (res.scope) scopes.push(res.scope)
+  }
   return { scopes, shopInfos }
+}
+
+function buildFastFulfillmentFeeResolver(
+  weeklyFees: readonly WeeklyFulfillmentFee[],
+  settings: PerformanceSettings,
+  windowDates: readonly string[],
+) {
+  const defaultCents =
+    parseToCents(settings.defaultFulfillmentFeeUsd, { roundExcessDecimals: true }) ?? 0
+  const enabledSeries = settings.feeMonitorSeries
+    .filter((s) => s.enabled)
+    .map((s) => ({
+      code: s.code,
+      label: s.label,
+      prefixes: s.prefixes.map((p) => p.toUpperCase()),
+    }))
+  const weekByDate = new Map<string, string>()
+  for (const d of windowDates) weekByDate.set(d, isoWeekWindow(d).effectiveWeek)
+
+  const feesByShopSeries = new Map<string, WeeklyFulfillmentFee[]>()
+  for (const fee of weeklyFees) {
+    const key = `${fee.shop}::${fee.seriesCode}`
+    const list = feesByShopSeries.get(key)
+    if (list) list.push(fee)
+    else feesByShopSeries.set(key, [fee])
+  }
+  for (const list of feesByShopSeries.values()) {
+    list.sort((a, b) => b.effectiveWeek.localeCompare(a.effectiveWeek))
+  }
+
+  return (
+    shop: 'U2' | 'U4',
+    upperSku: string,
+    saleDate: string,
+  ): { cents: number; source: WorkbenchSkuRow['fulfillmentFeeSource'] } => {
+    let seriesCode: string | null = null
+    for (const s of enabledSeries) {
+      if (s.prefixes.some((p) => upperSku.startsWith(p))) {
+        seriesCode = s.code
+        break
+      }
+    }
+    if (seriesCode) {
+      const list = feesByShopSeries.get(`${shop}::${seriesCode}`)
+      if (list) {
+        const targetWeek = weekByDate.get(saleDate) ?? isoWeekWindow(saleDate).effectiveWeek
+        for (const fee of list) {
+          if (fee.effectiveWeek <= targetWeek) {
+            return {
+              cents: fee.avgFeeCents,
+              source: fee.source === 'manual' ? 'weekly-manual' : 'weekly-auto',
+            }
+          }
+        }
+      }
+    }
+    return { cents: defaultCents, source: 'default' }
+  }
 }
 
 async function loadLatestMonthlyCosts(
@@ -593,6 +659,10 @@ export async function buildPerformanceWorkbench(
     currentPerformanceSettings(env.DB, range.to),
     listWeeklyFulfillmentFees(env.DB),
   ])
+  const sharedCatalogContext = scopes.length
+    ? await preloadSharedProductCatalogContext(env.DB)
+    : undefined
+  const resolveFastFulfillmentFee = buildFastFulfillmentFeeResolver(weeklyFees, settings, windowDates)
 
   const usdToCnyMicros = parseRateToMicros(settings.usdToCny) ?? 6_700_000n
   const referralFeeRateMicros =
@@ -676,15 +746,22 @@ export async function buildPerformanceWorkbench(
     hasCost: false,
   }
 
-  for (const scope of scopes) {
-    // Opportunistically ingest latest completed R2 inventory/listings snapshot if not yet processed
-    await syncLatestCatalogSnapshotFromRuns(
-      env.DB,
-      env.ARCHIVE,
-      scope.shop,
-      scope.identity.seller,
-    ).catch(() => null)
+  const emptySnapshotRollup = {
+    bySku: new Map(),
+    summary: {
+      totalLines: 0,
+      completeLines: 0,
+      partialLines: 0,
+      missingLines: 0,
+      frozenGrossProfitCny: null,
+      frozenTotalCostCny: null,
+    },
+  }
 
+  for (const scope of scopes) {
+    // Note: R2 catalog snapshots are ingested asynchronously by the 30-min scheduled cron,
+    // inventory patrol completion, and POST /performance/sync so GET /performance/workbench
+    // never stalls on synchronous multi-MB R2 TSV parsing or D1 upsert storms.
     const sixMonthsAgo = daysBefore(yesterday, 180)
     const windowStartIso = dailySalesWindow(range.from).start
     const windowEndIso = dailySalesWindow(range.to).end
@@ -722,52 +799,66 @@ export async function buildPerformanceWorkbench(
           .catch(() => ({
             results: [] as { sku: string; settled_cents: number; settled_units: number }[],
           })),
-        loadSnapshotRollupBySku(env.DB, scope.identity, range.from, range.to).catch(() => ({
-          bySku: new Map(),
-          summary: {
-            totalLines: 0,
-            completeLines: 0,
-            partialLines: 0,
-            missingLines: 0,
-            frozenGrossProfitCny: null,
-            frozenTotalCostCny: null,
-          },
-        })),
+        costBasis === 'snapshot'
+          ? loadSnapshotRollupBySku(env.DB, scope.identity, range.from, range.to).catch(
+              () => emptySnapshotRollup,
+            )
+          : Promise.resolve(emptySnapshotRollup),
       ])
-    snapshotCoverageAcc.totalLines += snapshotRollup.summary.totalLines
-    snapshotCoverageAcc.completeLines += snapshotRollup.summary.completeLines
-    snapshotCoverageAcc.partialLines += snapshotRollup.summary.partialLines
-    snapshotCoverageAcc.missingLines += snapshotRollup.summary.missingLines
-    for (const s of snapshotRollup.bySku.values()) {
-      if (s.hasProfit) {
-        snapshotCoverageAcc.profitMicros += s.grossProfitCnyMicros
-        snapshotCoverageAcc.hasProfit = true
-      }
-      if (s.completeLines > 0) {
-        snapshotCoverageAcc.costMicros += s.purchaseCostCnyMicros + s.freightCostCnyMicros
-        snapshotCoverageAcc.hasCost = true
+    if (costBasis === 'snapshot') {
+      snapshotCoverageAcc.totalLines += snapshotRollup.summary.totalLines
+      snapshotCoverageAcc.completeLines += snapshotRollup.summary.completeLines
+      snapshotCoverageAcc.partialLines += snapshotRollup.summary.partialLines
+      snapshotCoverageAcc.missingLines += snapshotRollup.summary.missingLines
+      for (const s of snapshotRollup.bySku.values()) {
+        if (s.hasProfit) {
+          snapshotCoverageAcc.profitMicros += s.grossProfitCnyMicros
+          snapshotCoverageAcc.hasProfit = true
+        }
+        if (s.completeLines > 0) {
+          snapshotCoverageAcc.costMicros += s.purchaseCostCnyMicros + s.freightCostCnyMicros
+          snapshotCoverageAcc.hasCost = true
+        }
       }
     }
     const settledBySku = new Map(settledRaw.results.map((r) => [r.sku, r]))
 
-    const allSkus = new Set<string>()
+    // Group facts by SKU and separate active window/14d/snapshot SKUs from pure 6-month historical SKUs
+    const factsBySku = new Map<string, DailySkuFactRow[]>()
+    const detailSkus = new Set<string>()
     for (const f of facts) {
-      if (f.sku) allSkus.add(f.sku)
+      if (!f.sku) continue
+      detailSkus.add(f.sku)
+      const list = factsBySku.get(f.sku)
+      if (list) list.push(f)
+      else factsBySku.set(f.sku, [f])
     }
     for (const snap of snapshots.values()) {
-      if (snap.sku) allSkus.add(snap.sku)
+      if (snap.sku) detailSkus.add(snap.sku)
     }
+    const monthlyOnlySkus: string[] = []
+    const seenMonthlyOnly = new Set<string>()
     for (const mf of monthlyFactsRaw.results) {
-      if (mf.sku) allSkus.add(mf.sku)
+      if (!mf.sku || detailSkus.has(mf.sku) || seenMonthlyOnly.has(mf.sku)) continue
+      seenMonthlyOnly.add(mf.sku)
+      monthlyOnlySkus.push(mf.sku)
     }
 
-    const catalogInfo = await resolveProductCatalogInfo(env.DB, scope.identity.seller, [...allSkus])
+    const { details: catalogInfo, entities: skuEntities } = await resolveWorkbenchProductCatalog(
+      env.DB,
+      scope.identity.seller,
+      {
+        detailSkus: [...detailSkus],
+        entityOnlySkus: monthlyOnlySkus,
+        sharedContext: sharedCatalogContext,
+      },
+    )
 
     // Monthly review aggregation (4 peer teams: A / B / C / Jimei)
     for (const mf of monthlyFactsRaw.results) {
-      const info = catalogInfo.get(mf.sku)
-      if (!info || !isWorkbenchEntity(info.entity)) continue
-      if (!matchesEntityFilter(info.entity, entityFilter)) continue
+      const entity = skuEntities.get(mf.sku)
+      if (!entity || !isWorkbenchEntity(entity)) continue
+      if (!matchesEntityFilter(entity, entityFilter)) continue
       const point = monthlyMap.get(mf.month) ?? {
         month: mf.month,
         aUnits: 0,
@@ -782,13 +873,13 @@ export async function buildPerformanceWorkbench(
         totalSalesCents: 0n,
       }
       const cents = BigInt(Math.trunc(mf.settled_cents_sum))
-      if (info.entity === 'a') {
+      if (entity === 'a') {
         point.aUnits += mf.units
         point.aSalesCents += cents
-      } else if (info.entity === 'b') {
+      } else if (entity === 'b') {
         point.bUnits += mf.units
         point.bSalesCents += cents
-      } else if (info.entity === 'c') {
+      } else if (entity === 'c') {
         point.cUnits += mf.units
         point.cSalesCents += cents
       } else {
@@ -798,15 +889,6 @@ export async function buildPerformanceWorkbench(
       point.totalUnits += mf.units
       point.totalSalesCents += cents
       monthlyMap.set(mf.month, point)
-    }
-
-    // Group facts by SKU
-    const factsBySku = new Map<string, DailySkuFactRow[]>()
-    for (const f of facts) {
-      if (!f.sku) continue
-      const list = factsBySku.get(f.sku) ?? []
-      list.push(f)
-      factsBySku.set(f.sku, list)
     }
 
     // Include all A/B/C/Jimei SKUs that either sold in window/14d OR have catalog snapshot
@@ -822,7 +904,8 @@ export async function buildPerformanceWorkbench(
     for (const sku of relevantSkus) {
       const info: ResolvedProductInfo = catalogInfo.get(sku)!
       const entity = info.entity as WorkbenchEntityKey
-      const snap: CatalogSnapshotRow | undefined = snapshots.get(sku.toUpperCase())
+      const upperSku = sku.toUpperCase()
+      const snap: CatalogSnapshotRow | undefined = snapshots.get(upperSku)
       const skuFacts = factsBySku.get(sku) ?? []
 
       let units = 0
@@ -838,9 +921,10 @@ export async function buildPerformanceWorkbench(
       const dayUnitsMap = new Map<string, number>()
 
       // Lookup cost for target month (or per-day month)
+      const upperCode = info.code ? info.code.toUpperCase() : ''
       const costLookup = (month: string) =>
-        monthlyCosts.get(`${month}::${sku.toUpperCase()}`) ??
-        (info.code ? monthlyCosts.get(`${month}::CODE::${info.code.toUpperCase()}`) : undefined)
+        monthlyCosts.get(`${month}::${upperSku}`) ??
+        (upperCode ? monthlyCosts.get(`${month}::CODE::${upperCode}`) : undefined)
 
       const primaryCost = costLookup(targetCostMonth)
       const purchaseUnitCnyMicros = primaryCost
@@ -880,7 +964,7 @@ export async function buildPerformanceWorkbench(
             : Math.min(f.units, Math.max(f.known_cents_units, f.units - f.cancelled_units))
         factKnownUnits += dayPricedUnits
 
-        const feeRes = resolveFulfillmentFeeCents(weeklyFees, scope.shop, sku, f.sale_date, settings)
+        const feeRes = resolveFastFulfillmentFee(scope.shop, upperSku, f.sale_date)
         feeSource = feeRes.source
         const dayFeeCents = feeRes.cents * f.units
         fulfillmentFeeCentsSum += dayFeeCents
@@ -1127,54 +1211,56 @@ export async function buildPerformanceWorkbench(
         }
       }
 
-      const skuRow: WorkbenchSkuRow = {
-        shop: scope.shop,
-        sku,
-        asin: latestAsin,
-        code: info.code || sku,
-        name: displayName,
-        entity,
-        operator: displayOperator,
-        factory: info.factory,
-        craft: info.craft,
-        material: info.material,
-        weightGrams: info.weightGrams,
-        channel: isJitChannel ? 'JIT' : 'FBA',
-        units,
-        cancelledUnits,
-        salesUsd,
-        avgPriceUsd,
-        referralFeeUsd,
-        fulfillmentFeeUsd: effectiveFulfillmentFeeUsd,
-        fulfillmentFeeSource: feeSource,
-        purchaseUnitCny: effectivePurchaseUnitCny,
-        freightUnitCny: effectiveFreightUnitCny,
-        purchaseCostCny:
-          settledUnits > 0 && !costMissing ? microsToCentsNumber(effectivePurchaseCostMicros) : null,
-        firstLegFreightCny:
-          settledUnits > 0 && !costMissing ? microsToCentsNumber(effectiveFreightCostMicros) : null,
-        grossProfitCny,
-        unitProfitCny,
-        grossMarginRate,
-        costMissing,
-        costMonth: targetCostMonth,
-        sellableQty,
-        reservedQty,
-        inboundQty,
-        dailyRate14d,
-        daysOfSupply,
-        stockAlert,
-        firstListedAt,
-        ageDays,
-        monthlyStorageUsd,
-        spark7,
+      if (units > 0 || cancelledUnits > 0 || snap !== undefined) {
+        const skuRow: WorkbenchSkuRow = {
+          shop: scope.shop,
+          sku,
+          asin: latestAsin,
+          code: info.code || sku,
+          name: displayName,
+          entity,
+          operator: displayOperator,
+          factory: info.factory,
+          craft: info.craft,
+          material: info.material,
+          weightGrams: info.weightGrams,
+          channel: isJitChannel ? 'JIT' : 'FBA',
+          units,
+          cancelledUnits,
+          salesUsd,
+          avgPriceUsd,
+          referralFeeUsd,
+          fulfillmentFeeUsd: effectiveFulfillmentFeeUsd,
+          fulfillmentFeeSource: feeSource,
+          purchaseUnitCny: effectivePurchaseUnitCny,
+          freightUnitCny: effectiveFreightUnitCny,
+          purchaseCostCny:
+            settledUnits > 0 && !costMissing ? microsToCentsNumber(effectivePurchaseCostMicros) : null,
+          firstLegFreightCny:
+            settledUnits > 0 && !costMissing ? microsToCentsNumber(effectiveFreightCostMicros) : null,
+          grossProfitCny,
+          unitProfitCny,
+          grossMarginRate,
+          costMissing,
+          costMonth: targetCostMonth,
+          sellableQty,
+          reservedQty,
+          inboundQty,
+          dailyRate14d,
+          daysOfSupply,
+          stockAlert,
+          firstListedAt,
+          ageDays,
+          monthlyStorageUsd,
+          spark7,
+        }
+        skuRows.push(skuRow)
+        skuPrecisionMap.set(skuRow, {
+          settledCents: settledCentsBig,
+          settledUnits,
+          grossProfitMicros: grossProfitCnyMicros,
+        })
       }
-      skuRows.push(skuRow)
-      skuPrecisionMap.set(skuRow, {
-        settledCents: settledCentsBig,
-        settledUnits,
-        grossProfitMicros: grossProfitCnyMicros,
-      })
 
       if (isJitChannel && (units > 0 || units14d > 0 || (sellableQty !== null && sellableQty === 0))) {
         const recommendation: WorkbenchJitRow['recommendation'] =
@@ -1541,18 +1627,22 @@ export async function buildPerformanceWorkbench(
       entity: entityFilter,
     },
     costBasis,
-    costSnapshotSummary: {
-      totalLines: snapshotCoverageAcc.totalLines,
-      completeLines: snapshotCoverageAcc.completeLines,
-      partialLines: snapshotCoverageAcc.partialLines,
-      missingLines: snapshotCoverageAcc.missingLines,
-      frozenGrossProfitCny: snapshotCoverageAcc.hasProfit
-        ? microsToCentsNumber(snapshotCoverageAcc.profitMicros)
-        : null,
-      frozenTotalCostCny: snapshotCoverageAcc.hasCost
-        ? microsToCentsNumber(snapshotCoverageAcc.costMicros)
-        : null,
-    },
+    ...(costBasis === 'snapshot'
+      ? {
+          costSnapshotSummary: {
+            totalLines: snapshotCoverageAcc.totalLines,
+            completeLines: snapshotCoverageAcc.completeLines,
+            partialLines: snapshotCoverageAcc.partialLines,
+            missingLines: snapshotCoverageAcc.missingLines,
+            frozenGrossProfitCny: snapshotCoverageAcc.hasProfit
+              ? microsToCentsNumber(snapshotCoverageAcc.profitMicros)
+              : null,
+            frozenTotalCostCny: snapshotCoverageAcc.hasCost
+              ? microsToCentsNumber(snapshotCoverageAcc.costMicros)
+              : null,
+          },
+        }
+      : {}),
     settings,
     weeklyFees,
     shops: shopInfos,

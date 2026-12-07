@@ -11,7 +11,7 @@ import {
   Settings,
   SlidersHorizontal,
 } from 'lucide-react'
-import { Fragment, useMemo, useState } from 'react'
+import { Fragment, useDeferredValue, useMemo, useState } from 'react'
 import type {
   PerformanceSettings,
   WeeklyFulfillmentFee,
@@ -25,6 +25,7 @@ import type {
   WorkbenchShopFilter,
   WorkbenchSkuRow,
 } from '../../../packages/store-sales/performance-workbench'
+import { loginPath } from './session'
 import {
   Dialog,
   Empty,
@@ -32,6 +33,7 @@ import {
   Loading,
   Notice,
   PageLink,
+  Pager,
   Panel,
   request,
   useAccess,
@@ -39,6 +41,61 @@ import {
   useLocation,
 } from './ui'
 import './performance-workbench.css'
+
+const WORKBENCH_REQUEST_TIMEOUT_MS = 25_000
+
+async function fetchWorkbench(
+  path: string,
+  externalSignal?: AbortSignal,
+): Promise<PerformanceWorkbenchResponse> {
+  const controller = new AbortController()
+  let timedOut = false
+  const timer = window.setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, WORKBENCH_REQUEST_TIMEOUT_MS)
+  const onExternalAbort = () => controller.abort()
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      window.clearTimeout(timer)
+      controller.abort()
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+    }
+  }
+  try {
+    const response = await fetch('/api' + path, {
+      method: 'GET',
+      credentials: 'same-origin',
+      signal: controller.signal,
+    })
+    const data = await response.json().catch(() => null)
+    if (!response.ok || data === null) {
+      if (response.status === 401 && window.location.pathname !== '/login') {
+        window.location.replace(loginPath(true))
+      }
+      const message =
+        data && typeof data === 'object' && 'message' in data && typeof data.message === 'string'
+          ? data.message
+          : ''
+      throw new Error(
+        message ||
+          (response.status === 401
+            ? '请使用已授权的工作账号登录。'
+            : `读取业绩工作台数据失败（HTTP ${response.status}），请稍后重试。`),
+      )
+    }
+    return data as PerformanceWorkbenchResponse
+  } catch (error) {
+    if (timedOut) {
+      throw new Error('读取业绩工作台数据超时（超过 25 秒），请点击重试或缩小时间范围。')
+    }
+    throw error
+  } finally {
+    window.clearTimeout(timer)
+    externalSignal?.removeEventListener('abort', onExternalAbort)
+  }
+}
 
 const usdFmt = new Intl.NumberFormat('en-US', {
   style: 'currency',
@@ -107,7 +164,7 @@ function escapeCsvCell(value: unknown) {
 function downloadSkuCsv(rows: WorkbenchSkuRow[], filename: string) {
   const headers = [
     '店铺',
-    '主体',
+    '运营组',
     'SKU',
     '产品代码',
     '品名',
@@ -588,11 +645,27 @@ export function PerformanceWorkbenchPage() {
   const [operatorMetric, setOperatorMetric] = useState<OperatorMetric>('sales')
 
   const [skuSearch, setSkuSearch] = useState('')
+  const deferredSearch = useDeferredValue(skuSearch)
   const [operatorFilter, setOperatorFilter] = useState('')
   const [channelFilter, setChannelFilter] = useState<'' | 'FBA' | 'JIT'>('')
   const [costStatusFilter, setCostStatusFilter] = useState<'' | 'missing' | 'ready'>('')
   const [alertFilter, setAlertFilter] = useState<'' | 'stockout' | 'urgent' | 'safety' | 'overstock'>('')
-  const [expandedSku, setExpandedSku] = useState<string | null>(null)
+  const [pageSize, setPageSize] = useState(50)
+
+  const filterKey = `${activeTab}|${shop}|${entity}|${range}|${customFrom}|${customTo}|${deferredSearch}|${operatorFilter}|${channelFilter}|${costStatusFilter}|${alertFilter}`
+  const [pageState, setPageState] = useState<{ key: string; value: number }>({
+    key: filterKey,
+    value: 1,
+  })
+  const page = pageState.key === filterKey ? pageState.value : 1
+  const setPage = (value: number) => setPageState({ key: filterKey, value })
+
+  const [expandedState, setExpandedState] = useState<{ key: string; sku: string | null }>({
+    key: filterKey,
+    sku: null,
+  })
+  const expandedSku = expandedState.key === filterKey ? expandedState.sku : null
+  const setExpandedSku = (sku: string | null) => setExpandedState({ key: filterKey, sku })
 
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [toolsOpen, setToolsOpen] = useState(false)
@@ -612,8 +685,9 @@ export function PerformanceWorkbenchPage() {
 
   const wbQuery = useQuery({
     queryKey: [queryPath],
-    queryFn: () => request<PerformanceWorkbenchResponse>(queryPath),
+    queryFn: ({ signal }) => fetchWorkbench(queryPath, signal),
     enabled: !!session,
+    retry: false,
     refetchOnWindowFocus: false,
     // Only poll when a live sync is actively running or queued (eliminates idle 15s polling)
     refetchInterval: (query) => {
@@ -642,7 +716,7 @@ export function PerformanceWorkbenchPage() {
 
   const filteredSkus = useMemo(() => {
     if (!data) return []
-    const term = skuSearch.trim().toLowerCase()
+    const term = deferredSearch.trim().toLowerCase()
     return data.skuRows.filter((row) => {
       if (operatorFilter && row.operator !== operatorFilter) return false
       if (channelFilter && row.channel !== channelFilter) return false
@@ -653,11 +727,11 @@ export function PerformanceWorkbenchPage() {
         v?.toLowerCase().includes(term),
       )
     })
-  }, [data, skuSearch, operatorFilter, channelFilter, costStatusFilter])
+  }, [data, deferredSearch, operatorFilter, channelFilter, costStatusFilter])
 
   const filteredGroups = useMemo(() => {
     if (!data) return []
-    const term = skuSearch.trim().toLowerCase()
+    const term = deferredSearch.trim().toLowerCase()
     return data.productGroups.filter((g) => {
       if (operatorFilter && !g.operators.includes(operatorFilter)) return false
       if (costStatusFilter === 'missing' && g.missingCostSkuCount === 0) return false
@@ -667,7 +741,7 @@ export function PerformanceWorkbenchPage() {
         v?.toLowerCase().includes(term),
       )
     })
-  }, [data, skuSearch, operatorFilter, costStatusFilter])
+  }, [data, deferredSearch, operatorFilter, costStatusFilter])
 
   const filteredAlerts = useMemo(() => {
     if (!data) return []
@@ -677,6 +751,39 @@ export function PerformanceWorkbenchPage() {
       return true
     })
   }, [data, alertFilter, operatorFilter])
+
+  const activeListTotal =
+    activeTab === 'products'
+      ? filteredGroups.length
+      : activeTab === 'skus'
+        ? filteredSkus.length
+        : activeTab === 'jit'
+          ? (data?.jitMonitor.length ?? 0)
+          : activeTab === 'alerts'
+            ? filteredAlerts.length
+            : (data?.newProducts.length ?? 0)
+  const currentPage = Math.min(page, Math.max(1, Math.ceil(activeListTotal / pageSize)))
+  const pageStart = (currentPage - 1) * pageSize
+  const pagedGroups = useMemo(
+    () => filteredGroups.slice(pageStart, pageStart + pageSize),
+    [filteredGroups, pageStart, pageSize],
+  )
+  const pagedSkus = useMemo(
+    () => filteredSkus.slice(pageStart, pageStart + pageSize),
+    [filteredSkus, pageStart, pageSize],
+  )
+  const pagedJit = useMemo(
+    () => (data?.jitMonitor ?? []).slice(pageStart, pageStart + pageSize),
+    [data?.jitMonitor, pageStart, pageSize],
+  )
+  const pagedAlerts = useMemo(
+    () => filteredAlerts.slice(pageStart, pageStart + pageSize),
+    [filteredAlerts, pageStart, pageSize],
+  )
+  const pagedNewProducts = useMemo(
+    () => (data?.newProducts ?? []).slice(pageStart, pageStart + pageSize),
+    [data?.newProducts, pageStart, pageSize],
+  )
 
   function jumpToRegisterCost(code: string, rowShop: 'U2' | 'U4', month: string) {
     const sp = new URLSearchParams({
@@ -777,8 +884,8 @@ export function PerformanceWorkbenchPage() {
           </div>
 
           <div className="perf-command-group">
-            <span className="perf-cmd-label">主体</span>
-            <fieldset className="perf-seg" aria-label="业务主体">
+            <span className="perf-cmd-label">运营组</span>
+            <fieldset className="perf-seg" aria-label="运营组">
               {(
                 [
                   ['all', '全部 4 组'],
@@ -865,7 +972,7 @@ export function PerformanceWorkbenchPage() {
 
       {syncNotice && <Notice>{syncNotice}</Notice>}
 
-      {wbQuery.isPending ? (
+      {wbQuery.isPending || (wbQuery.isFetching && !data) ? (
         <Loading />
       ) : wbQuery.isError ? (
         <ErrorBox error={wbQuery.error} retry={() => void wbQuery.refetch()} />
@@ -1260,383 +1367,430 @@ export function PerformanceWorkbenchPage() {
 
             <div className="perf-work-body">
               {activeTab === 'products' && (
-                <div className="table-wrap perf-table">
-                  <table aria-label="品名业绩表">
-                    <thead>
-                      <tr>
-                        <th>产品代码 / 品名</th>
-                        <th>主体</th>
-                        <th>运营 / 工厂工艺</th>
-                        <th className="num">SKU 数</th>
-                        <th className="num">销量</th>
-                        <th className="num">销售额</th>
-                        <th className="num">均价</th>
-                        <th className="num">已核算毛利</th>
-                        <th className="num">FBA 可售 / 在途</th>
-                        <th>操作</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredGroups.map((g) => (
-                        <tr key={`${g.entity}-${g.code}`}>
-                          <td>
-                            <strong className="perf-code">{g.code}</strong>
-                            <div className="perf-subline" title={g.name}>
-                              {g.name}
-                            </div>
-                          </td>
-                          <td>
-                            <span className={`perf-entity-badge tone-${g.entity}`}>
-                              {entityLabelMap[g.entity]}
-                            </span>
-                          </td>
-                          <td>
-                            <div>{g.operators.join('、') || '—'}</div>
-                            <div className="perf-subline">
-                              {[g.factory, g.craft].filter(Boolean).join(' · ') || '未设工厂工艺'}
-                            </div>
-                          </td>
-                          <td className="num">{g.skuCount}</td>
-                          <td className="num">
-                            <strong>{intFmt.format(g.units)}</strong>
-                            {g.jitUnits > 0 && <div className="perf-subline">JIT {g.jitUnits}</div>}
-                          </td>
-                          <td className="num">{fmtUsd(g.salesUsd)}</td>
-                          <td className="num">{fmtUsd(g.avgPriceUsd)}</td>
-                          <td className="num">
-                            {g.grossProfitCny !== 0 || g.missingCostSkuCount === 0 ? (
-                              <>
-                                <strong>{fmtCny(g.grossProfitCny)}</strong>
-                                <div className="perf-subline">{fmtPct(g.grossMarginRate)}</div>
-                              </>
-                            ) : (
-                              <span className="perf-cost-missing-tag">成本待补</span>
-                            )}
-                            {g.missingCostSkuCount > 0 && g.grossProfitCny !== 0 && (
-                              <div className="perf-warn-text">{g.missingCostSkuCount} 待补</div>
-                            )}
-                          </td>
-                          <td className="num">
-                            {intFmt.format(g.sellableQty)}
-                            {g.inboundQty > 0 ? ` / +${g.inboundQty}` : ''}
-                            {g.daysOfSupply !== null && (
-                              <div className="perf-subline">约 {g.daysOfSupply} 天</div>
-                            )}
-                          </td>
-                          <td>
-                            <button
-                              type="button"
-                              className="secondary perf-row-btn"
-                              onClick={() => {
-                                setSkuSearch(g.code)
-                                setActiveTab('skus')
-                              }}
-                            >
-                              看 SKU
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                      {!filteredGroups.length && (
+                <>
+                  <div className="table-wrap perf-table">
+                    <table aria-label="品名业绩表">
+                      <thead>
                         <tr>
-                          <td colSpan={10} className="perf-empty-cell">
-                            当前条件下没有品名业绩数据
-                          </td>
+                          <th>产品代码 / 品名</th>
+                          <th>运营组</th>
+                          <th>运营 / 工厂工艺</th>
+                          <th className="num">SKU 数</th>
+                          <th className="num">销量</th>
+                          <th className="num">销售额</th>
+                          <th className="num">均价</th>
+                          <th className="num">已核算毛利</th>
+                          <th className="num">FBA 可售 / 在途</th>
+                          <th>操作</th>
                         </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody>
+                        {pagedGroups.map((g) => (
+                          <tr key={`${g.entity}-${g.code}`}>
+                            <td>
+                              <strong className="perf-code">{g.code}</strong>
+                              <div className="perf-subline" title={g.name}>
+                                {g.name}
+                              </div>
+                            </td>
+                            <td>
+                              <span className={`perf-entity-badge tone-${g.entity}`}>
+                                {entityLabelMap[g.entity]}
+                              </span>
+                            </td>
+                            <td>
+                              <div>{g.operators.join('、') || '—'}</div>
+                              <div className="perf-subline">
+                                {[g.factory, g.craft].filter(Boolean).join(' · ') || '未设工厂工艺'}
+                              </div>
+                            </td>
+                            <td className="num">{g.skuCount}</td>
+                            <td className="num">
+                              <strong>{intFmt.format(g.units)}</strong>
+                              {g.jitUnits > 0 && <div className="perf-subline">JIT {g.jitUnits}</div>}
+                            </td>
+                            <td className="num">{fmtUsd(g.salesUsd)}</td>
+                            <td className="num">{fmtUsd(g.avgPriceUsd)}</td>
+                            <td className="num">
+                              {g.grossProfitCny !== 0 || g.missingCostSkuCount === 0 ? (
+                                <>
+                                  <strong>{fmtCny(g.grossProfitCny)}</strong>
+                                  <div className="perf-subline">{fmtPct(g.grossMarginRate)}</div>
+                                </>
+                              ) : (
+                                <span className="perf-cost-missing-tag">成本待补</span>
+                              )}
+                              {g.missingCostSkuCount > 0 && g.grossProfitCny !== 0 && (
+                                <div className="perf-warn-text">{g.missingCostSkuCount} 待补</div>
+                              )}
+                            </td>
+                            <td className="num">
+                              {intFmt.format(g.sellableQty)}
+                              {g.inboundQty > 0 ? ` / +${g.inboundQty}` : ''}
+                              {g.daysOfSupply !== null && (
+                                <div className="perf-subline">约 {g.daysOfSupply} 天</div>
+                              )}
+                            </td>
+                            <td>
+                              <button
+                                type="button"
+                                className="secondary perf-row-btn"
+                                onClick={() => {
+                                  setSkuSearch(g.code)
+                                  setActiveTab('skus')
+                                }}
+                              >
+                                看 SKU
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                        {!filteredGroups.length && (
+                          <tr>
+                            <td colSpan={10} className="perf-empty-cell">
+                              当前条件下没有品名业绩数据
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                  {filteredGroups.length > 20 && (
+                    <Pager
+                      total={filteredGroups.length}
+                      page={currentPage}
+                      size={pageSize}
+                      onPage={setPage}
+                      onSize={(nextSize) => {
+                        setPageSize(nextSize)
+                        setPage(1)
+                      }}
+                    />
+                  )}
+                </>
               )}
 
               {activeTab === 'skus' && (
-                <div className="table-wrap perf-table">
-                  <table aria-label="SKU 业绩明细表">
-                    <thead>
-                      <tr>
-                        <th style={{ width: '28px' }} />
-                        <th>SKU / 品名</th>
-                        <th>店铺 · 主体</th>
-                        <th>运营 · 渠道</th>
-                        <th className="num">销量</th>
-                        <th className="num">销售额 / 均价</th>
-                        <th className="num">估算毛利（CNY）</th>
-                        <th>7日走势</th>
-                        <th className="num">可售 / 可售天</th>
-                        <th>状态</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredSkus.map((row) => {
-                        const rowKey = `${row.shop}::${row.sku}`
-                        const isOpen = expandedSku === rowKey
-                        const badge = alertMeta[row.stockAlert]
-                        return (
-                          <Fragment key={rowKey}>
-                            <tr
-                              className={isOpen ? 'is-expanded' : ''}
-                              onClick={() => setExpandedSku(isOpen ? null : rowKey)}
-                            >
-                              <td>
-                                <button
-                                  type="button"
-                                  className="perf-expand-btn"
-                                  aria-expanded={isOpen}
-                                  aria-label={`展开 ${row.sku} 成本拆解`}
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    setExpandedSku(isOpen ? null : rowKey)
-                                  }}
-                                >
-                                  {isOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-                                </button>
-                              </td>
-                              <td>
-                                <strong className="perf-code">{row.sku}</strong>
-                                <div className="perf-subline" title={row.name}>
-                                  {row.name}
-                                </div>
-                              </td>
-                              <td>
-                                <span className="perf-shop-tag">{row.shop}</span>{' '}
-                                <span className={`perf-entity-badge tone-${row.entity}`}>
-                                  {entityLabelMap[row.entity]}
-                                </span>
-                              </td>
-                              <td>
-                                <div>{row.operator}</div>
-                                <span className={`perf-channel-tag ch-${row.channel.toLowerCase()}`}>
-                                  {row.channel}
-                                </span>
-                              </td>
-                              <td className="num">
-                                <strong>{intFmt.format(row.units)}</strong>
-                                {row.cancelledUnits > 0 && (
-                                  <div className="perf-subline">取消 {row.cancelledUnits}</div>
-                                )}
-                              </td>
-                              <td className="num">
-                                <strong>{fmtUsd(row.salesUsd)}</strong>
-                                <div className="perf-subline">均 {fmtUsd(row.avgPriceUsd)}</div>
-                              </td>
-                              <td className="num">
-                                {row.costMissing ? (
+                <>
+                  <div className="table-wrap perf-table">
+                    <table aria-label="SKU 业绩明细表">
+                      <thead>
+                        <tr>
+                          <th style={{ width: '28px' }} />
+                          <th>SKU / 品名</th>
+                          <th>店铺 · 运营组</th>
+                          <th>运营 · 渠道</th>
+                          <th className="num">销量</th>
+                          <th className="num">销售额 / 均价</th>
+                          <th className="num">估算毛利（CNY）</th>
+                          <th>7日走势</th>
+                          <th className="num">可售 / 可售天</th>
+                          <th>状态</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {pagedSkus.map((row) => {
+                          const rowKey = `${row.shop}::${row.sku}`
+                          const isOpen = expandedSku === rowKey
+                          const badge = alertMeta[row.stockAlert]
+                          return (
+                            <Fragment key={rowKey}>
+                              <tr
+                                className={isOpen ? 'is-expanded' : ''}
+                                onClick={() => setExpandedSku(isOpen ? null : rowKey)}
+                              >
+                                <td>
                                   <button
                                     type="button"
-                                    className="perf-cost-missing-btn"
+                                    className="perf-expand-btn"
+                                    aria-expanded={isOpen}
+                                    aria-label={`展开 ${row.sku} 成本拆解`}
                                     onClick={(e) => {
                                       e.stopPropagation()
-                                      jumpToRegisterCost(row.code, row.shop, row.costMonth)
+                                      setExpandedSku(isOpen ? null : rowKey)
                                     }}
                                   >
-                                    成本待补 <ArrowUpRight size={12} aria-hidden="true" />
+                                    {isOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
                                   </button>
-                                ) : (
-                                  <>
-                                    <strong>{fmtCny(row.grossProfitCny)}</strong>
-                                    <div className="perf-subline">{fmtPct(row.grossMarginRate)}</div>
-                                  </>
-                                )}
-                              </td>
-                              <td>
-                                <SparkBars values={row.spark7} />
-                              </td>
-                              <td className="num">
-                                {row.sellableQty == null ? '—' : `${intFmt.format(row.sellableQty)} 件`}
-                                <div className="perf-subline">
-                                  {row.daysOfSupply == null ? '—' : `${row.daysOfSupply} 天`}
-                                </div>
-                              </td>
-                              <td>
-                                <span className={`perf-status-pill ${badge.cls}`}>{badge.label}</span>
-                              </td>
-                            </tr>
-                            {isOpen && (
-                              <tr className="perf-detail-row">
-                                <td colSpan={10}>
-                                  <div className="perf-detail-drawer">
-                                    <div className="perf-detail-block">
-                                      <h4>财务分科目拆解（汇率 {data.settings.usdToCny}）</h4>
-                                      <dl className="perf-kv-grid">
-                                        <div>
-                                          <dt>销售额（USD）</dt>
-                                          <dd>{fmtUsd(row.salesUsd)}</dd>
-                                        </div>
-                                        <div>
-                                          <dt>
-                                            平台佣金（{Math.round(data.settings.referralFeeRate * 100)}
-                                            %）
-                                          </dt>
-                                          <dd>-{fmtUsd(row.referralFeeUsd)}</dd>
-                                        </div>
-                                        <div>
-                                          <dt>
-                                            尾程 FBA 配送费（
-                                            {row.fulfillmentFeeSource === 'default'
-                                              ? '默认'
-                                              : row.fulfillmentFeeSource === 'weekly-manual'
-                                                ? '周均手录'
-                                                : '周均自动'}
-                                            ）
-                                          </dt>
-                                          <dd>-{fmtUsd(row.fulfillmentFeeUsd)}</dd>
-                                        </div>
-                                        <div>
-                                          <dt>采购单价 / 合计（CNY）</dt>
-                                          <dd>
-                                            {row.purchaseUnitCny != null
-                                              ? `${fmtCny(row.purchaseUnitCny)} / ${fmtCny(row.purchaseCostCny)}`
-                                              : '未登记'}
-                                          </dd>
-                                        </div>
-                                        <div>
-                                          <dt>头程单件 / 合计（CNY）</dt>
-                                          <dd>
-                                            {row.freightUnitCny != null
-                                              ? `${fmtCny(row.freightUnitCny)} / ${fmtCny(row.firstLegFreightCny)}`
-                                              : '未登记'}
-                                          </dd>
-                                        </div>
-                                        <div>
-                                          <dt>单件估算毛利</dt>
-                                          <dd>{fmtCny(row.unitProfitCny)}</dd>
-                                        </div>
-                                        <div>
-                                          <dt>月估算仓储费</dt>
-                                          <dd>{fmtUsd(row.monthlyStorageUsd)}</dd>
-                                        </div>
-                                      </dl>
-                                    </div>
-                                    <div className="perf-detail-block">
-                                      <h4>商品主数据与库存（产品资料管理）</h4>
-                                      <dl className="perf-kv-grid">
-                                        <div>
-                                          <dt>产品代码 / ASIN</dt>
-                                          <dd>
-                                            {row.code} / {row.asin || '—'}
-                                          </dd>
-                                        </div>
-                                        <div>
-                                          <dt>工厂 / 工艺</dt>
-                                          <dd>
-                                            {[row.factory, row.craft].filter(Boolean).join(' · ') || '—'}
-                                          </dd>
-                                        </div>
-                                        <div>
-                                          <dt>材质 / 重量</dt>
-                                          <dd>
-                                            {row.material || '—'} /{' '}
-                                            {row.weightGrams != null ? `${row.weightGrams} g` : '—'}
-                                          </dd>
-                                        </div>
-                                        <div>
-                                          <dt>库存构成（可售 / 预留 / 在途）</dt>
-                                          <dd>
-                                            {row.sellableQty ?? '—'} / {row.reservedQty ?? '—'} /{' '}
-                                            {row.inboundQty ?? '—'}
-                                          </dd>
-                                        </div>
-                                        <div>
-                                          <dt>14天日均销量</dt>
-                                          <dd>{row.dailyRate14d} 件/天</dd>
-                                        </div>
-                                        <div>
-                                          <dt>首次上架时间</dt>
-                                          <dd>
-                                            {row.firstListedAt
-                                              ? `${row.firstListedAt.slice(0, 10)}（${row.ageDays} 天）`
-                                              : '待巡检沉淀'}
-                                          </dd>
-                                        </div>
-                                      </dl>
-                                      <div className="actions perf-detail-actions">
-                                        <button
-                                          type="button"
-                                          className="secondary"
-                                          onClick={() =>
-                                            jumpToRegisterCost(row.code, row.shop, row.costMonth)
-                                          }
-                                        >
-                                          去产品资料管理维护 / 登记月度成本{' '}
-                                          <ArrowUpRight size={13} aria-hidden="true" />
-                                        </button>
-                                      </div>
-                                    </div>
+                                </td>
+                                <td>
+                                  <strong className="perf-code">{row.sku}</strong>
+                                  <div className="perf-subline" title={row.name}>
+                                    {row.name}
                                   </div>
                                 </td>
+                                <td>
+                                  <span className="perf-shop-tag">{row.shop}</span>{' '}
+                                  <span className={`perf-entity-badge tone-${row.entity}`}>
+                                    {entityLabelMap[row.entity]}
+                                  </span>
+                                </td>
+                                <td>
+                                  <div>{row.operator}</div>
+                                  <span className={`perf-channel-tag ch-${row.channel.toLowerCase()}`}>
+                                    {row.channel}
+                                  </span>
+                                </td>
+                                <td className="num">
+                                  <strong>{intFmt.format(row.units)}</strong>
+                                  {row.cancelledUnits > 0 && (
+                                    <div className="perf-subline">取消 {row.cancelledUnits}</div>
+                                  )}
+                                </td>
+                                <td className="num">
+                                  <strong>{fmtUsd(row.salesUsd)}</strong>
+                                  <div className="perf-subline">均 {fmtUsd(row.avgPriceUsd)}</div>
+                                </td>
+                                <td className="num">
+                                  {row.costMissing ? (
+                                    <button
+                                      type="button"
+                                      className="perf-cost-missing-btn"
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        jumpToRegisterCost(row.code, row.shop, row.costMonth)
+                                      }}
+                                    >
+                                      成本待补 <ArrowUpRight size={12} aria-hidden="true" />
+                                    </button>
+                                  ) : (
+                                    <>
+                                      <strong>{fmtCny(row.grossProfitCny)}</strong>
+                                      <div className="perf-subline">{fmtPct(row.grossMarginRate)}</div>
+                                    </>
+                                  )}
+                                </td>
+                                <td>
+                                  <SparkBars values={row.spark7} />
+                                </td>
+                                <td className="num">
+                                  {row.sellableQty == null
+                                    ? '—'
+                                    : `${intFmt.format(row.sellableQty)} 件`}
+                                  <div className="perf-subline">
+                                    {row.daysOfSupply == null ? '—' : `${row.daysOfSupply} 天`}
+                                  </div>
+                                </td>
+                                <td>
+                                  <span className={`perf-status-pill ${badge.cls}`}>{badge.label}</span>
+                                </td>
                               </tr>
-                            )}
-                          </Fragment>
-                        )
-                      })}
-                      {!filteredSkus.length && (
-                        <tr>
-                          <td colSpan={10} className="perf-empty-cell">
-                            当前筛选条件下没有 SKU 明细
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                              {isOpen && (
+                                <tr className="perf-detail-row">
+                                  <td colSpan={10}>
+                                    <div className="perf-detail-drawer">
+                                      <div className="perf-detail-block">
+                                        <h4>财务分科目拆解（汇率 {data.settings.usdToCny}）</h4>
+                                        <dl className="perf-kv-grid">
+                                          <div>
+                                            <dt>销售额（USD）</dt>
+                                            <dd>{fmtUsd(row.salesUsd)}</dd>
+                                          </div>
+                                          <div>
+                                            <dt>
+                                              平台佣金（{Math.round(data.settings.referralFeeRate * 100)}
+                                              %）
+                                            </dt>
+                                            <dd>-{fmtUsd(row.referralFeeUsd)}</dd>
+                                          </div>
+                                          <div>
+                                            <dt>
+                                              尾程 FBA 配送费（
+                                              {row.fulfillmentFeeSource === 'default'
+                                                ? '默认'
+                                                : row.fulfillmentFeeSource === 'weekly-manual'
+                                                  ? '周均手录'
+                                                  : '周均自动'}
+                                              ）
+                                            </dt>
+                                            <dd>-{fmtUsd(row.fulfillmentFeeUsd)}</dd>
+                                          </div>
+                                          <div>
+                                            <dt>采购单价 / 合计（CNY）</dt>
+                                            <dd>
+                                              {row.purchaseUnitCny != null
+                                                ? `${fmtCny(row.purchaseUnitCny)} / ${fmtCny(row.purchaseCostCny)}`
+                                                : '未登记'}
+                                            </dd>
+                                          </div>
+                                          <div>
+                                            <dt>头程单件 / 合计（CNY）</dt>
+                                            <dd>
+                                              {row.freightUnitCny != null
+                                                ? `${fmtCny(row.freightUnitCny)} / ${fmtCny(row.firstLegFreightCny)}`
+                                                : '未登记'}
+                                            </dd>
+                                          </div>
+                                          <div>
+                                            <dt>单件估算毛利</dt>
+                                            <dd>{fmtCny(row.unitProfitCny)}</dd>
+                                          </div>
+                                          <div>
+                                            <dt>月估算仓储费</dt>
+                                            <dd>{fmtUsd(row.monthlyStorageUsd)}</dd>
+                                          </div>
+                                        </dl>
+                                      </div>
+                                      <div className="perf-detail-block">
+                                        <h4>商品主数据与库存（产品资料管理）</h4>
+                                        <dl className="perf-kv-grid">
+                                          <div>
+                                            <dt>产品代码 / ASIN</dt>
+                                            <dd>
+                                              {row.code} / {row.asin || '—'}
+                                            </dd>
+                                          </div>
+                                          <div>
+                                            <dt>工厂 / 工艺</dt>
+                                            <dd>
+                                              {[row.factory, row.craft].filter(Boolean).join(' · ') ||
+                                                '—'}
+                                            </dd>
+                                          </div>
+                                          <div>
+                                            <dt>材质 / 重量</dt>
+                                            <dd>
+                                              {row.material || '—'} /{' '}
+                                              {row.weightGrams != null ? `${row.weightGrams} g` : '—'}
+                                            </dd>
+                                          </div>
+                                          <div>
+                                            <dt>库存构成（可售 / 预留 / 在途）</dt>
+                                            <dd>
+                                              {row.sellableQty ?? '—'} / {row.reservedQty ?? '—'} /{' '}
+                                              {row.inboundQty ?? '—'}
+                                            </dd>
+                                          </div>
+                                          <div>
+                                            <dt>14天日均销量</dt>
+                                            <dd>{row.dailyRate14d} 件/天</dd>
+                                          </div>
+                                          <div>
+                                            <dt>首次上架时间</dt>
+                                            <dd>
+                                              {row.firstListedAt
+                                                ? `${row.firstListedAt.slice(0, 10)}（${row.ageDays} 天）`
+                                                : '待巡检沉淀'}
+                                            </dd>
+                                          </div>
+                                        </dl>
+                                        <div className="actions perf-detail-actions">
+                                          <button
+                                            type="button"
+                                            className="secondary"
+                                            onClick={() =>
+                                              jumpToRegisterCost(row.code, row.shop, row.costMonth)
+                                            }
+                                          >
+                                            去产品资料管理维护 / 登记月度成本{' '}
+                                            <ArrowUpRight size={13} aria-hidden="true" />
+                                          </button>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </Fragment>
+                          )
+                        })}
+                        {!filteredSkus.length && (
+                          <tr>
+                            <td colSpan={10} className="perf-empty-cell">
+                              当前筛选条件下没有 SKU 明细
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                  {filteredSkus.length > 20 && (
+                    <Pager
+                      total={filteredSkus.length}
+                      page={currentPage}
+                      size={pageSize}
+                      onPage={setPage}
+                      onSize={(nextSize) => {
+                        setPageSize(nextSize)
+                        setPage(1)
+                      }}
+                    />
+                  )}
+                </>
               )}
 
               {activeTab === 'jit' && (
-                <div className="table-wrap perf-table">
-                  <table aria-label="JIT 与 J1T 监控表">
-                    <thead>
-                      <tr>
-                        <th>SKU / 品名</th>
-                        <th>店铺 · 主体</th>
-                        <th>运营</th>
-                        <th className="num">近 7 天销量</th>
-                        <th className="num">近 14 天销量</th>
-                        <th className="num">周期销售额</th>
-                        <th className="num">当前虚库可售</th>
-                        <th>动作建议</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {data.jitMonitor.map((item) => (
-                        <tr key={`${item.shop}-${item.sku}`}>
-                          <td>
-                            <strong className="perf-code">{item.sku}</strong>
-                            <div className="perf-subline">{item.name}</div>
-                          </td>
-                          <td>
-                            <span className="perf-shop-tag">{item.shop}</span>{' '}
-                            <span className={`perf-entity-badge tone-${item.entity}`}>
-                              {entityLabelMap[item.entity]}
-                            </span>
-                          </td>
-                          <td>{item.operator}</td>
-                          <td className="num">
-                            <strong>{item.units7d}</strong>
-                          </td>
-                          <td className="num">{item.units14d}</td>
-                          <td className="num">{fmtUsd(item.salesUsd)}</td>
-                          <td className="num">{item.sellableQty ?? '—'}</td>
-                          <td>
-                            {item.recommendation === 'zero_stock_alert' ? (
-                              <span className="perf-status-pill danger">零库存有动销 · 急需补虚库</span>
-                            ) : item.recommendation === 'transfer_to_fba' ? (
-                              <span className="perf-status-pill warn">高动销 · 建议转 FBA 备货</span>
-                            ) : (
-                              <span className="perf-status-pill ok">持续观察</span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                      {!data.jitMonitor.length && (
+                <>
+                  <div className="table-wrap perf-table">
+                    <table aria-label="JIT 与 J1T 监控表">
+                      <thead>
                         <tr>
-                          <td colSpan={8} className="perf-empty-cell">
-                            当前周期暂无 JIT / J1T 监控项
-                          </td>
+                          <th>SKU / 品名</th>
+                          <th>店铺 · 运营组</th>
+                          <th>运营</th>
+                          <th className="num">近 7 天销量</th>
+                          <th className="num">近 14 天销量</th>
+                          <th className="num">周期销售额</th>
+                          <th className="num">当前虚库可售</th>
+                          <th>动作建议</th>
                         </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody>
+                        {pagedJit.map((item) => (
+                          <tr key={`${item.shop}-${item.sku}`}>
+                            <td>
+                              <strong className="perf-code">{item.sku}</strong>
+                              <div className="perf-subline">{item.name}</div>
+                            </td>
+                            <td>
+                              <span className="perf-shop-tag">{item.shop}</span>{' '}
+                              <span className={`perf-entity-badge tone-${item.entity}`}>
+                                {entityLabelMap[item.entity]}
+                              </span>
+                            </td>
+                            <td>{item.operator}</td>
+                            <td className="num">
+                              <strong>{item.units7d}</strong>
+                            </td>
+                            <td className="num">{item.units14d}</td>
+                            <td className="num">{fmtUsd(item.salesUsd)}</td>
+                            <td className="num">{item.sellableQty ?? '—'}</td>
+                            <td>
+                              {item.recommendation === 'zero_stock_alert' ? (
+                                <span className="perf-status-pill danger">
+                                  零库存有动销 · 急需补虚库
+                                </span>
+                              ) : item.recommendation === 'transfer_to_fba' ? (
+                                <span className="perf-status-pill warn">高动销 · 建议转 FBA 备货</span>
+                              ) : (
+                                <span className="perf-status-pill ok">持续观察</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                        {!data.jitMonitor.length && (
+                          <tr>
+                            <td colSpan={8} className="perf-empty-cell">
+                              当前周期暂无 JIT / J1T 监控项
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                  {data.jitMonitor.length > 20 && (
+                    <Pager
+                      total={data.jitMonitor.length}
+                      page={currentPage}
+                      size={pageSize}
+                      onPage={setPage}
+                      onSize={(nextSize) => {
+                        setPageSize(nextSize)
+                        setPage(1)
+                      }}
+                    />
+                  )}
+                </>
               )}
 
               {activeTab === 'alerts' && (
@@ -1683,7 +1837,7 @@ export function PerformanceWorkbenchPage() {
                         <tr>
                           <th>预警类型</th>
                           <th>SKU / 品名</th>
-                          <th>店铺 · 主体 · 运营</th>
+                          <th>店铺 · 运营组 · 运营</th>
                           <th className="num">FBA 可售</th>
                           <th className="num">在途库存</th>
                           <th className="num">14天日均</th>
@@ -1692,7 +1846,7 @@ export function PerformanceWorkbenchPage() {
                         </tr>
                       </thead>
                       <tbody>
-                        {filteredAlerts.map((row) => {
+                        {pagedAlerts.map((row) => {
                           const meta = alertMeta[row.stockAlert]
                           return (
                             <tr key={`${row.shop}-${row.sku}`}>
@@ -1728,6 +1882,18 @@ export function PerformanceWorkbenchPage() {
                       </tbody>
                     </table>
                   </div>
+                  {filteredAlerts.length > 20 && (
+                    <Pager
+                      total={filteredAlerts.length}
+                      page={currentPage}
+                      size={pageSize}
+                      onPage={setPage}
+                      onSize={(nextSize) => {
+                        setPageSize(nextSize)
+                        setPage(1)
+                      }}
+                    />
+                  )}
                 </div>
               )}
 
@@ -1745,7 +1911,7 @@ export function PerformanceWorkbenchPage() {
                         <thead>
                           <tr>
                             <th>SKU / 品名</th>
-                            <th>主体 · 运营</th>
+                            <th>运营组 · 运营</th>
                             <th>上架日期</th>
                             <th className="num">周期销量</th>
                             <th className="num">日均</th>
@@ -1753,7 +1919,7 @@ export function PerformanceWorkbenchPage() {
                           </tr>
                         </thead>
                         <tbody>
-                          {data.newProducts.map((np) => (
+                          {pagedNewProducts.map((np) => (
                             <tr key={`${np.shop}-${np.sku}`}>
                               <td>
                                 <strong className="perf-code">{np.sku}</strong>
@@ -1785,6 +1951,18 @@ export function PerformanceWorkbenchPage() {
                         </tbody>
                       </table>
                     </div>
+                    {data.newProducts.length > 20 && (
+                      <Pager
+                        total={data.newProducts.length}
+                        page={currentPage}
+                        size={pageSize}
+                        onPage={setPage}
+                        onSize={(nextSize) => {
+                          setPageSize(nextSize)
+                          setPage(1)
+                        }}
+                      />
+                    )}
                   </div>
 
                   <div className="perf-growth-card">

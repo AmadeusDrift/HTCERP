@@ -1,6 +1,10 @@
 import { expect, it } from 'vitest'
 import { OrderSorting } from '../../packages/order-sorting/service'
 import { productWeightColumn } from '../../packages/product-data/measurements'
+import {
+  resolveProductCatalogInfo,
+  resolveWorkbenchProductCatalog,
+} from '../../packages/product-data/records'
 import { deriveSeriesKey } from '../../packages/product-data/sales-gaps'
 import { objectKey as remoteJobObjectKey } from '../../packages/remote-amazon/archive'
 import {
@@ -549,6 +553,559 @@ it('syncs catalog snapshots from COMPLETE runs and U4 remote jobs, and computes 
     expect(wb.skuRows[0]?.grossProfitCny).toBeCloseTo(83.2, 2)
     expect(wb.skuRows[0]?.sellableQty).toBe(18)
     expect(wb.skuRows[0]?.firstListedAt).toBe('2026-11-29T16:00:00.000Z')
+  } finally {
+    db.close()
+  }
+})
+
+it('handles 12,000+ SKUs and 38,000+ daily fact rows with bounded D1 queries and fast latency', async () => {
+  const { db, env } = investigationFixture()
+  try {
+    const sellerU4 = 'SELLER_SCALE_U4'
+    const revU4 = 'remote-amazon:U4:ATVPDKIKX0DER'
+    const now = Date.now()
+    const nowIso = '2026-12-04T12:00:00.000Z'
+
+    db.prepare(
+      "INSERT INTO captainbi_connection(singleton,nonce,ciphertext) VALUES(1,'fix','fix')",
+    ).run()
+    db.prepare(
+      `INSERT INTO captainbi_stores(revision,id,seller,site_id,title,country,currency,active,channel_hash,channel_nonce,channel_ciphertext,discovery_attempt)
+       VALUES('fix',6535,?,1,'U4','US','USD',1,'h','n','c',1)`,
+    ).run(sellerU4)
+
+    // Seed 350 ERP attribute rows (matching production ~326+ rows)
+    const attrRows: unknown[][] = []
+    for (let i = 0; i < 350; i++) {
+      const code =
+        i % 5 === 0
+          ? `HUJM.PD${String(i).padStart(3, '0')}`
+          : i % 3 === 0
+            ? `HUC.P${String(i).padStart(3, '0')}`
+            : `HUA.P${String(i).padStart(3, '0')}`
+      const grp = i % 5 === 0 ? 'HUJM' : i % 3 === 0 ? 'HUC-GL' : 'HUA'
+      attrRows.push([
+        grp,
+        i % 5 === 0 ? '' : '家宇',
+        code,
+        `${code}-001`,
+        `商品${i}`,
+        null,
+        '纯棉',
+        15,
+        null,
+        null,
+        null,
+      ])
+    }
+    db.prepare(
+      "INSERT INTO order_sorting_assets VALUES('a','attrs.xlsx','attributes','h1','h1',?),('t','tpl.xlsx','template','h2','h2',?)",
+    ).run(now, now)
+    db.prepare('INSERT INTO order_sorting_config VALUES(1,1,?,?,?,?)').run(
+      JSON.stringify(attrRows),
+      'a',
+      't',
+      now,
+    )
+
+    db.prepare(
+      "INSERT INTO accounts(id,username,role,salt,password_hash) VALUES('op-a','opA','operator','',''),('op-b','opB','operator','','')",
+    ).run()
+    db.prepare(
+      "INSERT INTO daily_sales_team_members(team,account_id) VALUES('a','op-a'),('b','op-b')",
+    ).run()
+    db.prepare(
+      "INSERT INTO sku_team_prefixes(seller,marketplace,prefix,team) VALUES(?,'ATVPDKIKX0DER','H4C.','c'),(?,'ATVPDKIKX0DER','H4JM.','jimei')",
+    ).run(sellerU4, sellerU4)
+    db.prepare(
+      "INSERT INTO weekly_feedback_owner_rules(seller,marketplace,match_type,pattern,priority,account_id,configured_by) VALUES(?,'ATVPDKIKX0DER','prefix','H4A.',1,'op-a','op-a'),(?,'ATVPDKIKX0DER','prefix','H4B.',2,'op-b','op-b')",
+    ).run(sellerU4, sellerU4)
+
+    db.exec('BEGIN')
+    const insertFact = db.prepare(
+      `INSERT INTO performance_daily_sku_facts(
+        seller,connection_revision,sale_date,sku_key,sku,asin,title,
+        units,cancelled_units,line_count,item_cents,shipping_cents,discount_cents,tax_cents,
+        known_cents_sum,known_cents_units,known_cents_lines,unknown_cents_units,unknown_cents_lines,updated_at
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    )
+    const insertRollup = db.prepare(
+      `INSERT OR REPLACE INTO performance_daily_rollup_dates(seller,connection_revision,sale_date,line_count,updated_at) VALUES(?,?,?,?,?)`,
+    )
+    const recentDates: string[] = []
+    for (let d = 21; d <= 30; d++) recentDates.push(`2026-11-${String(d).padStart(2, '0')}`)
+    for (let d = 1; d <= 4; d++) recentDates.push(`2026-12-${String(d).padStart(2, '0')}`)
+    for (const d of recentDates) insertRollup.run(sellerU4, revU4, d, 500, nowIso)
+
+    const prefixes = ['H4A.', 'H4B.', 'H4C.', 'H4JM.', 'H4MISC.']
+    for (let i = 0; i < 1500; i++) {
+      const p = prefixes[i % prefixes.length]
+      const sku = `${p}P${String(i % 350).padStart(3, '0')}-V${i}`
+      for (let k = 0; k < 3; k++) {
+        const day = recentDates[(i + k * 4) % recentDates.length]
+        insertFact.run(
+          sellerU4,
+          revU4,
+          day,
+          sku,
+          sku,
+          'B000000001',
+          'Item',
+          2,
+          0,
+          1,
+          2000,
+          0,
+          0,
+          0,
+          2000,
+          2,
+          1,
+          0,
+          0,
+          nowIso,
+        )
+      }
+    }
+    const histDates = [
+      '2026-07-05',
+      '2026-07-18',
+      '2026-08-03',
+      '2026-08-21',
+      '2026-09-09',
+      '2026-09-25',
+      '2026-10-08',
+      '2026-10-22',
+    ]
+    for (let i = 0; i < 10881; i++) {
+      const p = prefixes[i % prefixes.length]
+      const sku = `${p}HIST${String(i % 350).padStart(3, '0')}-S${i}`
+      const reps = i < 1572 ? 4 : 3
+      for (let k = 0; k < reps; k++) {
+        const day = histDates[(i + k) % histDates.length]
+        insertFact.run(
+          sellerU4,
+          revU4,
+          day,
+          sku,
+          sku,
+          'B000000002',
+          'Hist',
+          1,
+          0,
+          1,
+          1000,
+          0,
+          0,
+          0,
+          1000,
+          1,
+          1,
+          0,
+          0,
+          nowIso,
+        )
+      }
+    }
+    const insertSnap = db.prepare(
+      `INSERT INTO performance_sku_catalog_snapshots(
+        shop,seller,sku_key,sku,asin,first_seen_at,first_listed_at,sellable_qty,reserved_qty,inbound_qty,total_fba_qty,price_cents,updated_at
+      ) VALUES('U4',?,?,?,?,?,?,20,2,5,27,999,?)`,
+    )
+    for (let i = 0; i < 720; i++) {
+      const p = prefixes[i % prefixes.length]
+      const sku = `${p}P${String(i % 350).padStart(3, '0')}-V${i}`
+      insertSnap.run(
+        sellerU4,
+        sku.toUpperCase(),
+        sku,
+        'B000000001',
+        nowIso,
+        '2026-10-01T00:00:00.000Z',
+        nowIso,
+      )
+    }
+    // Add two trailing-14d-only SKUs (sold on 2026-11-22, outside 7d window, no catalog snapshot):
+    // one FBA (should NOT bloat skuRows) and one JIT (must STILL appear in jitMonitor).
+    insertFact.run(
+      sellerU4,
+      revU4,
+      '2026-11-22',
+      'H4C.P003-TRAIL-FBA',
+      'H4C.P003-TRAIL-FBA',
+      'B000000003',
+      'Trail FBA',
+      3,
+      0,
+      1,
+      3000,
+      0,
+      0,
+      0,
+      3000,
+      3,
+      1,
+      0,
+      0,
+      nowIso,
+    )
+    insertFact.run(
+      sellerU4,
+      revU4,
+      '2026-11-22',
+      'H4C.P003-JIT-TRAIL',
+      'H4C.P003-JIT-TRAIL',
+      'B000000004',
+      'Trail JIT',
+      6,
+      0,
+      1,
+      6000,
+      0,
+      0,
+      0,
+      6000,
+      6,
+      1,
+      0,
+      0,
+      nowIso,
+    )
+    // Add an uningested remote_amazon_jobs entry to verify GET workbench never blocks on R2 TSV parsing
+    db.prepare(
+      `INSERT INTO remote_amazon_devices(id,token_hash,seller,marketplace,name,last_seen,protocol_version)
+       VALUES('dev-scale','tok-scale',?,'ATVPDKIKX0DER','U4-SCALE',?,4)`,
+    ).run(sellerU4, now)
+    db.prepare(
+      `INSERT INTO remote_amazon_jobs(id,device_id,kind,status,report_hash,compressed,created_at,finished_at)
+       VALUES('job-unprocessed','dev-scale','inventory','ready','hash-big',0,?,?)`,
+    ).run(now - 2000, now - 1000)
+    db.exec('COMMIT')
+
+    let queryCount = 0
+    let inFlight = 0
+    let peakConcurrency = 0
+    let maxBindLen = 0
+    const origPrepare = env.DB.prepare.bind(env.DB)
+    const wrapStmt = (
+      stmt: ReturnType<typeof origPrepare>,
+      bindArgs: unknown[] = [],
+    ): ReturnType<typeof origPrepare> => {
+      for (const a of bindArgs) {
+        if (typeof a === 'string' && a.length > maxBindLen) maxBindLen = a.length
+      }
+      return {
+        bind: (...args: unknown[]) => wrapStmt(stmt.bind(...args), args),
+        first: async (col?: string) => {
+          queryCount++
+          inFlight++
+          if (inFlight > peakConcurrency) peakConcurrency = inFlight
+          await Promise.resolve()
+          try {
+            return await (col ? stmt.first(col) : stmt.first())
+          } finally {
+            inFlight--
+          }
+        },
+        all: async () => {
+          queryCount++
+          inFlight++
+          if (inFlight > peakConcurrency) peakConcurrency = inFlight
+          await Promise.resolve()
+          try {
+            return await stmt.all()
+          } finally {
+            inFlight--
+          }
+        },
+        run: async () => {
+          queryCount++
+          inFlight++
+          if (inFlight > peakConcurrency) peakConcurrency = inFlight
+          await Promise.resolve()
+          try {
+            return await stmt.run()
+          } finally {
+            inFlight--
+          }
+        },
+      } as unknown as ReturnType<typeof origPrepare>
+    }
+    ;(env as unknown as { DB: D1Database }).DB = {
+      ...env.DB,
+      prepare: (sql: string) => wrapStmt(origPrepare(sql)),
+    } as unknown as D1Database
+
+    const t0 = performance.now()
+    const wb = await buildPerformanceWorkbench(env, {
+      shop: 'U4',
+      entity: 'all',
+      range: '7d',
+      now: new Date('2026-12-05T18:00:00.000Z'),
+    })
+    const elapsedMs = performance.now() - t0
+
+    expect(elapsedMs).toBeLessThan(1500)
+    expect(peakConcurrency).toBeLessThanOrEqual(6)
+    expect(maxBindLen).toBeLessThanOrEqual(25_000)
+    expect(queryCount).toBeLessThanOrEqual(40)
+    // Must not touch R2 archive during read-only workbench load
+    expect(env.ARCHIVE.get).not.toHaveBeenCalled()
+
+    // Exact totals & 6-month four-team review parity
+    expect(wb.totals.units).toBe(3598)
+    expect(wb.monthlyReview).toEqual([
+      {
+        month: '2026-07',
+        aUnits: 1713,
+        aSalesUsd: 17130,
+        bUnits: 1711,
+        bSalesUsd: 17110,
+        cUnits: 1710,
+        cSalesUsd: 17100,
+        jimeiUnits: 1710,
+        jimeiSalesUsd: 17100,
+        totalUnits: 6844,
+        totalSalesUsd: 68440,
+      },
+      {
+        month: '2026-08',
+        aUnits: 1712,
+        aSalesUsd: 17120,
+        bUnits: 1710,
+        bSalesUsd: 17100,
+        cUnits: 1711,
+        cSalesUsd: 17110,
+        jimeiUnits: 1711,
+        jimeiSalesUsd: 17110,
+        totalUnits: 6844,
+        totalSalesUsd: 68440,
+      },
+      {
+        month: '2026-09',
+        aUnits: 1711,
+        aSalesUsd: 17110,
+        bUnits: 1711,
+        bSalesUsd: 17110,
+        cUnits: 1711,
+        cSalesUsd: 17110,
+        jimeiUnits: 1710,
+        jimeiSalesUsd: 17100,
+        totalUnits: 6843,
+        totalSalesUsd: 68430,
+      },
+      {
+        month: '2026-10',
+        aUnits: 1710,
+        aSalesUsd: 17100,
+        bUnits: 1711,
+        bSalesUsd: 17110,
+        cUnits: 1710,
+        cSalesUsd: 17100,
+        jimeiUnits: 1711,
+        jimeiSalesUsd: 17110,
+        totalUnits: 6842,
+        totalSalesUsd: 68420,
+      },
+      {
+        month: '2026-11',
+        aUnits: 1288,
+        aSalesUsd: 12880,
+        bUnits: 1286,
+        bSalesUsd: 12860,
+        cUnits: 1293,
+        cSalesUsd: 12930,
+        jimeiUnits: 1286,
+        jimeiSalesUsd: 12860,
+        totalUnits: 5153,
+        totalSalesUsd: 51530,
+      },
+      {
+        month: '2026-12',
+        aUnits: 512,
+        aSalesUsd: 5120,
+        bUnits: 514,
+        bSalesUsd: 5140,
+        cUnits: 516,
+        cSalesUsd: 5160,
+        jimeiUnits: 514,
+        jimeiSalesUsd: 5140,
+        totalUnits: 2056,
+        totalSalesUsd: 20560,
+      },
+    ])
+
+    // Pure historical & trailing-14d-only non-snapshot FBA SKUs stay out of skuRows,
+    // while trailing-14d-only JIT SKUs still show in jitMonitor
+    expect(wb.skuRows.length).toBe(1200)
+    expect(wb.skuRows.some((r) => r.sku.includes('HIST'))).toBe(false)
+    expect(wb.skuRows.some((r) => r.sku === 'H4C.P003-TRAIL-FBA')).toBe(false)
+    expect(wb.jitMonitor.some((j) => j.sku === 'H4C.P003-JIT-TRAIL' && j.units14d === 6)).toBe(true)
+  } finally {
+    db.close()
+  }
+})
+
+it('batches D1 lookups safely above 2,000 rows and keeps split entity resolution 100% identical to full catalog resolution', async () => {
+  const { db, env } = investigationFixture()
+  try {
+    const seller = 'SELLER_BATCH_PARITY'
+    const now = Date.now()
+    const nowIso = '2026-12-04T12:00:00.000Z'
+
+    db.prepare(
+      "INSERT INTO accounts(id,username,role,salt,password_hash) VALUES('op-a','aliceOp','operator','',''),('op-c','charlieOp','operator','','')",
+    ).run()
+    db.prepare(
+      "INSERT INTO daily_sales_team_members(team,account_id) VALUES('a','op-a'),('c','op-c')",
+    ).run()
+
+    // Seed product attributes including exact sample SKU, .JA- suffix, U4 fallback, and conflicting group
+    const attrRows = [
+      ['HUC-GL', '家宇', 'HUC.TX', 'HUC.TX-EXACT-01', '基础T恤', null, '纯棉', 18, null, null, null],
+      ['HUC-GL', '家宇', 'HUC.TX-BLACK', 'HUC.TX-BLACK-L', '黑T恤', null, '纯棉', 20, null, null, null],
+      ['HUA', 'aliceOp', 'HUA.CUP', 'HUA.CUP-01', 'A组杯子', null, '陶瓷', 12, null, null, null],
+      ['HUC-SS', '凯歌', 'HUC.CONFLICT', 'HUC.CONFLICT-01', '冲突1', null, null, null, null, null, null],
+      ['HUC-GL', '家宇', 'HUC.CONFLICT', 'HUC.CONFLICT-02', '冲突2', null, null, null, null, null, null],
+    ]
+    db.prepare(
+      "INSERT INTO order_sorting_assets VALUES('a','attrs.xlsx','attributes','h1','h1',?),('t','tpl.xlsx','template','h2','h2',?)",
+    ).run(now, now)
+    db.prepare('INSERT INTO order_sorting_config VALUES(1,1,?,?,?,?)').run(
+      JSON.stringify(attrRows),
+      'a',
+      't',
+      now,
+    )
+
+    // Seed > 2,000 rows in weekly_feedback_owners AND product_sales_sku_links to force batched json_each fallback
+    db.exec('BEGIN')
+    const insertOwner = db.prepare(
+      `INSERT INTO weekly_feedback_owners(seller,marketplace,sku,account_id,source,updated_by,updated_at)
+       VALUES(?,'ATVPDKIKX0DER',?,'op-a','manual','admin',?)`,
+    )
+    const insertProduct = db.prepare(
+      `INSERT INTO product_sales_products(seller,marketplace,code,name,revision,edit_token)
+       VALUES(?,'ATVPDKIKX0DER',?,?,1,'tok')`,
+    )
+    const insertLink = db.prepare(
+      `INSERT INTO product_sales_sku_links(seller,marketplace,match_kind,pattern,product_code)
+       VALUES(?,'ATVPDKIKX0DER',?,?,?)`,
+    )
+    insertProduct.run(seller, 'HUJM.LINKED', '关联集美款')
+    insertProduct.run(seller, 'HUC.LINKED', '关联C组款')
+    insertLink.run(seller, 'prefix', 'CUSTOM-JM-PFX', 'HUJM.LINKED')
+    for (let i = 0; i < 2100; i++) {
+      const sku = `BULK-SKU-${String(i).padStart(4, '0')}`
+      insertOwner.run(seller, sku, nowIso)
+      insertLink.run(seller, 'sku', sku, i % 2 === 0 ? 'HUJM.LINKED' : 'HUC.LINKED')
+    }
+    // Special case: C-team owner whose SKU links to a HUJM product code -> must classify as jimei
+    db.prepare(
+      `INSERT INTO weekly_feedback_owners(seller,marketplace,sku,account_id,source,updated_by,updated_at)
+       VALUES(?,'ATVPDKIKX0DER','SPECIAL-C-TO-JM','op-c','manual','admin',?)`,
+    ).run(seller, nowIso)
+    insertLink.run(seller, 'sku', 'SPECIAL-C-TO-JM', 'HUJM.LINKED')
+    db.exec('COMMIT')
+
+    const testSkus: string[] = [
+      'HUC.TX-EXACT-01',
+      'HUC.TX-BLACK-XL-999',
+      'H4C.TX-BLACK-M-001',
+      'HUA.CUP.JA-007',
+      'HUC.CONFLICT-999',
+      'CUSTOM-JM-PFX-001',
+      'SPECIAL-C-TO-JM',
+      'UNKNOWN-JA-SKU',
+      'TOTALLY-UNKNOWN-SKU',
+    ]
+    for (let i = 0; i < 1200; i++) {
+      testSkus.push(`BULK-SKU-${String(i).padStart(4, '0')}`)
+    }
+
+    let maxBatchArrayLen = 0
+    let inFlight = 0
+    let peakConcurrency = 0
+    const origPrepare = env.DB.prepare.bind(env.DB)
+    const wrapStmt = (
+      stmt: ReturnType<typeof origPrepare>,
+      bindArgs: unknown[] = [],
+    ): ReturnType<typeof origPrepare> => {
+      for (const a of bindArgs) {
+        if (typeof a === 'string' && a.startsWith('[')) {
+          try {
+            const arr = JSON.parse(a) as unknown[]
+            if (Array.isArray(arr) && arr.length > maxBatchArrayLen) maxBatchArrayLen = arr.length
+          } catch {
+            // ignore non-array JSON
+          }
+        }
+      }
+      return {
+        bind: (...args: unknown[]) => wrapStmt(stmt.bind(...args), args),
+        first: async (col?: string) => {
+          inFlight++
+          if (inFlight > peakConcurrency) peakConcurrency = inFlight
+          await Promise.resolve()
+          try {
+            return await (col ? stmt.first(col) : stmt.first())
+          } finally {
+            inFlight--
+          }
+        },
+        all: async () => {
+          inFlight++
+          if (inFlight > peakConcurrency) peakConcurrency = inFlight
+          await Promise.resolve()
+          try {
+            return await stmt.all()
+          } finally {
+            inFlight--
+          }
+        },
+        run: async () => {
+          inFlight++
+          if (inFlight > peakConcurrency) peakConcurrency = inFlight
+          await Promise.resolve()
+          try {
+            return await stmt.run()
+          } finally {
+            inFlight--
+          }
+        },
+      } as unknown as ReturnType<typeof origPrepare>
+    }
+    const instrumentedDb = {
+      ...env.DB,
+      prepare: (sql: string) => wrapStmt(origPrepare(sql)),
+    } as unknown as D1Database
+
+    const full = await resolveProductCatalogInfo(instrumentedDb, seller, testSkus)
+    expect(maxBatchArrayLen).toBeLessThanOrEqual(500)
+    expect(peakConcurrency).toBeLessThanOrEqual(6)
+
+    // Verify tricky attribute / identity / fallback resolutions
+    expect(full.get('HUC.TX-EXACT-01')?.code).toBe('HUC.TX')
+    expect(full.get('HUC.TX-BLACK-XL-999')?.code).toBe('HUC.TX-BLACK')
+    expect(full.get('H4C.TX-BLACK-M-001')?.code).toBe('HUC.TX-BLACK')
+    expect(full.get('H4C.TX-BLACK-M-001')?.craft).toBe('烫画')
+    expect(full.get('HUA.CUP.JA-007')?.code).toBe('HUA.CUP')
+    expect(full.get('HUC.CONFLICT-999')?.entity).toBe('c')
+    expect(full.get('CUSTOM-JM-PFX-001')?.entity).toBe('jimei')
+    expect(full.get('SPECIAL-C-TO-JM')?.entity).toBe('jimei')
+    expect(full.get('UNKNOWN-JA-SKU')?.entity).toBe('b')
+    expect(full.get('TOTALLY-UNKNOWN-SKU')?.entity).toBe('unassigned')
+    expect(full.get('BULK-SKU-0000')?.entity).toBe('a')
+    expect(full.get('BULK-SKU-0000')?.name).toBe('关联集美款')
+
+    // Split workbench resolver must produce 100% identical entity for every single SKU!
+    const split = await resolveWorkbenchProductCatalog(env.DB, seller, {
+      detailSkus: testSkus.slice(0, 5),
+      entityOnlySkus: testSkus.slice(5),
+    })
+    for (const sku of testSkus) {
+      expect(split.entities.get(sku)).toBe(full.get(sku)?.entity)
+    }
   } finally {
     db.close()
   }
