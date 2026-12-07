@@ -1,9 +1,12 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { Download, FileSpreadsheet, Upload } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import type { FulfillmentRule } from '../../../packages/order-sorting/fulfillment-rules'
 import type { AttributeRow } from '../../../packages/order-sorting/rules'
 import {
+  type BatchFulfillmentRuleUpdate,
   type BatchSkuIdentityUpdate,
+  type BatchTeamPrefixUpdate,
   buildProductBatchImportPlan,
   countProductBatchTemplateRows,
   createProductBatchTemplate,
@@ -14,13 +17,19 @@ import {
 } from '../../../packages/product-data/batch-workbook'
 import type { PendingSalesProduct } from '../../../packages/product-data/sales-gaps'
 import type { ProductSkuIdentity } from '../../../packages/product-data/sales-identities'
+import type { ProductTeamOwners, SkuTeamPrefix } from '../../../packages/product-data/team-prefixes'
 import { Button, Checkbox, DialogModal, StatusBadge } from './components/ui'
 import { FileDropZone } from './file-drop-zone'
+import { fulfillmentRulePath } from './fulfillment-pack'
 import { download } from './order-sorting-files'
+import { invalidatePackClassification } from './order-sorting-queries'
+import { salesPrefixesPath } from './product-sales-prefixes'
 import { ErrorBox, request, useData } from './ui'
 
 const skuIdentitiesPath = '/order-sorting/product-data/sku-identities'
 const skuIdentitiesBatchPath = '/order-sorting/product-data/sku-identities/batch'
+const teamPrefixesBatchPath = '/order-sorting/product-data/team-prefixes/batch'
+const fulfillmentRulesBatchPath = '/order-sorting/fulfillment-rules/batch'
 const pageSize = 30
 const maxFileBytes = 8_000_000
 
@@ -34,20 +43,21 @@ const statusMetaMap: Record<
   error: { label: '待修正', tone: 'danger' },
 }
 
-export type ProductBatchImportApplyPayload = {
-  attributeItems: { index: number | null; row: AttributeRow }[]
-  skuIdentityUpdates: BatchSkuIdentityUpdate[]
-}
-
 export function ProductBatchImportDialog({
   rows,
   pendingSales = [],
+  fulfillmentRules = [],
+  salesPrefixes = [],
+  teamOwners,
   onApplyAttributes,
   onCompleted,
   onClose,
 }: {
   rows: readonly AttributeRow[]
   pendingSales?: readonly PendingSalesProduct[]
+  fulfillmentRules?: readonly FulfillmentRule[]
+  salesPrefixes?: readonly SkuTeamPrefix[]
+  teamOwners?: ProductTeamOwners
   onApplyAttributes: (
     items: { index: number | null; row: AttributeRow }[],
     summaryPrefix: string,
@@ -69,13 +79,14 @@ export function ProductBatchImportDialog({
   const [error, setError] = useState<Error | null>(null)
 
   const templateStats = useMemo(
-    () => countProductBatchTemplateRows(rows, pendingSales),
-    [rows, pendingSales],
+    () => countProductBatchTemplateRows(rows, pendingSales, fulfillmentRules, salesPrefixes),
+    [rows, pendingSales, fulfillmentRules, salesPrefixes],
   )
 
   const plan: ProductBatchImportPlan | null = useMemo(
-    () => (grid ? buildProductBatchImportPlan(grid, rows, identities) : null),
-    [grid, rows, identities],
+    () =>
+      grid ? buildProductBatchImportPlan(grid, rows, identities, fulfillmentRules, salesPrefixes) : null,
+    [grid, rows, identities, fulfillmentRules, salesPrefixes],
   )
 
   const attributeActionable = useMemo(
@@ -87,11 +98,27 @@ export function ProductBatchImportDialog({
     [plan],
   )
 
-  const skuIdentityUpdates = useMemo(
+  const skuIdentityUpdates = useMemo<BatchSkuIdentityUpdate[]>(
     () =>
       (plan?.items ?? [])
         .filter((item) => item.status !== 'error' && item.skuIdentityUpdate !== null)
-        .map((item) => item.skuIdentityUpdate!),
+        .map((item) => item.skuIdentityUpdate as BatchSkuIdentityUpdate),
+    [plan],
+  )
+
+  const teamPrefixUpdates = useMemo<BatchTeamPrefixUpdate[]>(
+    () =>
+      (plan?.items ?? [])
+        .filter((item) => item.status !== 'error' && item.teamPrefixUpdate !== null)
+        .map((item) => item.teamPrefixUpdate as BatchTeamPrefixUpdate),
+    [plan],
+  )
+
+  const fulfillmentRuleUpdates = useMemo<BatchFulfillmentRuleUpdate[]>(
+    () =>
+      (plan?.items ?? [])
+        .filter((item) => item.status !== 'error' && item.fulfillmentRuleUpdate !== null)
+        .map((item) => item.fulfillmentRuleUpdate as BatchFulfillmentRuleUpdate),
     [plan],
   )
 
@@ -111,7 +138,10 @@ export function ProductBatchImportDialog({
     !identitiesQuery.isLoading &&
     plan !== null &&
     plan.counts.error === 0 &&
-    (attributeActionable.length > 0 || skuIdentityUpdates.length > 0)
+    (attributeActionable.length > 0 ||
+      skuIdentityUpdates.length > 0 ||
+      teamPrefixUpdates.length > 0 ||
+      fulfillmentRuleUpdates.length > 0)
 
   async function handleExport(mode: ProductBatchTemplateMode) {
     setExporting(mode)
@@ -122,6 +152,9 @@ export function ProductBatchImportDialog({
         rows,
         identities,
         pendingSales: mode === 'blank' ? [] : pendingSales,
+        fulfillmentRules,
+        salesPrefixes,
+        teamOwners,
       })
       const stamp = new Date().toISOString().slice(0, 10)
       const filename =
@@ -162,7 +195,13 @@ export function ProductBatchImportDialog({
       if (parsedGrid.length <= 1) {
         throw new Error('表格里没有可导入的数据行（至少需要表头 + 1 行数据）。')
       }
-      const nextPlan = buildProductBatchImportPlan(parsedGrid, rows, identities)
+      const nextPlan = buildProductBatchImportPlan(
+        parsedGrid,
+        rows,
+        identities,
+        fulfillmentRules,
+        salesPrefixes,
+      )
       setGrid(parsedGrid)
       setErrorsOnly(nextPlan.counts.error > 0)
     } catch (failure) {
@@ -177,20 +216,44 @@ export function ProductBatchImportDialog({
     setSaving(true)
     setError(null)
     try {
-      let attrSummary = ''
+      const parts: string[] = []
       if (attributeActionable.length > 0) {
         const saved = await onApplyAttributes(
           attributeActionable.map((item) => ({ index: item.rowIndex, row: item.nextRow })),
           '表格批量导入完成',
         )
         if (saved) {
-          attrSummary = `更新 ${saved.updatedCount} 条、新增 ${saved.insertedCount} 条产品资料`
+          parts.push(`更新 ${saved.updatedCount} 条、新增 ${saved.insertedCount} 条产品资料`)
         } else {
-          attrSummary = `保存 ${attributeActionable.length} 条产品资料`
+          parts.push(`保存 ${attributeActionable.length} 条产品资料`)
         }
       }
 
-      let skuSummary = ''
+      if (teamPrefixUpdates.length > 0) {
+        const res = await request<{ savedCount: number; prefixes: SkuTeamPrefix[] }>(
+          teamPrefixesBatchPath,
+          { items: teamPrefixUpdates },
+        )
+        queryClient.setQueryData<SkuTeamPrefix[]>([salesPrefixesPath], res.prefixes)
+        void queryClient.invalidateQueries({
+          queryKey: ['/order-sorting/product-data/sales-attributions'],
+        })
+        if (res.savedCount > 0) parts.push(`更新 ${res.savedCount} 条运营组`)
+      }
+
+      if (fulfillmentRuleUpdates.length > 0) {
+        const res = await request<{ savedCount: number; rules: FulfillmentRule[] }>(
+          fulfillmentRulesBatchPath,
+          { items: fulfillmentRuleUpdates },
+        )
+        queryClient.setQueryData<FulfillmentRule[]>([fulfillmentRulePath], res.rules)
+        void invalidatePackClassification(queryClient)
+        void queryClient.invalidateQueries({
+          predicate: ({ queryKey }) => String(queryKey[0]).startsWith(`${fulfillmentRulePath}/pending/`),
+        })
+        if (res.savedCount > 0) parts.push(`更新 ${res.savedCount} 条分拣规则`)
+      }
+
       if (skuIdentityUpdates.length > 0) {
         const res = await request<{
           createdCount: number
@@ -208,12 +271,9 @@ export function ProductBatchImportDialog({
         queryClient.setQueryData<ProductSkuIdentity[]>([skuIdentitiesPath], res.items)
         void queryClient.invalidateQueries({ queryKey: ['/order-sorting/product-data/pending-sales'] })
         const changedGroups = res.createdCount + res.updatedCount
-        if (changedGroups > 0) {
-          skuSummary = `同步 ${changedGroups} 组多 SKU 关联`
-        }
+        if (changedGroups > 0) parts.push(`同步 ${changedGroups} 组多 SKU 关联`)
       }
 
-      const parts = [attrSummary, skuSummary].filter(Boolean)
       const finalSummary = parts.length ? `批量导入完成：${parts.join('，')}。` : '批量导入完成。'
       onCompleted?.(finalSummary)
       onClose()
@@ -229,7 +289,7 @@ export function ProductBatchImportDialog({
   return (
     <DialogModal
       title="批量导入产品资料（Excel / CSV）"
-      subtitle="先导出缺资料模板在线下批量补填，再一键上传回填产品基础资料与同品多 SKU 关联；留空单元格保留原值。"
+      subtitle="导出的 Excel 模板已为运营组、归属运营、生产工厂、工艺及八点半/排除分拣内置下拉选项；留空单元格保留原值。"
       onClose={() => {
         if (!busy) onClose()
       }}
@@ -237,7 +297,7 @@ export function ProductBatchImportDialog({
         <>
           <span className="muted">
             {plan
-              ? `共识别 ${plan.items.length} 行：产品更新 ${plan.counts.update}、新增 ${plan.counts.create}、多 SKU 关联 ${plan.counts.skuLinkUpdates}（跳过 ${plan.counts.unchanged} 条无变化）`
+              ? `共识别 ${plan.items.length} 行：更新 ${plan.counts.update}、新增 ${plan.counts.create}${plan.counts.ruleUpdates ? `、分拣规则 ${plan.counts.ruleUpdates}` : ''}${plan.counts.skuLinkUpdates ? `、多 SKU ${plan.counts.skuLinkUpdates}` : ''}（跳过 ${plan.counts.unchanged} 条无变化）`
               : '上传填写好的 .xlsx 或 .csv 文件后自动生成变更预览'}
           </span>
           <div className="actions">
@@ -271,9 +331,9 @@ export function ProductBatchImportDialog({
           }}
         >
           <div className="spread wrap" style={{ gap: 8 }}>
-            <strong style={{ fontSize: 13 }}>第一步：导出补全模板</strong>
+            <strong style={{ fontSize: 13 }}>第一步：导出带下拉选项的补全模板</strong>
             <span className="muted" style={{ fontSize: 12 }}>
-              缺项单元格已标黄；同一产品关联多个 SKU 或前缀用逗号 / 换行隔开
+              缺项标黄；运营组/运营/工厂/工艺/八点半/排除分拣均支持直接下拉选择
             </span>
           </div>
           <div className="actions wrap" style={{ gap: 8 }}>
@@ -331,7 +391,7 @@ export function ProductBatchImportDialog({
 
         {parsing && (
           <p className="muted" role="status">
-            正在解析表格并校验字段与 SKU 关联冲突…
+            正在解析表格并校验字段、选项与 SKU 关联冲突…
           </p>
         )}
 
@@ -345,6 +405,16 @@ export function ProductBatchImportDialog({
                 <StatusBadge tone="success" dot>
                   新增 {plan.counts.create}
                 </StatusBadge>
+                {plan.counts.teamUpdates > 0 && (
+                  <StatusBadge tone="info" dot>
+                    运营组 {plan.counts.teamUpdates}
+                  </StatusBadge>
+                )}
+                {plan.counts.ruleUpdates > 0 && (
+                  <StatusBadge tone="info" dot>
+                    分拣规则 {plan.counts.ruleUpdates}
+                  </StatusBadge>
+                )}
                 {plan.counts.skuLinkUpdates > 0 && (
                   <StatusBadge tone="info" dot>
                     多 SKU 关联 {plan.counts.skuLinkUpdates}

@@ -118,3 +118,56 @@ export async function addSalesSkuTeamPrefix(db: D1Database, seller: string, inpu
   if (!saved) throw new PublicError('CONFLICT', '这个 SKU 前缀与已有分组冲突。', 409)
   return saved
 }
+
+const batchSalesPrefixSchema = z
+  .object({
+    items: z
+      .array(
+        z
+          .object({
+            prefix: z
+              .string()
+              .trim()
+              .min(1)
+              .max(120)
+              .regex(/^[A-Z0-9._-]+$/i)
+              .transform((value) => value.toUpperCase()),
+            team: z.enum(productTeamKeys),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(2000),
+  })
+  .strict()
+
+export async function batchSaveSalesSkuTeamPrefixes(
+  db: D1Database,
+  seller: string,
+  input: unknown,
+): Promise<{ savedCount: number; prefixes: SkuTeamPrefix[] }> {
+  const parsed = batchSalesPrefixSchema.safeParse(input)
+  if (!parsed.success) throw new PublicError('INVALID_INPUT', '批量运营组数据格式无效。', 400)
+  const deduped = new Map<string, ProductTeam>()
+  for (const item of parsed.data.items) {
+    const existing = deduped.get(item.prefix)
+    if (existing && existing !== item.team) {
+      throw new PublicError(
+        'INVALID_INPUT',
+        `前缀 ${item.prefix} 在同一批导入中设置了不同的运营组。`,
+        400,
+      )
+    }
+    deduped.set(item.prefix, item.team)
+  }
+  const statements = [...deduped.entries()].map(([prefix, team]) =>
+    db
+      .prepare(
+        `INSERT INTO sku_team_prefixes(seller,marketplace,prefix,team) VALUES(?,?,?,?)
+        ON CONFLICT(seller,marketplace,prefix) DO UPDATE SET team=excluded.team`,
+      )
+      .bind(seller, marketplace, prefix, team),
+  )
+  if (statements.length) await db.batch(statements)
+  return { savedCount: deduped.size, prefixes: await salesSkuTeamPrefixes(db, seller) }
+}

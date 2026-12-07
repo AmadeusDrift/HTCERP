@@ -2133,6 +2133,9 @@ export function ProductDataPage() {
             <ProductBatchImportDialog
               rows={savedRows}
               pendingSales={pendingSales.data}
+              fulfillmentRules={fulfillmentRules.data}
+              salesPrefixes={salesPrefixes.data}
+              teamOwners={teamOwners.data}
               onApplyAttributes={(items, summaryPrefix) => applyBatchItems(items, summaryPrefix, true)}
               onCompleted={(summary) => {
                 setFeedbackView('products')

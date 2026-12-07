@@ -114,6 +114,54 @@ export async function saveFulfillmentRule(db: D1Database, input: unknown) {
   return returnedRule(stored)
 }
 
+const batchFulfillmentRuleSchema = z
+  .object({
+    items: z.array(ruleSchema).min(1).max(2000),
+  })
+  .strict()
+
+export async function batchSaveFulfillmentRules(
+  db: D1Database,
+  input: unknown,
+): Promise<{ savedCount: number; rules: FulfillmentRule[] }> {
+  const parsed = batchFulfillmentRuleSchema.safeParse(input)
+  if (!parsed.success) {
+    throw new PublicError('INVALID_INPUT', '请核对批量导入的工厂、工艺、八点半和排除分拣设置。', 400)
+  }
+  const seen = new Set<string>()
+  const statements: D1PreparedStatement[] = []
+  for (const item of parsed.data.items) {
+    if (seen.has(item.code)) {
+      throw new PublicError('INVALID_INPUT', `产品 ${item.code} 在批量分拣规则中重复出现。`, 400)
+    }
+    seen.add(item.code)
+    const normalized = { ...item, pod: goesToBadianban(item) }
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO order_fulfillment_rules(code,factory,craft,pod,excluded,pieces_per_sale)
+          VALUES(?,?,?,?,?,COALESCE(?,1))
+          ON CONFLICT(code) DO UPDATE SET
+            factory=excluded.factory,
+            craft=excluded.craft,
+            pod=excluded.pod,
+            excluded=excluded.excluded,
+            pieces_per_sale=COALESCE(excluded.pieces_per_sale,order_fulfillment_rules.pieces_per_sale)`,
+        )
+        .bind(
+          normalized.code,
+          normalized.factory,
+          normalized.craft,
+          Number(normalized.pod),
+          Number(normalized.excluded ?? false),
+          normalized.piecesPerSale ?? null,
+        ),
+    )
+  }
+  if (statements.length) await db.batch(statements)
+  return { savedCount: seen.size, rules: await fulfillmentRules(db) }
+}
+
 export const fulfillmentIdentity = (row: OrderRow) => JSON.stringify([row[3], row[1], row[2]])
 
 const family = (code: string) => /^HUC\.?([A-Z0-9]{3,})(?:[.-]|$)/.exec(code)?.[1]

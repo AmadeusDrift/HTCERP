@@ -1,4 +1,10 @@
+import ExcelJS from 'exceljs'
 import { describe, expect, it } from 'vitest'
+import {
+  batchSaveFulfillmentRules,
+  type FulfillmentRule,
+  fulfillmentRules,
+} from '../../packages/order-sorting/fulfillment-rules'
 import type { AttributeRow } from '../../packages/order-sorting/rules'
 import {
   buildProductBatchImportPlan,
@@ -14,6 +20,10 @@ import {
   readSalesProductIdentities,
   saveProductSkuIdentity,
 } from '../../packages/product-data/sales-identities'
+import {
+  batchSaveSalesSkuTeamPrefixes,
+  salesSkuTeamPrefixes,
+} from '../../packages/product-data/team-prefixes'
 import { investigationFixture } from './assistant-run-fixture'
 
 const completeRow: AttributeRow = [
@@ -38,6 +48,14 @@ const completeRow: AttributeRow = [
   450,
 ]
 
+const completeRule: FulfillmentRule = {
+  code: 'HUC.COMPLETE-01',
+  factory: '石狮工厂',
+  craft: '帆布画',
+  pod: false,
+  excluded: false,
+}
+
 const incompleteRow: AttributeRow = [
   'HUC-SS',
   null,
@@ -61,7 +79,7 @@ const incompleteRow: AttributeRow = [
 ]
 
 describe('product batch template export and Excel/CSV import', () => {
-  it('exports only incomplete and pending-sales products in incomplete mode, preserving existing links', async () => {
+  it('exports incomplete template with Excel dropdown lists for all select/checkbox columns', async () => {
     const existingRows = [completeRow, incompleteRow]
     const existingIdentities = [
       {
@@ -97,15 +115,23 @@ describe('product batch template export and Excel/CSV import', () => {
       },
     ]
 
-    expect(describeProductMissingFields(completeRow)).toEqual([])
-    expect(describeProductMissingFields(incompleteRow)).toEqual([
+    expect(describeProductMissingFields(completeRow, completeRule, 'c')).toEqual([])
+    expect(describeProductMissingFields(incompleteRow, undefined, 'c')).toEqual([
       '归属运营',
       '生产工厂',
+      '生产工艺',
       '重量',
       '长宽高',
       '含贴标单价',
     ])
-    expect(countProductBatchTemplateRows(existingRows, pendingSales)).toEqual({
+    expect(
+      countProductBatchTemplateRows(
+        existingRows,
+        pendingSales,
+        [completeRule],
+        [{ prefix: 'HUC.COMPLETE-01', team: 'c' }],
+      ),
+    ).toEqual({
       incompleteRows: 1,
       pendingSalesRows: 1,
       allRows: 2,
@@ -116,25 +142,67 @@ describe('product batch template export and Excel/CSV import', () => {
       rows: existingRows,
       identities: existingIdentities,
       pendingSales,
+      fulfillmentRules: [completeRule],
+      salesPrefixes: [{ prefix: 'HUC.COMPLETE-01', team: 'c' }],
+      teamOwners: {
+        a: ['Abby'],
+        b: ['Jack'],
+        c: ['家宇', '凯歌'],
+        jimei: ['Miya'],
+      },
     })
+
+    // Inspect raw ExcelJS workbook to confirm dropdown DataValidations exist on both data & blank rows
+    const workbook = new ExcelJS.Workbook()
+    await workbook.xlsx.load(bytes.slice().buffer as ArrayBuffer)
+    const sheet = workbook.getWorksheet('产品资料补全')!
+    for (const rowNum of [2, 3, 50]) {
+      expect(sheet.getCell(rowNum, 3).dataValidation).toMatchObject({
+        type: 'list',
+        formulae: ['"A组,B组,C组,集美"'],
+      })
+      expect(sheet.getCell(rowNum, 4).dataValidation).toMatchObject({
+        type: 'list',
+        formulae: ['"Abby,Jack,家宇,凯歌,Miya"'],
+      })
+      expect(sheet.getCell(rowNum, 5).dataValidation).toMatchObject({
+        type: 'list',
+        formulae: ['"高璐工厂,王总工厂,石狮工厂"'],
+      })
+      expect(sheet.getCell(rowNum, 6).dataValidation).toMatchObject({
+        type: 'list',
+        formulae: ['"UV,水晶标,烫画,帆布画"'],
+      })
+      expect(sheet.getCell(rowNum, 7).dataValidation).toMatchObject({
+        type: 'list',
+        formulae: ['"是,否"'],
+      })
+      expect(sheet.getCell(rowNum, 8).dataValidation).toMatchObject({
+        type: 'list',
+        formulae: ['"是,否"'],
+      })
+    }
+
     const { grid, format } = await parseProductBatchFile('补全模板.xlsx', bytes)
     expect(format).toBe('xlsx')
-    // Header + 1 incomplete row + 1 grouped pending-sales row (completeRow excluded)
     expect(grid).toHaveLength(3)
     expect(grid[1][0]).toBe('HUC.SLNKFBH-1624')
-    expect(grid[1][17]).toContain('HUC.SLNKFBH-1624-JIT-00055-B')
-    expect(grid[1][18]).toContain('HUC.SLNKFBH-1624')
+    expect(grid[1][2]).toBe('C组')
+    expect(grid[1][21]).toContain('HUC.SLNKFBH-1624-JIT-00055-B')
+    expect(grid[1][22]).toContain('HUC.SLNKFBH-1624')
     expect(grid[2][0]).toBe('HUJM.BHT001')
-    expect(grid[2][17]).toContain('HUJM.BHT001-BLACK-J1T-02689')
-    expect(grid[2][17]).toContain('HUJM.BHT001-BLACK-J1T-00557')
+    expect(grid[2][2]).toBe('集美')
+    expect(grid[2][21]).toContain('HUJM.BHT001-BLACK-J1T-02689')
+    expect(grid[2][21]).toContain('HUJM.BHT001-BLACK-J1T-00557')
 
-    // Re-importing the untouched exported incomplete row marks it unchanged (only pending row is create)
     const untouchedPlan = buildProductBatchImportPlan(grid, existingRows, existingIdentities)
     expect(untouchedPlan.items[0]).toMatchObject({
       code: 'HUC.SLNKFBH-1624',
       status: 'unchanged',
       attributeChanged: false,
       skuIdentityUpdate: null,
+      teamPrefixUpdate: null,
+      fulfillmentRuleUpdate: null,
     })
     expect(untouchedPlan.items[1]).toMatchObject({
       code: 'HUJM.BHT001',
@@ -143,15 +211,15 @@ describe('product batch template export and Excel/CSV import', () => {
     expect(untouchedPlan.items[1].message).toContain('名称')
   })
 
-  it('parses CSV with quoted multi-SKU lists, preserves blank cells, and detects conflicts', async () => {
+  it('parses dropdown/checkbox columns and CSV multi-SKU lists, preserving blanks and validating rules', async () => {
     const csv = [
-      '\uFEFF产品代码,名称,归属运营,生产工厂,重量（g）,长（mm）,宽（mm）,高（mm）,含贴标单价,关联完整SKU,关联SKU前缀,当前缺失项（参考，导入忽略）',
-      'HUC.SLNKFBH-1624,,家宇,石狮工厂,450,,240,36,18.5,"HUC.SLNKH-1624-JIT-00421-A, HUC.SLNKH-1624-JIT-00421-B","HUC.SLNKH-1624\nUC.SLNKH-1624",缺：重量',
-      'HUJM.BHT001,集美手提包,凯歌,高璐工厂,320,280,200,90,25.5,"HUJM.BHT001-Black-J1T-02689；HUJM.BHT001-Black-J1T-00557",HUJM.BHT001,待补销量建档',
+      '\uFEFF产品代码,名称,运营组,归属运营,生产工厂,生产工艺,同时加入八点半,排除分拣,重量（g）,长（mm）,宽（mm）,高（mm）,含贴标单价,关联完整SKU,关联SKU前缀,当前缺失项（参考，导入忽略）',
+      'HUC.SLNKFBH-1624,,C组,家宇,石狮工厂,帆布画,是,否,450,,240,36,18.5,"HUC.SLNKH-1624-JIT-00421-A, HUC.SLNKH-1624-JIT-00421-B","HUC.SLNKH-1624\nUC.SLNKH-1624",缺：重量',
+      'HUJM.BHT001,集美手提包,集美,凯歌,高璐工厂,,,,320,280,200,90,25.5,"HUJM.BHT001-Black-J1T-02689；HUJM.BHT001-Black-J1T-00557",HUJM.BHT001,待补销量建档',
+      'HUC.BAD-POD,错误八点半,C组,凯歌,高璐工厂,水晶标,是,否,100,50,50,10,5,,,',
     ].join('\n')
 
-    const parsed = parseCsvToGrid(csv)
-    expect(parsed).toHaveLength(3)
+    expect(parseCsvToGrid(csv)).toHaveLength(4)
 
     const { grid } = await parseProductBatchFile('batch.csv', new TextEncoder().encode(csv))
     const plan = buildProductBatchImportPlan(
@@ -172,17 +240,25 @@ describe('product batch template export and Excel/CSV import', () => {
       update: 1,
       create: 1,
       skuLinkUpdates: 2,
+      teamUpdates: 0,
+      ruleUpdates: 1,
       unchanged: 0,
-      error: 0,
+      error: 1,
     })
 
-    // Blank name and blank length preserve existing values on update
     const updated = plan.items[0]
     expect(updated.status).toBe('update')
     expect(updated.nextRow?.[4]).toBe('三联内框帆布画1624')
     expect(updated.nextRow?.[14]).toBe(160)
     expect(updated.nextRow?.[16]).toBe(36)
     expect(updated.nextRow?.[7]).toBe(18.5)
+    expect(updated.fulfillmentRuleUpdate).toEqual({
+      code: 'HUC.SLNKFBH-1624',
+      factory: '石狮工厂',
+      craft: '帆布画',
+      pod: true,
+      excluded: false,
+    })
     expect(updated.skuIdentityUpdate).toEqual({
       code: 'HUC.SLNKFBH-1624',
       name: '三联内框帆布画1624',
@@ -196,12 +272,9 @@ describe('product batch template export and Excel/CSV import', () => {
       mergedPrefixes: ['HUC.SLNKFBH-1624', 'HUC.SLNKH-1624', 'UC.SLNKH-1624'],
     })
 
-    const created = plan.items[1]
-    expect(created.status).toBe('create')
-    expect(created.skuIdentityUpdate?.mergedSkus).toEqual([
-      'HUJM.BHT001-BLACK-J1T-02689',
-      'HUJM.BHT001-BLACK-J1T-00557',
-    ])
+    const badPod = plan.items[2]
+    expect(badPod.status).toBe('error')
+    expect(badPod.message).toContain('八点半')
   })
 
   it('flags cross-product SKU conflicts during preview', () => {
@@ -229,7 +302,7 @@ describe('product batch template export and Excel/CSV import', () => {
     expect(plan.items[2].message).toContain('PROD-B')
   })
 
-  it('atomically merges multi-SKU identities in D1 and rejects cross-product conflicts', async () => {
+  it('persists batch team prefixes, fulfillment rules, and multi-SKU identities in D1', async () => {
     const { db, env } = investigationFixture()
     try {
       await saveProductSkuIdentity(env.DB, 'SELLERA', {
@@ -238,6 +311,53 @@ describe('product batch template export and Excel/CSV import', () => {
         revision: 0,
         skus: ['HUC.SLNKFBH-1624-JIT-00055-B'],
         prefixes: ['HUC.SLNKFBH-1624'],
+      })
+
+      const teamRes = await batchSaveSalesSkuTeamPrefixes(env.DB, 'SELLERA', {
+        items: [
+          { prefix: 'HUC.SLNKFBH-1624', team: 'c' },
+          { prefix: 'HUJM.BHT001', team: 'jimei' },
+        ],
+      })
+      expect(teamRes.savedCount).toBe(2)
+      expect(await salesSkuTeamPrefixes(env.DB, 'SELLERA')).toEqual(
+        expect.arrayContaining([
+          { prefix: 'HUC.SLNKFBH-1624', team: 'c' },
+          { prefix: 'HUJM.BHT001', team: 'jimei' },
+        ]),
+      )
+
+      const ruleRes = await batchSaveFulfillmentRules(env.DB, {
+        items: [
+          {
+            code: 'HUC.SLNKFBH-1624',
+            factory: '石狮工厂',
+            craft: '帆布画',
+            pod: true,
+            excluded: false,
+          },
+          {
+            code: 'HUC.SKIP-01',
+            factory: null,
+            craft: null,
+            pod: false,
+            excluded: true,
+          },
+        ],
+      })
+      expect(ruleRes.savedCount).toBe(2)
+      const storedRules = await fulfillmentRules(env.DB)
+      expect(storedRules.find((r) => r.code === 'HUC.SLNKFBH-1624')).toMatchObject({
+        factory: '石狮工厂',
+        craft: '帆布画',
+        pod: true,
+        excluded: false,
+      })
+      expect(storedRules.find((r) => r.code === 'HUC.SKIP-01')).toMatchObject({
+        factory: null,
+        craft: null,
+        pod: false,
+        excluded: true,
       })
 
       const result = await batchSaveProductSkuIdentities(env.DB, 'SELLERA', {

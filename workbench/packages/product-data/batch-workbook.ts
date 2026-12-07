@@ -1,7 +1,8 @@
-import type { Cell as ExcelCell, Worksheet } from 'exceljs'
+import type { DataValidation, Cell as ExcelCell, Worksheet } from 'exceljs'
 import { MAX_MONTHLY_COST_UNITS, microsToNumber, parseToMicros } from '../contracts/money'
+import { type FulfillmentRule, fulfillmentCrafts } from '../order-sorting/fulfillment-rules'
 import { type AttributeRow, type Cell, productCode } from '../order-sorting/rules'
-import { productFactory, productFactoryColumn } from './factory'
+import { productFactories, productFactory, productFactoryColumn } from './factory'
 import {
   measurementMm,
   productAttributeColumns,
@@ -11,14 +12,28 @@ import {
 } from './measurements'
 import type { PendingSalesProduct } from './sales-gaps'
 import type { ProductSkuIdentity } from './sales-identities'
+import { isCGroupProduct } from './sku'
+import {
+  matchSkuTeam,
+  type ProductTeam,
+  type ProductTeamOwners,
+  type SkuTeamPrefix,
+  skuTeamNames,
+} from './team-prefixes'
 
 export const PRODUCT_BATCH_IMPORT_LIMIT = 2000
+export const PRODUCT_BATCH_TEAM_OPTIONS = ['A组', 'B组', 'C组', '集美'] as const
+export const PRODUCT_BATCH_BOOLEAN_OPTIONS = ['是', '否'] as const
 
 export type ProductBatchField =
   | 'code'
   | 'name'
+  | 'team'
   | 'owner'
   | 'factory'
+  | 'craft'
+  | 'pod'
+  | 'excluded'
   | 'material'
   | 'weight'
   | 'length'
@@ -63,6 +78,14 @@ const FIELD_SPECS: readonly FieldSpec[] = [
     aliases: ['名称', '品名', '产品名称', '统一产品名称', 'name'],
   },
   {
+    field: 'team',
+    rowIndex: null,
+    label: '运营组',
+    width: 12,
+    numFmt: '@',
+    aliases: ['运营组', '销量归属组', '归属组', '团队', 'team'],
+  },
+  {
     field: 'owner',
     rowIndex: 1,
     label: '归属运营',
@@ -77,6 +100,30 @@ const FIELD_SPECS: readonly FieldSpec[] = [
     width: 14,
     numFmt: '@',
     aliases: ['生产工厂', '工厂', 'factory'],
+  },
+  {
+    field: 'craft',
+    rowIndex: null,
+    label: '生产工艺',
+    width: 12,
+    numFmt: '@',
+    aliases: ['生产工艺', '工艺', '分拣工艺', 'craft'],
+  },
+  {
+    field: 'pod',
+    rowIndex: null,
+    label: '同时加入八点半',
+    width: 16,
+    numFmt: '@',
+    aliases: ['同时加入八点半', '加入八点半', '八点半', '是否八点半', 'pod'],
+  },
+  {
+    field: 'excluded',
+    rowIndex: null,
+    label: '排除分拣',
+    width: 12,
+    numFmt: '@',
+    aliases: ['排除分拣', '排除本商品', '不参与分拣', '是否排除分拣', 'excluded'],
   },
   {
     field: 'material',
@@ -226,8 +273,10 @@ const FIELD_SPECS: readonly FieldSpec[] = [
 ]
 
 const FIELD_BY_ID = new Map(FIELD_SPECS.map((spec) => [spec.field, spec]))
+const FIELD_COL_ONE_BASED = new Map(FIELD_SPECS.map((spec, idx) => [spec.field, idx + 1]))
 const TEMPLATE_SHEET_NAME = '产品资料补全'
 const HELP_SHEET_NAME = '填写说明'
+const OPTIONS_SHEET_NAME = '_下拉选项'
 const SKU_PATTERN_REGEX = /^[A-Z0-9][A-Z0-9._-]*$/
 
 const hasControlChar = (value: string) => {
@@ -265,6 +314,28 @@ function splitMultiValues(raw: string): string[] {
   return out
 }
 
+function parseTeamCell(raw: string): ProductTeam | undefined {
+  const key = raw.trim().toUpperCase().replace(/\s+/g, '')
+  if (key === 'A' || key === 'A组') return 'a'
+  if (key === 'B' || key === 'B组') return 'b'
+  if (key === 'C' || key === 'C组') return 'c'
+  if (key === '集美' || key === 'JIMEI') return 'jimei'
+  return undefined
+}
+
+function parseCraftCell(raw: string): FulfillmentRule['craft'] | undefined {
+  const key = raw.trim().toUpperCase()
+  if (key === 'UV') return 'UV'
+  return fulfillmentCrafts.find((craft) => craft === raw.trim())
+}
+
+function parseBooleanCell(raw: string): boolean | undefined {
+  const key = raw.trim().toUpperCase()
+  if (['是', 'Y', 'YES', 'TRUE', '1', '✓', '✔', '☑'].includes(key)) return true
+  if (['否', 'N', 'NO', 'FALSE', '0', '×', '✗', '☐'].includes(key)) return false
+  return undefined
+}
+
 function isPresent(value: Cell | undefined): boolean {
   return value !== null && value !== undefined && String(value).trim() !== ''
 }
@@ -273,12 +344,36 @@ function displayCell(value: Cell | undefined): string {
   return isPresent(value) ? String(value).trim() : '—'
 }
 
-export function describeProductMissingFields(rawRow: AttributeRow): string[] {
+function excelColumnLetter(oneBased: number): string {
+  let n = oneBased
+  let result = ''
+  while (n > 0) {
+    const rem = (n - 1) % 26
+    result = String.fromCharCode(65 + rem) + result
+    n = Math.floor((n - 1) / 26)
+  }
+  return result
+}
+
+export function describeProductMissingFields(
+  rawRow: AttributeRow,
+  rule?: FulfillmentRule,
+  team?: ProductTeam | null,
+): string[] {
   const row = splitLegacyProductMeasurements(rawRow)
   const missing: string[] = []
+  const code = String(row[2] ?? '')
+    .trim()
+    .toUpperCase()
+  const groupKey = String(row[0] ?? '')
+    .trim()
+    .toUpperCase()
+  const cGroup = Boolean(rule || isCGroupProduct(code, groupKey, team ?? undefined))
+  const effectiveFactory = productFactory(row[productFactoryColumn]) ?? rule?.factory ?? null
   if (!isPresent(row[4])) missing.push('品名')
   if (!isPresent(row[1])) missing.push('归属运营')
-  if (!productFactory(row[productFactoryColumn])) missing.push('生产工厂')
+  if (!effectiveFactory) missing.push('生产工厂')
+  if (cGroup && !rule?.excluded && !rule?.craft) missing.push('生产工艺')
   if (!isPresent(row[6])) missing.push('材质')
   if (!isPresent(row[productWeightColumn])) missing.push('重量')
   if (!isPresent(row[14]) || !isPresent(row[15]) || !isPresent(row[16])) missing.push('长宽高')
@@ -297,6 +392,7 @@ export type ProductBatchTemplateStats = {
 type PendingTemplateRow = {
   code: string
   sampleSku: string
+  team: ProductTeam | null
   name: string | null
   skus: string[]
   missingLabels: string[]
@@ -319,6 +415,7 @@ function collectPendingSalesTemplateRows(
     string,
     {
       sampleSku: string
+      team: ProductTeam | null
       name: string | null
       skus: Set<string>
       missingName: boolean
@@ -330,6 +427,7 @@ function collectPendingSalesTemplateRows(
     if (!code || existingCodes.has(code)) continue
     const entry = byCode.get(code) ?? {
       sampleSku: item.sku.trim(),
+      team: item.team,
       name: item.name?.trim() || null,
       skus: new Set<string>(),
       missingName: false,
@@ -337,6 +435,7 @@ function collectPendingSalesTemplateRows(
     }
     entry.skus.add(item.sku.trim().toUpperCase())
     if (!entry.name && item.name?.trim()) entry.name = item.name.trim()
+    if (!entry.team && item.team) entry.team = item.team
     if (item.missingName) entry.missingName = true
     if (item.missingOwner) entry.missingOwner = true
     byCode.set(code, entry)
@@ -350,6 +449,7 @@ function collectPendingSalesTemplateRows(
       return {
         code,
         sampleSku: entry.sampleSku,
+        team: entry.team,
         name: entry.name,
         skus: [...entry.skus],
         missingLabels,
@@ -360,9 +460,18 @@ function collectPendingSalesTemplateRows(
 export function countProductBatchTemplateRows(
   rows: readonly AttributeRow[],
   pendingSales: readonly PendingSalesProduct[] = [],
+  fulfillmentRules: readonly FulfillmentRule[] = [],
+  salesPrefixes: readonly SkuTeamPrefix[] = [],
 ): ProductBatchTemplateStats {
+  const ruleByCode = new Map(fulfillmentRules.map((rule) => [rule.code.toUpperCase(), rule]))
   const validRows = rows.filter((row) => isPresent(row[2]))
-  const incompleteRows = validRows.filter((row) => describeProductMissingFields(row).length > 0).length
+  const incompleteRows = validRows.filter((row) => {
+    const code = String(row[2] ?? '')
+      .trim()
+      .toUpperCase()
+    const team = matchSkuTeam(code, salesPrefixes) ?? null
+    return describeProductMissingFields(row, ruleByCode.get(code), team).length > 0
+  }).length
   const pendingSalesRows = collectPendingSalesTemplateRows(validRows, pendingSales).length
   return {
     incompleteRows,
@@ -376,13 +485,93 @@ async function newWorkbook() {
   return new (ExcelJS.default ?? ExcelJS).Workbook()
 }
 
+function collectOwnerDropdownOptions(
+  rows: readonly AttributeRow[],
+  teamOwners?: ProductTeamOwners,
+): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  const add = (raw: string | null | undefined) => {
+    const cleaned = raw?.trim()
+    if (!cleaned || cleaned.includes(',') || seen.has(cleaned)) return
+    seen.add(cleaned)
+    result.push(cleaned)
+  }
+  if (teamOwners) {
+    for (const list of [teamOwners.a, teamOwners.b, teamOwners.c, teamOwners.jimei]) {
+      for (const name of list) add(name)
+    }
+  }
+  for (const row of rows) {
+    if (typeof row[1] === 'string') add(row[1])
+  }
+  return result
+}
+
+function applyDropdownValidation(
+  sheet: Worksheet,
+  optionsSheet: Worksheet,
+  optionsColState: { nextCol: number },
+  colOneBased: number,
+  lastRow: number,
+  options: readonly string[],
+  config: {
+    title: string
+    prompt: string
+    errorStyle: 'stop' | 'warning'
+    errorText: string
+  },
+) {
+  if (!options.length) return
+  const joined = options.join(',')
+  let formula: string
+  if (joined.length <= 240 && !joined.includes('"')) {
+    formula = `"${joined}"`
+  } else {
+    const colIdx = optionsColState.nextCol++
+    const colLetter = excelColumnLetter(colIdx)
+    optionsSheet.getCell(1, colIdx).value = config.title
+    options.forEach((value, idx) => {
+      optionsSheet.getCell(idx + 2, colIdx).value = value
+    })
+    formula = `='${OPTIONS_SHEET_NAME}'!$${colLetter}$2:$${colLetter}$${options.length + 1}`
+  }
+
+  const validation: DataValidation = {
+    type: 'list',
+    allowBlank: true,
+    formulae: [formula],
+    showInputMessage: true,
+    promptTitle: config.title,
+    prompt: config.prompt,
+    showErrorMessage: true,
+    errorStyle: config.errorStyle,
+    errorTitle: config.title,
+    error: config.errorText,
+  }
+  for (let rowNum = 2; rowNum <= lastRow; rowNum++) {
+    sheet.getCell(rowNum, colOneBased).dataValidation = validation
+  }
+}
+
 export async function createProductBatchTemplate(options: {
   mode: ProductBatchTemplateMode
   rows: readonly AttributeRow[]
   identities?: readonly ProductSkuIdentity[]
   pendingSales?: readonly PendingSalesProduct[]
+  fulfillmentRules?: readonly FulfillmentRule[]
+  salesPrefixes?: readonly SkuTeamPrefix[]
+  teamOwners?: ProductTeamOwners
 }): Promise<Uint8Array> {
-  const { mode, rows, identities = [], pendingSales = [] } = options
+  const {
+    mode,
+    rows,
+    identities = [],
+    pendingSales = [],
+    fulfillmentRules = [],
+    salesPrefixes = [],
+    teamOwners,
+  } = options
   const book = await newWorkbook()
   const sheet = book.addWorksheet(TEMPLATE_SHEET_NAME, {
     views: [{ state: 'frozen', ySplit: 1 }],
@@ -403,11 +592,17 @@ export async function createProductBatchTemplate(options: {
   const identityByCode = new Map(
     identities.map((item) => [item.code.trim().toUpperCase(), item] as const),
   )
+  const ruleByCode = new Map(fulfillmentRules.map((rule) => [rule.code.toUpperCase(), rule]))
 
-  const addDataRow = (values: (string | number | null)[], highlightMissingIndices: number[]) => {
+  const addDataRow = (
+    values: (string | number | null)[],
+    highlightMissingFields: ProductBatchField[],
+  ) => {
     const added = sheet.addRow(values)
     added.alignment = { vertical: 'middle', wrapText: true }
-    for (const colOneBased of highlightMissingIndices) {
+    for (const field of highlightMissingFields) {
+      const colOneBased = FIELD_COL_ONE_BASED.get(field)
+      if (!colOneBased) continue
       const cell = added.getCell(colOneBased)
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF8E1' } }
     }
@@ -415,13 +610,20 @@ export async function createProductBatchTemplate(options: {
     hintCell.font = { color: { argb: 'FF64748B' } }
   }
 
+  let dataRowCount = 0
+
   if (mode === 'blank') {
+    dataRowCount = 1
     addDataRow(
       [
         'HUC.SLNKFBH-1624',
         '三联内框帆布画1624',
+        'C组',
         '家宇',
         '石狮工厂',
+        '帆布画',
+        '否',
+        '否',
         '帆布',
         450,
         240,
@@ -447,15 +649,40 @@ export async function createProductBatchTemplate(options: {
       .map((row) => splitLegacyProductMeasurements(row))
     const selectedRows =
       mode === 'incomplete'
-        ? validRows.filter((row) => describeProductMissingFields(row).length > 0)
+        ? validRows.filter((row) => {
+            const code = String(row[2] ?? '')
+              .trim()
+              .toUpperCase()
+            const team = matchSkuTeam(code, salesPrefixes) ?? null
+            return describeProductMissingFields(row, ruleByCode.get(code), team).length > 0
+          })
         : validRows
 
     for (const row of selectedRows) {
       const code = String(row[2] ?? '').trim()
       const upperCode = code.toUpperCase()
+      const groupKey = String(row[0] ?? '')
+        .trim()
+        .toUpperCase()
       const identity = identityByCode.get(upperCode)
-      const missing = describeProductMissingFields(row)
+      const rule = ruleByCode.get(upperCode)
+      const matchedTeam =
+        matchSkuTeam(upperCode, salesPrefixes) ??
+        (upperCode.startsWith('HUJM') || upperCode.startsWith('H4JM')
+          ? 'jimei'
+          : isCGroupProduct(upperCode, groupKey)
+            ? 'c'
+            : null)
+      const effectiveFactory = productFactory(row[productFactoryColumn]) ?? rule?.factory ?? null
+      const missing = describeProductMissingFields(row, rule, matchedTeam)
+      const cGroup = Boolean(rule || isCGroupProduct(upperCode, groupKey, matchedTeam ?? undefined))
+
       const values: (string | number | null)[] = FIELD_SPECS.map((spec) => {
+        if (spec.field === 'team') return matchedTeam ? skuTeamNames[matchedTeam] : null
+        if (spec.field === 'factory') return effectiveFactory
+        if (spec.field === 'craft') return rule?.craft ?? null
+        if (spec.field === 'pod') return rule ? (rule.pod ? '是' : '否') : null
+        if (spec.field === 'excluded') return rule ? (rule.excluded ? '是' : '否') : null
         if (spec.field === 'linkedSkus') return identity?.skus.join(', ') || null
         if (spec.field === 'linkedPrefixes') return identity?.prefixes.join(', ') || null
         if (spec.field === 'missingHint')
@@ -465,17 +692,20 @@ export async function createProductBatchTemplate(options: {
         if (raw === null || raw === undefined || raw === '') return null
         return typeof raw === 'number' ? raw : String(raw).trim()
       })
-      const highlightCols: number[] = []
-      if (!isPresent(row[4])) highlightCols.push(2)
-      if (!isPresent(row[1])) highlightCols.push(3)
-      if (!productFactory(row[productFactoryColumn])) highlightCols.push(4)
-      if (!isPresent(row[6])) highlightCols.push(5)
-      if (!isPresent(row[productWeightColumn])) highlightCols.push(6)
-      if (!isPresent(row[14])) highlightCols.push(7)
-      if (!isPresent(row[15])) highlightCols.push(8)
-      if (!isPresent(row[16])) highlightCols.push(9)
-      if (!isPresent(row[7])) highlightCols.push(11)
-      addDataRow(values, highlightCols)
+
+      const highlightFields: ProductBatchField[] = []
+      if (!isPresent(row[4])) highlightFields.push('name')
+      if (!isPresent(row[1])) highlightFields.push('owner')
+      if (!effectiveFactory) highlightFields.push('factory')
+      if (cGroup && !rule?.excluded && !rule?.craft) highlightFields.push('craft')
+      if (!isPresent(row[6])) highlightFields.push('material')
+      if (!isPresent(row[productWeightColumn])) highlightFields.push('weight')
+      if (!isPresent(row[14])) highlightFields.push('length')
+      if (!isPresent(row[15])) highlightFields.push('width')
+      if (!isPresent(row[16])) highlightFields.push('height')
+      if (!isPresent(row[7])) highlightFields.push('labelPrice')
+      addDataRow(values, highlightFields)
+      dataRowCount++
     }
 
     const pendingRows = collectPendingSalesTemplateRows(validRows, pendingSales)
@@ -485,6 +715,10 @@ export async function createProductBatchTemplate(options: {
       const values: (string | number | null)[] = [
         item.code,
         item.name,
+        item.team ? skuTeamNames[item.team] : null,
+        null,
+        null,
+        null,
         null,
         null,
         null,
@@ -504,28 +738,139 @@ export async function createProductBatchTemplate(options: {
         identity?.prefixes.join(', ') || null,
         item.missingLabels.join(' · '),
       ]
-      addDataRow(values, item.name ? [3, 4, 5, 6, 7, 8, 9, 11] : [2, 3, 4, 5, 6, 7, 8, 9, 11])
+      const highlightFields: ProductBatchField[] = [
+        'owner',
+        'factory',
+        'material',
+        'weight',
+        'length',
+        'width',
+        'height',
+        'labelPrice',
+      ]
+      if (!item.name) highlightFields.unshift('name')
+      if (!item.team) highlightFields.unshift('team')
+      addDataRow(values, highlightFields)
+      dataRowCount++
     }
   }
 
-  sheet.autoFilter = `A1:T1`
+  const lastColLetter = excelColumnLetter(FIELD_SPECS.length)
+  sheet.autoFilter = `A1:${lastColLetter}1`
+
+  // Apply Excel dropdown lists (data validation) to all data rows plus 200 extra blank rows
+  const dropdownEndRow = Math.min(PRODUCT_BATCH_IMPORT_LIMIT + 1, Math.max(dataRowCount + 201, 501))
+  const optionsSheet = book.addWorksheet(OPTIONS_SHEET_NAME, { state: 'hidden' })
+  const optionsColState = { nextCol: 1 }
+  const ownerOptions = collectOwnerDropdownOptions(rows, teamOwners)
+
+  applyDropdownValidation(
+    sheet,
+    optionsSheet,
+    optionsColState,
+    FIELD_COL_ONE_BASED.get('team')!,
+    dropdownEndRow,
+    PRODUCT_BATCH_TEAM_OPTIONS,
+    {
+      title: '选择运营组',
+      prompt: '从下拉选择：A组 / B组 / C组 / 集美',
+      errorStyle: 'stop',
+      errorText: '请从下拉列表中选择有效的运营组（A组、B组、C组、集美）。',
+    },
+  )
+  if (ownerOptions.length) {
+    applyDropdownValidation(
+      sheet,
+      optionsSheet,
+      optionsColState,
+      FIELD_COL_ONE_BASED.get('owner')!,
+      dropdownEndRow,
+      ownerOptions,
+      {
+        title: '选择归属运营',
+        prompt: '可从下拉选择现有运营，或直接输入新运营名称',
+        errorStyle: 'warning',
+        errorText: '该名称不在当前运营列表中，确认无误可直接保留。',
+      },
+    )
+  }
+  applyDropdownValidation(
+    sheet,
+    optionsSheet,
+    optionsColState,
+    FIELD_COL_ONE_BASED.get('factory')!,
+    dropdownEndRow,
+    productFactories,
+    {
+      title: '选择生产工厂',
+      prompt: '从下拉选择：高璐工厂 / 王总工厂 / 石狮工厂',
+      errorStyle: 'stop',
+      errorText: '仅支持：高璐工厂、王总工厂、石狮工厂。',
+    },
+  )
+  applyDropdownValidation(
+    sheet,
+    optionsSheet,
+    optionsColState,
+    FIELD_COL_ONE_BASED.get('craft')!,
+    dropdownEndRow,
+    fulfillmentCrafts,
+    {
+      title: '选择生产工艺',
+      prompt: '从下拉选择：UV / 水晶标 / 烫画 / 帆布画',
+      errorStyle: 'stop',
+      errorText: '仅支持：UV、水晶标、烫画、帆布画。',
+    },
+  )
+  applyDropdownValidation(
+    sheet,
+    optionsSheet,
+    optionsColState,
+    FIELD_COL_ONE_BASED.get('pod')!,
+    dropdownEndRow,
+    PRODUCT_BATCH_BOOLEAN_OPTIONS,
+    {
+      title: '同时加入八点半',
+      prompt: '勾选选项：选「是」或「否」（高璐工厂+UV 自动为是；仅 UV/帆布画可勾选）',
+      errorStyle: 'stop',
+      errorText: '请从下拉列表选择「是」或「否」。',
+    },
+  )
+  applyDropdownValidation(
+    sheet,
+    optionsSheet,
+    optionsColState,
+    FIELD_COL_ONE_BASED.get('excluded')!,
+    dropdownEndRow,
+    PRODUCT_BATCH_BOOLEAN_OPTIONS,
+    {
+      title: '排除分拣',
+      prompt: '勾选选项：选「是」表示不参与 C 组分拣，选「否」表示正常分拣',
+      errorStyle: 'stop',
+      errorText: '请从下拉列表选择「是」或「否」。',
+    },
+  )
+
+  if (optionsColState.nextCol === 1) {
+    book.removeWorksheet(optionsSheet.id)
+  }
 
   const help = book.addWorksheet(HELP_SHEET_NAME)
-  help.getColumn(1).width = 100
+  help.getColumn(1).width = 104
   help.getColumn(1).alignment = { wrapText: true, vertical: 'middle' }
   help.addRow(['产品资料与多 SKU 批量导入说明']).font = { size: 14, bold: true }
   help.addRow(['1. 仅「产品代码」为必填列；其他列留空会保留系统原有资料，不会清空已有内容。'])
   help.addRow([
-    '2. 浅黄色单元格表示该商品当前缺失的核心字段，补填完成后直接保存并上传本文件（支持 .xlsx 和 .csv）。',
+    '2. 「运营组」「归属运营」「生产工厂」「生产工艺」「同时加入八点半」「排除分拣」均已内置 Excel 下拉选项，直接点击单元格下拉选择即可（含下方 200 行空白续填行）。',
   ])
   help.addRow([
-    '3. 生产工厂仅支持：高璐工厂、王总工厂、石狮工厂。重量单位为 g，长/宽/高/厚度单位为 mm，含贴标单价最多 6 位小数。',
+    '3. 浅黄色单元格表示该商品当前缺失的核心字段，补填完成后直接保存并上传本文件（支持 .xlsx 和 .csv）。',
   ])
   help.addRow([
-    '4. 同一产品需要关联多个 SKU 或多个 SKU 前缀时，在「关联完整SKU」和「关联SKU前缀」列用逗号、顿号、分号或换行分隔多条。',
+    '4. 重量单位为 g，长/宽/高/厚度单位为 mm，含贴标单价最多 6 位小数。选「排除分拣=是」时无需填写生产工艺。',
   ])
   help.addRow([
-    '5. 关联 SKU/前缀采用安全增量合并：系统会保留该产品已有的关联关系，并把本次新填的 SKU/前缀追加进去，不会误删旧关联。',
+    '5. 同一产品需要关联多个 SKU 或多个 SKU 前缀时，在「关联完整SKU」和「关联SKU前缀」列用逗号、顿号、分号或换行分隔多条；导入时自动保留原有绑定并追加新条目。',
   ])
   help.addRow([
     '6. 最后一列「当前缺失项（参考，导入忽略）」仅用于线下核对，导入时系统会自动忽略，无需删除。单次最多导入 2,000 行。',
@@ -544,7 +889,7 @@ function readExcelCellText(cell: ExcelCell | undefined): string {
     }
     return String(value)
   }
-  if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
+  if (typeof value === 'boolean') return value ? '是' : '否'
   if (value instanceof Date) return Number.isFinite(value.getTime()) ? value.toISOString() : ''
   if (typeof value === 'object') {
     if ('richText' in value && Array.isArray(value.richText)) {
@@ -636,7 +981,7 @@ export async function parseProductBatchFile(
   await book.xlsx.load(bytes.slice().buffer as ArrayBuffer)
   const sheet =
     book.getWorksheet(TEMPLATE_SHEET_NAME) ??
-    book.worksheets.find((ws) => ws.name !== HELP_SHEET_NAME) ??
+    book.worksheets.find((ws) => ws.name !== HELP_SHEET_NAME && ws.name !== OPTIONS_SHEET_NAME) ??
     book.worksheets[0]
   if (!sheet) throw new Error('工作簿中没有可读取的工作表。')
   return { grid: readWorksheetGrid(sheet), format: 'xlsx' }
@@ -658,6 +1003,19 @@ export type BatchSkuIdentityUpdate = {
   mergedPrefixes: string[]
 }
 
+export type BatchTeamPrefixUpdate = {
+  prefix: string
+  team: ProductTeam
+}
+
+export type BatchFulfillmentRuleUpdate = {
+  code: string
+  factory: FulfillmentRule['factory']
+  craft: FulfillmentRule['craft']
+  pod: boolean
+  excluded: boolean
+}
+
 export type ProductBatchImportItem = {
   lineNumber: number
   code: string
@@ -667,6 +1025,8 @@ export type ProductBatchImportItem = {
   attributeChanged: boolean
   changes: BatchFieldChange[]
   skuIdentityUpdate: BatchSkuIdentityUpdate | null
+  teamPrefixUpdate: BatchTeamPrefixUpdate | null
+  fulfillmentRuleUpdate: BatchFulfillmentRuleUpdate | null
   message?: string
 }
 
@@ -677,6 +1037,8 @@ export type ProductBatchImportPlan = {
     update: number
     create: number
     skuLinkUpdates: number
+    teamUpdates: number
+    ruleUpdates: number
     unchanged: number
     error: number
   }
@@ -686,13 +1048,20 @@ export function buildProductBatchImportPlan(
   grid: readonly (readonly string[])[],
   existingRows: readonly AttributeRow[],
   existingIdentities: readonly ProductSkuIdentity[] = [],
+  existingRules: readonly FulfillmentRule[] = [],
+  existingPrefixes: readonly SkuTeamPrefix[] = [],
 ): ProductBatchImportPlan {
+  const emptyCounts = {
+    update: 0,
+    create: 0,
+    skuLinkUpdates: 0,
+    teamUpdates: 0,
+    ruleUpdates: 0,
+    unchanged: 0,
+    error: 0,
+  }
   if (!grid.length) {
-    return {
-      columns: [],
-      items: [],
-      counts: { update: 0, create: 0, skuLinkUpdates: 0, unchanged: 0, error: 0 },
-    }
+    return { columns: [], items: [], counts: emptyCounts }
   }
 
   const columns = grid[0].map(matchHeader)
@@ -722,11 +1091,14 @@ export function buildProductBatchImportPlan(
       existingPrefixOwner.set(prefix.trim().toUpperCase(), upperCode)
   }
 
+  const ruleByCode = new Map(existingRules.map((rule) => [rule.code.toUpperCase(), rule]))
+  const exactPrefixTeam = new Map(existingPrefixes.map((p) => [p.prefix.toUpperCase(), p.team]))
+
   const seenCodes = new Set<string>()
   const batchSkuOwner = new Map<string, string>()
   const batchPrefixOwner = new Map<string, string>()
   const items: ProductBatchImportItem[] = []
-  const counts = { update: 0, create: 0, skuLinkUpdates: 0, unchanged: 0, error: 0 }
+  const counts = { ...emptyCounts }
 
   if (codeColIdx < 0) {
     counts.error = 1
@@ -742,6 +1114,8 @@ export function buildProductBatchImportPlan(
           attributeChanged: false,
           changes: [],
           skuIdentityUpdate: null,
+          teamPrefixUpdate: null,
+          fulfillmentRuleUpdate: null,
           message: '表头未识别到「产品代码」列，请使用导出的模板或在首行包含「产品代码」。',
         },
       ],
@@ -763,6 +1137,8 @@ export function buildProductBatchImportPlan(
           attributeChanged: false,
           changes: [],
           skuIdentityUpdate: null,
+          teamPrefixUpdate: null,
+          fulfillmentRuleUpdate: null,
           message: `单次最多导入 ${PRODUCT_BATCH_IMPORT_LIMIT} 行，当前文件共 ${dataRows.length} 行，请拆分后导入。`,
         },
       ],
@@ -785,6 +1161,8 @@ export function buildProductBatchImportPlan(
         attributeChanged: false,
         changes: [],
         skuIdentityUpdate: null,
+        teamPrefixUpdate: null,
+        fulfillmentRuleUpdate: null,
         message,
       }
     }
@@ -817,6 +1195,11 @@ export function buildProductBatchImportPlan(
     const errors: string[] = []
     let rawLinkedSkus = ''
     let rawLinkedPrefixes = ''
+    let parsedTeam: ProductTeam | undefined
+    let parsedCraft: FulfillmentRule['craft'] | undefined
+    let parsedPod: boolean | undefined
+    let parsedExcluded: boolean | undefined
+    let attributeChanged = false
 
     columns.forEach((field, colPos) => {
       if (!field || field === 'code' || field === 'missingHint') return
@@ -829,6 +1212,42 @@ export function buildProductBatchImportPlan(
       }
       if (field === 'linkedPrefixes') {
         rawLinkedPrefixes = rawLinkedPrefixes ? `${rawLinkedPrefixes}\n${rawVal}` : rawVal
+        return
+      }
+      if (field === 'team') {
+        const team = parseTeamCell(rawVal)
+        if (!team) {
+          errors.push(`未知运营组「${rawVal}」（仅支持 A组/B组/C组/集美）`)
+          return
+        }
+        parsedTeam = team
+        return
+      }
+      if (field === 'craft') {
+        const craft = parseCraftCell(rawVal)
+        if (!craft) {
+          errors.push(`未知工艺「${rawVal}」（仅支持 UV/水晶标/烫画/帆布画）`)
+          return
+        }
+        parsedCraft = craft
+        return
+      }
+      if (field === 'pod') {
+        const flag = parseBooleanCell(rawVal)
+        if (flag === undefined) {
+          errors.push(`同时加入八点半「${rawVal}」请选择「是」或「否」`)
+          return
+        }
+        parsedPod = flag
+        return
+      }
+      if (field === 'excluded') {
+        const flag = parseBooleanCell(rawVal)
+        if (flag === undefined) {
+          errors.push(`排除分拣「${rawVal}」请选择「是」或「否」`)
+          return
+        }
+        parsedExcluded = flag
         return
       }
 
@@ -874,6 +1293,7 @@ export function buildProductBatchImportPlan(
 
       if ((prevVal ?? null) !== (nextVal ?? null)) {
         baseRow[spec.rowIndex] = nextVal
+        attributeChanged = true
         changes.push({
           field,
           label: spec.label,
@@ -883,6 +1303,125 @@ export function buildProductBatchImportPlan(
       }
     })
 
+    // Evaluate team prefix update
+    let teamPrefixUpdate: BatchTeamPrefixUpdate | null = null
+    if (parsedTeam !== undefined) {
+      const prevExact = exactPrefixTeam.get(rawCode)
+      const prevMatched =
+        prevExact ??
+        matchSkuTeam(rawCode, existingPrefixes) ??
+        (rawCode.startsWith('HUJM') || rawCode.startsWith('H4JM')
+          ? 'jimei'
+          : isCGroupProduct(
+                rawCode,
+                String(baseRow[0] ?? '')
+                  .trim()
+                  .toUpperCase(),
+              )
+            ? 'c'
+            : undefined)
+      if (!SKU_PATTERN_REGEX.test(rawCode) || rawCode.length > 120) {
+        errors.push(`产品代码「${rawCode}」无法作为运营组前缀保存`)
+      } else if (prevMatched !== parsedTeam) {
+        teamPrefixUpdate = { prefix: rawCode, team: parsedTeam }
+        changes.push({
+          field: 'team',
+          label: '运营组',
+          before: prevMatched ? skuTeamNames[prevMatched] : '—',
+          after: skuTeamNames[parsedTeam],
+        })
+      }
+    }
+
+    // Evaluate C-group fulfillment rule update (craft / pod / excluded / factory sync)
+    let fulfillmentRuleUpdate: BatchFulfillmentRuleUpdate | null = null
+    const existingRule = ruleByCode.get(rawCode)
+    const rowFactory = productFactory(baseRow[productFactoryColumn]) ?? existingRule?.factory ?? null
+    const ruleFieldsTouched =
+      parsedCraft !== undefined ||
+      parsedPod !== undefined ||
+      parsedExcluded !== undefined ||
+      (existingRule && !existingRule.excluded && rowFactory && existingRule.factory !== rowFactory)
+
+    if (ruleFieldsTouched) {
+      const nextExcluded = parsedExcluded ?? existingRule?.excluded ?? false
+      if (nextExcluded) {
+        if (!existingRule || !existingRule.excluded) {
+          fulfillmentRuleUpdate = {
+            code: rawCode,
+            factory: null,
+            craft: null,
+            pod: false,
+            excluded: true,
+          }
+          changes.push({
+            field: 'excluded',
+            label: '排除分拣',
+            before: existingRule?.excluded ? '是' : '否',
+            after: '是',
+          })
+        }
+      } else {
+        const nextCraft = parsedCraft ?? existingRule?.craft ?? null
+        const nextFactory = rowFactory
+        if (!nextCraft) {
+          if (parsedExcluded === false || parsedPod === true) {
+            errors.push('设置分拣规则或八点半前，请同时选择「生产工艺」和「生产工厂」')
+          }
+        } else if (!nextFactory) {
+          errors.push('设置了「生产工艺」，请同时选择「生产工厂」')
+        } else {
+          const autoPod = nextFactory === '高璐工厂' && nextCraft === 'UV'
+          const requestedPod = parsedPod ?? existingRule?.pod ?? autoPod
+          if (requestedPod && nextCraft !== 'UV' && nextCraft !== '帆布画') {
+            errors.push(`工艺「${nextCraft}」不支持勾选「同时加入八点半」（仅 UV / 帆布画支持）`)
+          } else {
+            const nextPod = autoPod || requestedPod
+            const ruleChanged =
+              !existingRule ||
+              Boolean(existingRule.excluded) !== false ||
+              existingRule.factory !== nextFactory ||
+              existingRule.craft !== nextCraft ||
+              existingRule.pod !== nextPod
+            if (ruleChanged) {
+              fulfillmentRuleUpdate = {
+                code: rawCode,
+                factory: nextFactory,
+                craft: nextCraft,
+                pod: nextPod,
+                excluded: false,
+              }
+              if ((existingRule?.craft ?? null) !== nextCraft) {
+                changes.push({
+                  field: 'craft',
+                  label: '生产工艺',
+                  before: existingRule?.craft ?? '—',
+                  after: nextCraft,
+                })
+              }
+              if (Boolean(existingRule?.pod) !== nextPod) {
+                changes.push({
+                  field: 'pod',
+                  label: '同时加入八点半',
+                  before: existingRule ? (existingRule.pod ? '是' : '否') : '—',
+                  after: nextPod ? '是' : '否',
+                })
+              }
+              if (existingRule?.excluded) {
+                changes.push({
+                  field: 'excluded',
+                  label: '排除分拣',
+                  before: '是',
+                  after: '否',
+                })
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Evaluate multi-SKU identity update
     let skuIdentityUpdate: BatchSkuIdentityUpdate | null = null
     const inputSkus = rawLinkedSkus ? splitMultiValues(rawLinkedSkus) : []
     const inputPrefixes = rawLinkedPrefixes ? splitMultiValues(rawLinkedPrefixes) : []
@@ -958,6 +1497,8 @@ export function buildProductBatchImportPlan(
     }
 
     if (skuIdentityUpdate) counts.skuLinkUpdates++
+    if (teamPrefixUpdate) counts.teamUpdates++
+    if (fulfillmentRuleUpdate) counts.ruleUpdates++
 
     if (!existing) {
       counts.create++
@@ -970,12 +1511,13 @@ export function buildProductBatchImportPlan(
         attributeChanged: true,
         changes,
         skuIdentityUpdate,
+        teamPrefixUpdate,
+        fulfillmentRuleUpdate,
       })
       return
     }
 
-    const attributeChanged = changes.length > 0
-    if (!attributeChanged && !skuIdentityUpdate) {
+    if (!attributeChanged && !skuIdentityUpdate && !teamPrefixUpdate && !fulfillmentRuleUpdate) {
       counts.unchanged++
       items.push({
         lineNumber,
@@ -986,6 +1528,8 @@ export function buildProductBatchImportPlan(
         attributeChanged: false,
         changes: [],
         skuIdentityUpdate: null,
+        teamPrefixUpdate: null,
+        fulfillmentRuleUpdate: null,
       })
       return
     }
@@ -1000,6 +1544,8 @@ export function buildProductBatchImportPlan(
       attributeChanged,
       changes,
       skuIdentityUpdate,
+      teamPrefixUpdate,
+      fulfillmentRuleUpdate,
     })
   })
 

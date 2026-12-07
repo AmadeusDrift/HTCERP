@@ -17,13 +17,14 @@ import {
 } from '../product-data/sales-identities'
 import {
   addSalesSkuTeamPrefix,
+  batchSaveSalesSkuTeamPrefixes,
   productOwnerAccounts,
   productTeamOwners,
   salesSkuTeamPrefixes,
   saveProductOwnerAccount,
 } from '../product-data/team-prefixes'
 import { FulfillmentPackages } from './fulfillment-package'
-import { fulfillmentRules, saveFulfillmentRule } from './fulfillment-rules'
+import { batchSaveFulfillmentRules, fulfillmentRules, saveFulfillmentRule } from './fulfillment-rules'
 import { ManualFactory } from './manual-factory'
 import { packOrdersRoutes, streamPackLabelResult } from './pack-routes'
 import { PickingSheets, pickingResponse } from './picking-service'
@@ -86,6 +87,14 @@ orderSortingRoutes.post('/product-data/team-prefixes', async (c) => {
   const { sellerAccountId } = await inventoryDeviceScope(c.env.DB)
   return c.json(await addSalesSkuTeamPrefix(c.env.DB, sellerAccountId, await c.req.json()))
 })
+orderSortingRoutes.post('/product-data/team-prefixes/batch', async (c) => {
+  if (c.var.actor.role === 'viewer')
+    throw new PublicError('FORBIDDEN', '仅运营和管理员可批量维护运营组归属。', 403)
+  const { sellerAccountId } = await inventoryDeviceScope(c.env.DB)
+  return c.json(
+    await batchSaveSalesSkuTeamPrefixes(c.env.DB, sellerAccountId, await c.req.json().catch(() => null)),
+  )
+})
 orderSortingRoutes.get('/fulfillment-rules', async (c) => c.json(await fulfillmentRules(c.env.DB)))
 orderSortingRoutes.get('/fulfillment-rules/pending/:date', async (c) => {
   if (c.var.actor.role === 'viewer')
@@ -96,6 +105,11 @@ orderSortingRoutes.post('/fulfillment-rules', async (c) => {
   if (c.var.actor.role === 'viewer')
     throw new PublicError('FORBIDDEN', '仅运营和管理员可保存分拣规则。', 403)
   return c.json(await saveFulfillmentRule(c.env.DB, await c.req.json()))
+})
+orderSortingRoutes.post('/fulfillment-rules/batch', async (c) => {
+  if (c.var.actor.role === 'viewer')
+    throw new PublicError('FORBIDDEN', '仅运营和管理员可批量保存分拣规则。', 403)
+  return c.json(await batchSaveFulfillmentRules(c.env.DB, await c.req.json().catch(() => null)))
 })
 orderSortingRoutes.get('/state', async (c) => c.json(await new OrderSorting(c.env).state()))
 orderSortingRoutes.get('/history', async (c) => {
