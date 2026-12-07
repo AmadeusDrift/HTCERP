@@ -6,9 +6,17 @@ import {
   productTeamKeys,
   skuTeamNames,
 } from '../../../packages/product-data/team-prefixes'
+import { Button, StatusBadge, type StatusTone } from './components/ui'
 import { ErrorBox, Form, Loading, Notice, Panel, useData, useWrite } from './ui'
 
 const path = '/order-sorting/product-data/owner-accounts'
+
+const teamTone: Record<ProductTeam, StatusTone> = {
+  a: 'neutral',
+  b: 'neutral',
+  c: 'info',
+  jimei: 'teal',
+}
 
 export function ProductOwnerSettings() {
   const cache = useQueryClient()
@@ -28,7 +36,7 @@ export function ProductOwnerSettings() {
   return (
     <Panel title="归属运营账号">
       <div className="panel-body stack">
-        <p>把已启用的 ERP 运营账号加入运营组，商品表单就可以选择该账号。</p>
+        <p className="muted">把已启用的 ERP 运营账号加入运营组，商品表单就可以选择该账号。</p>
         <ErrorBox
           error={accounts.error}
           retry={() => {
@@ -41,7 +49,7 @@ export function ProductOwnerSettings() {
           accounts.data && (
             <>
               <Form
-                className="actions"
+                className="actions wrap"
                 onSubmit={() => {
                   if (selected && team) save.mutate({ path, body: { accountId, team } })
                 }}
@@ -88,18 +96,19 @@ export function ProductOwnerSettings() {
                     <option value="jimei">集美</option>
                   </select>
                 </label>
-                <button
+                <Button
                   type="submit"
-                  className="primary"
+                  variant="primary"
+                  size="sm"
                   disabled={!selected || !team || selected.team === team || save.isPending}
                 >
                   保存运营组
-                </button>
+                </Button>
               </Form>
               <ErrorBox error={save.error} />
               {save.isSuccess && <Notice success>运营账号分组已保存。</Notice>}
-              <div className="table-wrap">
-                <table aria-label="归属运营账号">
+              <div className="erp-table-scroll">
+                <table className="erp-table erp-table--compact" aria-label="归属运营账号">
                   <thead>
                     <tr>
                       <th>运营账号</th>
@@ -112,7 +121,13 @@ export function ProductOwnerSettings() {
                       .map((account) => (
                         <tr key={account.id}>
                           <td>{account.username}</td>
-                          <td>{account.team && skuTeamNames[account.team]}</td>
+                          <td>
+                            {account.team && (
+                              <StatusBadge tone={teamTone[account.team]} dot>
+                                {skuTeamNames[account.team]}
+                              </StatusBadge>
+                            )}
+                          </td>
                         </tr>
                       ))}
                   </tbody>

@@ -23,13 +23,14 @@ import {
   productTeamKeys,
   type SalesSkuTeamChange,
   type SkuTeamPrefix,
+  skuTeamNames,
 } from '../../../packages/product-data/team-prefixes'
 import {
   ProductPrintDimensions,
   printDimensionsValue,
   readPrintDimensions,
 } from './product-print-dimensions'
-import { Dialog, ErrorBox } from './ui'
+import { Dialog, ErrorBox, PageLink } from './ui'
 
 const crafts = ['UV', '水晶标', '烫画', '帆布画'] as const
 
@@ -326,6 +327,18 @@ export function ProductDataEditor({
                     ))}
                   </select>
                 </label>
+              )}
+              {!salesOnly && salesTeam && teamOwners && availableOwners.length === 0 && (
+                <div className="product-owner-setup-hint product-editor-wide">
+                  <span>「{skuTeamNames[salesTeam]}」尚未配置运营账号，暂无法选择个人运营。</span>
+                  <PageLink
+                    className="product-owner-setup-link"
+                    href="/settings?tab=product-owners"
+                    onClick={onClose}
+                  >
+                    前往设置配置账号 →
+                  </PageLink>
+                </div>
               )}
               <label>
                 归属 SKU 前缀{' '}

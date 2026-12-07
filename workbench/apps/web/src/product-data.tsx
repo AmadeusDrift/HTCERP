@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import {
   ArrowLeft,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ClipboardCopy,
   ClipboardPaste,
@@ -15,7 +16,7 @@ import {
   Search,
   SlidersHorizontal,
 } from 'lucide-react'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { FulfillmentRule } from '../../../packages/order-sorting/fulfillment-rules'
 import { type AttributeRow, matchAttribute } from '../../../packages/order-sorting/rules'
 import type { SortingState } from '../../../packages/order-sorting/service'
@@ -51,9 +52,11 @@ import {
   type DataTableColumn,
   type DataTableDensity,
   type DataTableSort,
+  EmptyState,
   Input,
   SelectField,
   StatusBadge,
+  type StatusTone,
   ToastStack,
   Tooltip,
   useToastList,
@@ -78,17 +81,7 @@ import {
 import { downloadMonthlyCostTemplate, ProductMonthlyCostImport } from './product-monthly-cost-import'
 import { ProductSalesPrefixes, type ProductSalesRow, salesPrefixesPath } from './product-sales-prefixes'
 import { ProductSkuIdentities } from './product-sku-identities'
-import {
-  ErrorBox,
-  Loading,
-  Notice,
-  PageLink,
-  Panel,
-  request,
-  useAccess,
-  useData,
-  useLocation,
-} from './ui'
+import { ErrorBox, Loading, Notice, PageLink, request, useAccess, useData, useLocation } from './ui'
 import './order-sorting.css'
 import './product-data.css'
 
@@ -126,7 +119,7 @@ const columns: readonly ColumnDef[] = [
     kind: 'code',
     presets: ['ops', 'specs', 'all'],
     sticky: 'left',
-    width: 158,
+    width: 146,
     sortable: true,
     lockVisible: true,
   },
@@ -137,7 +130,7 @@ const columns: readonly ColumnDef[] = [
     kind: 'name',
     presets: ['ops', 'specs', 'all'],
     sticky: 'left',
-    width: 185,
+    width: 170,
     sortable: true,
     lockVisible: true,
   },
@@ -147,7 +140,7 @@ const columns: readonly ColumnDef[] = [
     label: '运营组',
     kind: 'group',
     presets: ['ops', 'all'],
-    minWidth: 84,
+    minWidth: 74,
     sortable: true,
   },
   {
@@ -156,7 +149,7 @@ const columns: readonly ColumnDef[] = [
     label: '归属运营',
     kind: 'group',
     presets: ['ops', 'all'],
-    minWidth: 96,
+    minWidth: 88,
     sortable: true,
   },
   {
@@ -165,7 +158,7 @@ const columns: readonly ColumnDef[] = [
     label: '生产工厂',
     kind: 'rule-factory',
     presets: ['ops', 'all'],
-    minWidth: 102,
+    minWidth: 88,
     sortable: true,
   },
   {
@@ -174,7 +167,7 @@ const columns: readonly ColumnDef[] = [
     label: '工艺',
     kind: 'rule-craft',
     presets: ['ops', 'all'],
-    minWidth: 112,
+    minWidth: 96,
   },
   {
     id: 'purchasePrice',
@@ -183,7 +176,7 @@ const columns: readonly ColumnDef[] = [
     kind: 'monthly-cost',
     presets: ['ops', 'all'],
     numeric: true,
-    minWidth: 100,
+    minWidth: 88,
   },
   {
     id: 'unitFreight',
@@ -192,7 +185,7 @@ const columns: readonly ColumnDef[] = [
     kind: 'monthly-cost',
     presets: ['ops', 'all'],
     numeric: true,
-    minWidth: 100,
+    minWidth: 88,
   },
   {
     id: 'total',
@@ -201,7 +194,7 @@ const columns: readonly ColumnDef[] = [
     kind: 'monthly-cost',
     presets: ['ops', 'all'],
     numeric: true,
-    minWidth: 104,
+    minWidth: 90,
   },
   {
     id: 'rule-quantity',
@@ -388,13 +381,16 @@ export function ProductDataPage() {
   const [cellStatus, setCellStatus] = useState<CellSaveState | null>(null)
   const columnMenuRef = useRef<HTMLDivElement>(null)
   const inlineInputRef = useRef<HTMLInputElement>(null)
-  const productSearchId = useId()
+  const inlineSelectRef = useRef<HTMLSelectElement>(null)
 
   const inlineRowIndex = inlineEdit?.rowIndex ?? null
   const inlineColIndex = inlineEdit?.colIndex ?? null
   useEffect(() => {
     if (inlineRowIndex === null || inlineColIndex === null) return
-    const frame = requestAnimationFrame(() => inlineInputRef.current?.focus())
+    const frame = requestAnimationFrame(() => {
+      if (inlineColIndex === 1) inlineSelectRef.current?.focus()
+      else inlineInputRef.current?.focus()
+    })
     return () => cancelAnimationFrame(frame)
   }, [inlineRowIndex, inlineColIndex])
 
@@ -422,7 +418,6 @@ export function ProductDataPage() {
 
   const [costMonth, setCostMonth] = useState(() => params.get('costMonth') || currentCostMonth())
   const [costStore, setCostStore] = useState(() => (params.get('costStore') || 'U2').toUpperCase())
-  const costStoreId = useId()
   const [customStoreMode, setCustomStoreMode] = useState(
     () =>
       !!params.get('costStore') &&
@@ -757,6 +752,11 @@ export function ProductDataPage() {
       setCellStatus({ key: cellKey, status: 'saved' })
       toast.push(`已更新 ${String(nextRow[2] ?? '')}（v${saved.revision}）`, 'success')
       void queryClient.invalidateQueries({ queryKey: [pendingSalesPath] })
+      if (active.colIndex === 1) {
+        void queryClient.invalidateQueries({
+          queryKey: ['/order-sorting/product-data/sales-attributions'],
+        })
+      }
       window.setTimeout(() => {
         setCellStatus((cur) => (cur?.key === cellKey && cur.status === 'saved' ? null : cur))
       }, 1800)
@@ -1191,6 +1191,97 @@ export function ProductDataPage() {
     )
   }
 
+  function renderInlineOwnerCell(
+    entry: ProductRowEntry,
+    team: ProductTeam | undefined,
+    display: string,
+  ) {
+    const key = `${entry.index}:1`
+    const isEditing = inlineEdit?.rowIndex === entry.index && inlineEdit?.colIndex === 1
+    const status = cellStatus?.key === key ? cellStatus : null
+    const available = team ? (teamOwners.data?.[team] ?? []) : []
+
+    if (isEditing) {
+      return (
+        <select
+          ref={inlineSelectRef}
+          className="erp-inline-cell-input"
+          aria-label={`表内切换 ${String(entry.detail[2] ?? '')} 归属运营`}
+          value={inlineEdit.draft}
+          onChange={(event) => {
+            const nextVal = event.target.value
+            const nextState = { ...inlineEdit, draft: nextVal }
+            setInlineEdit(nextState)
+            void commitInlineEdit(nextState)
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              setInlineEdit(null)
+              setCellStatus(null)
+            }
+          }}
+          onBlur={() => setInlineEdit(null)}
+        >
+          <option value="">未分配</option>
+          {display && !available.includes(display) && <option value={display}>{display}</option>}
+          {available.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      )
+    }
+
+    if (!edit) {
+      return <span title={display}>{display || '—'}</span>
+    }
+
+    const startEditing = () => {
+      if (busy) return
+      if (!team) {
+        toast.push('该产品尚未归属运营组，请点「编辑」设置运营组。', 'warning')
+        return
+      }
+      if (!available.length) {
+        toast.push(
+          `「${skuTeamNames[team]}」尚未配置运营账号，请前往「设置 → 归属运营账号」配置。`,
+          'warning',
+        )
+        return
+      }
+      setInlineEdit({ rowIndex: entry.index, colIndex: 1, draft: display, lowRisk: true })
+      setCellStatus(null)
+    }
+
+    return (
+      <button
+        type="button"
+        className="erp-inline-cell"
+        title={
+          team && available.length
+            ? `${display || '未分配'}（双击或按 Enter 快速切换运营）`
+            : `${display || '未分配'}（请先为运营组配置账号）`
+        }
+        onDoubleClick={startEditing}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault()
+            startEditing()
+          }
+        }}
+      >
+        <span>{display || '—'}</span>
+        {status && (
+          <span className={`erp-inline-status-chip is-${status.status}`}>
+            {status.status === 'saving' ? '保存中' : status.status === 'saved' ? '已保存' : '失败'}
+          </span>
+        )}
+      </button>
+    )
+  }
+
   const tableColumns: DataTableColumn<ProductRowEntry>[] = visibleColumns.map((col) => ({
     id: col.id,
     header: col.label,
@@ -1232,20 +1323,18 @@ export function ProductDataPage() {
               详情
             </Button>
             {edit && (
-              <button
-                type="button"
-                className="secondary"
+              <Button
+                size="xs"
                 disabled={!!busy || editorLoading}
                 aria-label={`编辑资料 ${code || '第' + (index + 2) + '行'}`}
                 onClick={() => openProduct(index, row)}
               >
                 编辑
-              </button>
+              </Button>
             )}
             {admin && (
-              <button
-                type="button"
-                className="secondary"
+              <Button
+                size="xs"
                 disabled={!code || !registeredStore || !validCostMonth}
                 aria-label={`登记月度成本 ${code}`}
                 onClick={() => {
@@ -1260,18 +1349,17 @@ export function ProductDataPage() {
                 }}
               >
                 登记成本
-              </button>
+              </Button>
             )}
             {edit && !factory && fulfillmentRules.isSuccess && (
-              <button
-                type="button"
-                className="secondary"
+              <Button
+                size="xs"
                 disabled={!!busy || editorLoading}
                 aria-label={`设置工厂 ${code}`}
                 onClick={() => openProduct(index, row, { focusFactory: true })}
               >
                 设工厂
-              </button>
+              </Button>
             )}
           </div>
         )
@@ -1290,6 +1378,9 @@ export function ProductDataPage() {
         )
       }
 
+      if (col.index === 1) {
+        return renderInlineOwnerCell(entry, team, filterValue(detail, 1))
+      }
       if (col.index === 4) {
         return renderInlineEditableCell(entry, 4, true, filterValue(detail, 4))
       }
@@ -1321,7 +1412,7 @@ export function ProductDataPage() {
         return !rule ? (
           <span className="muted">—</span>
         ) : rule.excluded ? (
-          <span className="dispatch-state">已排除</span>
+          <StatusBadge tone="neutral">已排除</StatusBadge>
         ) : (
           <>
             {rule.craft ?? '—'}
@@ -1346,31 +1437,99 @@ export function ProductDataPage() {
   return (
     <div className="product-data-page">
       <header className="product-data-header">
-        <div className="product-data-title">
-          <div>
+        <div className="product-data-header-left">
+          <div className="product-data-title">
             <h1>产品资料管理</h1>
           </div>
+          <span className="product-header-divider" aria-hidden="true" />
+          <nav className="sorting-tabs" aria-label="产品资料管理视图">
+            {visibleViews.map(({ id, label }) => (
+              <PageLink
+                key={id}
+                href={viewHref(id)}
+                className={id === view ? 'active' : ''}
+                aria-current={id === view ? 'page' : undefined}
+              >
+                {label}
+              </PageLink>
+            ))}
+          </nav>
+        </div>
+
+        <div className="product-header-actions">
           {packDate && (
             <PageLink
-              className="btn secondary"
+              className="erp-btn erp-btn--sm"
               href={'/order-sorting?packDate=' + encodeURIComponent(packDate)}
             >
-              <ArrowLeft size={16} aria-hidden="true" /> 返回订单分拣
+              <ArrowLeft size={14} aria-hidden="true" /> 返回订单分拣
             </PageLink>
           )}
-        </div>
-        <nav className="sorting-tabs" aria-label="产品资料管理视图">
-          {visibleViews.map(({ id, label }) => (
-            <PageLink
-              key={id}
-              href={viewHref(id)}
-              className={id === view ? 'active' : ''}
-              aria-current={id === view ? 'page' : undefined}
+          {view === 'products' && (
+            <>
+              <Button size="sm" disabled={!config || !!busy} onClick={() => void exportRows()}>
+                <Download size={13} aria-hidden="true" /> 导出清单
+              </Button>
+              {edit && (
+                <>
+                  <Tooltip content="从 Excel 复制多行粘贴，逐行预览字段变更并原子写入">
+                    <Button
+                      size="sm"
+                      disabled={!config || !!busy || editorLoading}
+                      onClick={() => setPasteOpen(true)}
+                    >
+                      <ClipboardPaste size={13} aria-hidden="true" /> 批量粘贴
+                    </Button>
+                  </Tooltip>
+                  <Button
+                    size="sm"
+                    disabled={!!busy || editorLoading}
+                    onClick={() => maintainSalesPrefix()}
+                  >
+                    新增销量归属
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={!config || !!busy || editorLoading}
+                    onClick={() => {
+                      setProductList('catalog')
+                      openProduct(null, [])
+                    }}
+                  >
+                    <Plus size={13} aria-hidden="true" /> 新增产品
+                  </Button>
+                </>
+              )}
+            </>
+          )}
+          {view === 'sales' && edit && (
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={!!busy || editorLoading}
+              onClick={() => maintainSalesPrefix()}
             >
-              {label}
-            </PageLink>
-          ))}
-        </nav>
+              <Plus size={13} aria-hidden="true" /> 新增销量归属
+            </Button>
+          )}
+          {view === 'import' && edit && config && (
+            <>
+              <span className="muted">当前生效版本 v{config.revision}</span>
+              <Button
+                size="sm"
+                disabled={!!busy}
+                onClick={() =>
+                  void perform('正在下载模板', async () =>
+                    download(await asset(config.templateKey), '分拣模板.xlsx'),
+                  )
+                }
+              >
+                <Download size={13} aria-hidden="true" /> 下载当前模板
+              </Button>
+            </>
+          )}
+        </div>
       </header>
 
       <ErrorBox error={(view === feedbackView && error) || state.error} />
@@ -1395,585 +1554,520 @@ export function ProductDataPage() {
             </Notice>
           )}
           {view === 'products' && (
-            <Panel
-              title="产品资料"
-              className="product-list"
-              extra={
-                <div className="actions product-primary-actions">
-                  <Button size="sm" disabled={!config || !!busy} onClick={() => void exportRows()}>
-                    <Download size={14} aria-hidden="true" /> 导出清单
-                  </Button>
-                  {edit && (
-                    <>
-                      <Tooltip content="从 Excel 复制多行粘贴，逐行预览字段变更并原子写入">
-                        <Button
-                          size="sm"
-                          disabled={!config || !!busy || editorLoading}
-                          onClick={() => setPasteOpen(true)}
+            <section className="product-workspace-card product-list" aria-label="产品资料工作区">
+              <div className="product-top-strip">
+                {edit && (
+                  <fieldset className="product-segment" aria-label="产品资料列表">
+                    <button
+                      type="button"
+                      aria-pressed={productList === 'catalog'}
+                      onClick={() => setProductList('catalog')}
+                    >
+                      全部产品
+                      <span className="product-segment-count">{products.length}</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={productList === 'pending'}
+                      onClick={() => {
+                        setProductList('pending')
+                        void pendingSales.refetch()
+                      }}
+                    >
+                      待补销量资料
+                      {pendingSales.data && (
+                        <span
+                          className={
+                            pendingSales.data.length ? 'product-gap-tag' : 'product-segment-count'
+                          }
                         >
-                          <ClipboardPaste size={14} aria-hidden="true" /> 批量粘贴
-                        </Button>
-                      </Tooltip>
-                      <Button
-                        size="sm"
-                        disabled={!!busy || editorLoading}
-                        onClick={() => maintainSalesPrefix()}
-                      >
-                        新增销量归属
-                      </Button>
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        disabled={!config || !!busy || editorLoading}
-                        onClick={() => {
-                          setProductList('catalog')
-                          openProduct(null, [])
-                        }}
-                      >
-                        <Plus size={14} aria-hidden="true" /> 新增产品
-                      </Button>
-                    </>
-                  )}
-                </div>
-              }
-            >
-              <div className="panel-body product-list-body">
-                <div className="product-top-strip">
-                  {edit && (
-                    <fieldset className="product-segment" aria-label="产品资料列表">
-                      <button
-                        type="button"
-                        aria-pressed={productList === 'catalog'}
-                        onClick={() => setProductList('catalog')}
-                      >
-                        全部产品
-                        <span>{products.length}</span>
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={productList === 'pending'}
-                        onClick={() => {
-                          setProductList('pending')
-                          void pendingSales.refetch()
-                        }}
-                      >
-                        待补销量资料
-                        {pendingSales.data && (
-                          <span className={pendingSales.data.length ? 'product-gap-tag' : undefined}>
-                            {pendingSeriesCount > 0 && pendingSeriesCount < pendingSales.data.length
-                              ? `${pendingSeriesCount} 系列 / ${pendingSales.data.length}`
-                              : pendingSales.data.length}
-                          </span>
-                        )}
-                      </button>
+                          {pendingSeriesCount > 0 && pendingSeriesCount < pendingSales.data.length
+                            ? `${pendingSeriesCount} 系列 / ${pendingSales.data.length}`
+                            : pendingSales.data.length}
+                        </span>
+                      )}
+                    </button>
+                  </fieldset>
+                )}
+
+                {productList === 'catalog' ? (
+                  <div className="product-top-strip-right">
+                    <fieldset className="product-preset-pills" aria-label="表格列视图">
+                      {(
+                        [
+                          ['ops', '运营常用'],
+                          ['specs', '规格尺寸'],
+                          ['all', '全部字段'],
+                        ] as const
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          aria-pressed={columnPreset === id}
+                          onClick={() => setColumnPreset(id)}
+                        >
+                          {label}
+                        </button>
+                      ))}
                     </fieldset>
-                  )}
 
-                  {productList === 'catalog' && (
-                    <div className="product-top-strip-right">
-                      <fieldset className="product-preset-pills" aria-label="表格列视图">
-                        {(
-                          [
-                            ['ops', '运营常用'],
-                            ['specs', '规格尺寸'],
-                            ['all', '全部字段'],
-                          ] as const
-                        ).map(([id, label]) => (
-                          <button
-                            key={id}
-                            type="button"
-                            className="secondary"
-                            aria-pressed={columnPreset === id}
-                            onClick={() => setColumnPreset(id)}
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </fieldset>
+                    <div className="product-table-controls">
+                      <Button
+                        size="sm"
+                        variant="subtle"
+                        aria-label={density === 'compact' ? '切换为舒适行高' : '切换为紧凑行高'}
+                        onClick={() => setDensity((d) => (d === 'compact' ? 'comfortable' : 'compact'))}
+                      >
+                        <Rows3 size={13} aria-hidden="true" />
+                        {density === 'compact' ? '紧凑行高' : '标准行高'}
+                      </Button>
 
-                      <div className="product-table-controls">
+                      <div className="erp-popover-wrap" ref={columnMenuRef}>
                         <Button
                           size="sm"
                           variant="subtle"
-                          aria-label={density === 'compact' ? '切换为舒适行高' : '切换为紧凑行高'}
-                          onClick={() =>
-                            setDensity((d) => (d === 'compact' ? 'comfortable' : 'compact'))
-                          }
+                          aria-expanded={columnMenuOpen}
+                          onClick={() => setColumnMenuOpen((open) => !open)}
                         >
-                          <Rows3 size={13} aria-hidden="true" />
-                          {density === 'compact' ? '紧凑行高' : '标准行高'}
+                          <Columns3 size={13} aria-hidden="true" />
+                          列显示
                         </Button>
-
-                        <div className="erp-popover-wrap" ref={columnMenuRef}>
-                          <Button
-                            size="sm"
-                            variant="subtle"
-                            aria-expanded={columnMenuOpen}
-                            onClick={() => setColumnMenuOpen((open) => !open)}
-                          >
-                            <Columns3 size={13} aria-hidden="true" />
-                            列显示
-                          </Button>
-                          {columnMenuOpen && (
-                            <fieldset className="erp-popover" aria-label="列可见性控制">
-                              <div className="erp-popover-title">切换当前视图可见列</div>
-                              {presetColumns
-                                .filter((col) => !col.lockVisible)
-                                .map((col) => {
-                                  const shown = !hiddenColumns.has(col.id)
-                                  return (
-                                    <Checkbox
-                                      key={col.id}
-                                      checked={shown}
-                                      label={col.label}
-                                      onChange={(checked) => {
-                                        setHiddenColumns((prev) => {
-                                          const next = new Set(prev)
-                                          if (checked) next.delete(col.id)
-                                          else next.add(col.id)
-                                          return next
-                                        })
-                                      }}
-                                    />
-                                  )
-                                })}
-                            </fieldset>
-                          )}
-                        </div>
-                      </div>
-
-                      {admin && (
-                        <fieldset className="product-cost-capsule" aria-label="月度成本筛选">
-                          <label className="cost-capsule-field">
-                            <span>成本月份</span>
-                            <input
-                              aria-label="成本月份"
-                              type="month"
-                              value={costMonth}
-                              onChange={(event) => setCostMonth(event.target.value)}
-                            />
-                          </label>
-                          <label className="cost-capsule-field" htmlFor={costStoreId}>
-                            <span>成本店铺</span>
-                            {customStoreMode ? (
-                              <input
-                                id={costStoreId}
-                                aria-label="成本店铺"
-                                type="text"
-                                maxLength={80}
-                                value={costStore}
-                                onChange={(event) => setCostStore(event.target.value)}
-                                onBlur={() => {
-                                  if (
-                                    knownCostStores.includes(
-                                      costStore.trim().toUpperCase() as 'U2' | 'U4',
-                                    )
-                                  ) {
-                                    setCostStore(costStore.trim().toUpperCase())
-                                    setCustomStoreMode(false)
-                                  }
-                                }}
-                              />
-                            ) : (
-                              <select
-                                id={costStoreId}
-                                aria-label="成本店铺"
-                                value={costStore}
-                                onChange={(event) => {
-                                  if (event.target.value === '__custom__') {
-                                    setCustomStoreMode(true)
-                                  } else {
-                                    setCostStore(event.target.value)
-                                  }
-                                }}
-                              >
-                                <option value="U2">U2</option>
-                                <option value="U4">U4</option>
-                                <option value="__custom__">其他店铺…</option>
-                              </select>
-                            )}
-                          </label>
-                          <button
-                            type="button"
-                            className="secondary"
-                            aria-label="下载成本模板"
-                            disabled={!!busy || !registeredStore || !validCostMonth}
-                            onClick={() =>
-                              void perform('正在生成成本模板', () =>
-                                downloadMonthlyCostTemplate(registeredStore, costMonth),
-                              )
-                            }
-                          >
-                            <Download size={14} aria-hidden="true" /> 成本模板
-                          </button>
-                          <button
-                            type="button"
-                            className="secondary"
-                            disabled={!!busy}
-                            onClick={() => setCostImportOpen(true)}
-                          >
-                            批量导入成本
-                          </button>
-                        </fieldset>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {productList === 'pending' && edit ? (
-                  <>
-                    {pendingSales.error && (
-                      <ErrorBox
-                        error={pendingSales.error}
-                        retry={() => {
-                          void pendingSales.refetch()
-                        }}
-                      />
-                    )}
-                    {pendingSales.isLoading && <Loading />}
-                    {pendingSales.data && (
-                      <PendingSalesList
-                        products={pendingSales.data}
-                        canEdit={!!config && !busy && !editorLoading}
-                        onEdit={editPendingProduct}
-                      />
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <div className="product-filter-card">
-                      <fieldset className="product-filter-bar" aria-label="产品筛选">
-                        <label className="product-filter-search" htmlFor={productSearchId}>
-                          搜索产品
-                          <Input
-                            id={productSearchId}
-                            type="search"
-                            aria-label="搜索产品"
-                            icon={<Search size={14} aria-hidden="true" />}
-                            value={search}
-                            placeholder="产品代码、SKU、品名或运营"
-                            onChange={(event) => {
-                              setSearch(event.target.value)
-                              setPage(0)
-                            }}
-                            onClear={() => {
-                              setSearch('')
-                              setPage(0)
-                            }}
-                          />
-                        </label>
-                        {edit && (
-                          <label>
-                            运营组{' '}
-                            <select
-                              aria-label="运营组筛选"
-                              value={teamFilter}
-                              onChange={(event) => {
-                                setTeamFilter(event.target.value)
-                                setPage(0)
-                              }}
-                            >
-                              <option value="">全部运营组</option>
-                              <option value="c">C组</option>
-                              <option value="jimei">集美</option>
-                              <option value="a">A组</option>
-                              <option value="b">B组</option>
-                            </select>
-                          </label>
-                        )}
-                        <label>
-                          运营
-                          <select
-                            aria-label="运营筛选"
-                            value={filters.owner}
-                            onChange={(event) => {
-                              setFilters({ ...filters, owner: event.target.value })
-                              setPage(0)
-                            }}
-                          >
-                            <option value="">全部运营</option>
-                            {filters.owner && !options[1].includes(filters.owner) && (
-                              <option>{filters.owner}</option>
-                            )}
-                            {options[1].map((value) => (
-                              <option key={value}>{value}</option>
-                            ))}
-                          </select>
-                        </label>
-                        {edit && (
-                          <>
-                            <label>
-                              生产工厂{' '}
-                              <select
-                                aria-label="生产工厂筛选"
-                                value={factoryFilter}
-                                onChange={(event) => {
-                                  setFactoryFilter(event.target.value)
-                                  setPage(0)
-                                }}
-                              >
-                                <option value="">全部工厂</option>
-                                {productFactories.map((factory) => (
-                                  <option key={factory}>{factory}</option>
-                                ))}
-                                <option value="unassigned">未设置工厂</option>
-                              </select>
-                            </label>
-                            <label>
-                              工艺{' '}
-                              <select
-                                aria-label="工艺筛选"
-                                value={craftFilter}
-                                onChange={(event) => {
-                                  setCraftFilter(event.target.value)
-                                  setPage(0)
-                                }}
-                              >
-                                <option value="">全部工艺</option>
-                                {crafts.map((craft) => (
-                                  <option key={craft}>{craft}</option>
-                                ))}
-                                <option value="unassigned">未设置工艺</option>
-                              </select>
-                            </label>
-                            <label>
-                              资料完整度{' '}
-                              <select
-                                aria-label="资料完整度筛选"
-                                value={gapFilter}
-                                onChange={(event) => {
-                                  setGapFilter(event.target.value)
-                                  setPage(0)
-                                }}
-                              >
-                                <option value="">全部资料</option>
-                                <option value="missing-owner">缺归属运营</option>
-                                <option value="missing-factory">缺生产工厂</option>
-                                <option value="missing-craft">缺生产工艺</option>
-                                <option value="missing-weight">缺重量</option>
-                                <option value="missing-dims">缺长宽高尺寸</option>
-                              </select>
-                            </label>
-                          </>
-                        )}
-                        <button
-                          type="button"
-                          className="secondary product-more-filter-btn"
-                          aria-expanded={moreFiltersOpen}
-                          onClick={() => setMoreFiltersOpen((open) => !open)}
-                        >
-                          <SlidersHorizontal size={14} aria-hidden="true" />
-                          更多筛选
-                          {(filters.group || filters.material) && <span className="filter-dot" />}
-                        </button>
-                        {activeFilters && (
-                          <button
-                            type="button"
-                            className="secondary"
-                            aria-label="清除产品筛选"
-                            onClick={clearFilters}
-                          >
-                            清除筛选
-                          </button>
-                        )}
-                      </fieldset>
-                      {moreFiltersOpen && (
-                        <fieldset
-                          className="product-filter-bar product-filter-more"
-                          aria-label="扩展筛选"
-                        >
-                          <label>
-                            分组键
-                            <select
-                              aria-label="分组键筛选"
-                              value={filters.group}
-                              onChange={(event) => {
-                                setFilters({ ...filters, group: event.target.value })
-                                setPage(0)
-                              }}
-                            >
-                              <option value="">全部分组</option>
-                              {filters.group && !options[0].includes(filters.group) && (
-                                <option>{filters.group}</option>
-                              )}
-                              {options[0].map((value) => (
-                                <option key={value}>{value}</option>
-                              ))}
-                            </select>
-                          </label>
-                          <label>
-                            材质
-                            <select
-                              aria-label="材质筛选"
-                              value={filters.material}
-                              onChange={(event) => {
-                                setFilters({ ...filters, material: event.target.value })
-                                setPage(0)
-                              }}
-                            >
-                              <option value="">全部材质</option>
-                              {filters.material && !options[2].includes(filters.material) && (
-                                <option>{filters.material}</option>
-                              )}
-                              {options[2].map((value) => (
-                                <option key={value}>{value}</option>
-                              ))}
-                            </select>
-                          </label>
-                        </fieldset>
-                      )}
-                    </div>
-
-                    <div className="product-results-bar">
-                      <div className="product-results" aria-live="polite">
-                        <strong>
-                          {activeFilters ? `${filtered.length} / ${products.length}` : products.length}
-                        </strong>{' '}
-                        个产品
-                        {edit && (
-                          <span className="muted" style={{ marginLeft: 8 }}>
-                            · 双击名称/材质/重量可表内快改，点击产品代码展开详情抽屉
-                          </span>
+                        {columnMenuOpen && (
+                          <fieldset className="erp-popover" aria-label="列可见性控制">
+                            <div className="erp-popover-title">切换当前视图可见列</div>
+                            {presetColumns
+                              .filter((col) => !col.lockVisible)
+                              .map((col) => {
+                                const shown = !hiddenColumns.has(col.id)
+                                return (
+                                  <Checkbox
+                                    key={col.id}
+                                    checked={shown}
+                                    label={col.label}
+                                    onChange={(checked) => {
+                                      setHiddenColumns((prev) => {
+                                        const next = new Set(prev)
+                                        if (checked) next.delete(col.id)
+                                        else next.add(col.id)
+                                        return next
+                                      })
+                                    }}
+                                  />
+                                )
+                              })}
+                          </fieldset>
                         )}
                       </div>
-                      {admin && (
-                        <span className="muted product-cost-context-hint">
-                          成本口径：{registeredStore || '—'} · {costMonth}
-                        </span>
-                      )}
                     </div>
 
-                    {edit && selectedEntries.length > 0 && (
-                      <section className="erp-bulk-bar" aria-label="批量操作栏">
-                        <span>
-                          当前页已选 <strong>{selectedEntries.length}</strong>{' '}
-                          条产品（仅作用于当前页已选项）
-                        </span>
-                        <div className="erp-bulk-actions">
-                          <SelectField
-                            size="sm"
-                            aria-label="批量目标工厂"
-                            value={bulkFactory}
-                            onChange={(event) =>
-                              setBulkFactory(event.target.value as ProductFactory | '')
-                            }
-                            options={[
-                              { value: '', label: '批量设生产工厂…' },
-                              ...productFactories.map((f) => ({ value: f, label: f })),
-                            ]}
-                          />
-                          <Button
-                            size="sm"
-                            variant="primary"
-                            disabled={!bulkFactory || !!busy}
-                            onClick={() => void bulkApplyFactory()}
-                          >
-                            应用到已选 {selectedEntries.length} 条
-                          </Button>
-                          <Button size="sm" onClick={() => void copySelectedTsv()}>
-                            <ClipboardCopy size={13} aria-hidden="true" />
-                            复制为 TSV
-                          </Button>
-                          <Button size="sm" variant="ghost" onClick={() => setSelectedIds(new Set())}>
-                            清空已选
-                          </Button>
-                        </div>
-                      </section>
-                    )}
-
-                    {edit && fulfillmentRules.error && (
-                      <ErrorBox
-                        error={fulfillmentRules.error}
-                        retry={() => {
-                          void fulfillmentRules.refetch()
-                        }}
-                      />
-                    )}
-                    {edit && attributions.error && (
-                      <ErrorBox
-                        error={attributions.error}
-                        retry={() => {
-                          void attributions.refetch()
-                        }}
-                      />
-                    )}
-                    {edit && teamOwners.error && (
-                      <ErrorBox
-                        error={teamOwners.error}
-                        retry={() => {
-                          void teamOwners.refetch()
-                        }}
-                      />
-                    )}
                     {admin && (
-                      <ErrorBox
-                        error={monthlyCosts.error}
-                        retry={() => {
-                          void monthlyCosts.refetch()
-                        }}
-                      />
-                    )}
-
-                    <DataTable
-                      ariaLabel="产品资料表"
-                      wrapClassName="product-table"
-                      rows={visible}
-                      columns={tableColumns}
-                      getRowId={rowKeyOf}
-                      density={density}
-                      sort={sort}
-                      onSortChange={(next) => {
-                        setSort(next)
-                        setPage(0)
-                      }}
-                      selectable={edit}
-                      selectedIds={selectedIds}
-                      onToggleRow={(id, checked) => {
-                        setSelectedIds((prev) => {
-                          const next = new Set(prev)
-                          if (checked) next.add(id)
-                          else next.delete(id)
-                          return next
-                        })
-                      }}
-                      onTogglePage={(ids, checked) => {
-                        setSelectedIds((prev) => {
-                          const next = new Set(prev)
-                          for (const id of ids) {
-                            if (checked) next.add(id)
-                            else next.delete(id)
+                      <fieldset className="product-cost-capsule" aria-label="月度成本筛选">
+                        <span className="cost-capsule-label">月度成本</span>
+                        <input
+                          aria-label="成本月份"
+                          type="month"
+                          value={costMonth}
+                          onChange={(event) => setCostMonth(event.target.value)}
+                        />
+                        {customStoreMode ? (
+                          <input
+                            aria-label="成本店铺"
+                            type="text"
+                            maxLength={80}
+                            value={costStore}
+                            onChange={(event) => setCostStore(event.target.value)}
+                            onBlur={() => {
+                              if (
+                                knownCostStores.includes(costStore.trim().toUpperCase() as 'U2' | 'U4')
+                              ) {
+                                setCostStore(costStore.trim().toUpperCase())
+                                setCustomStoreMode(false)
+                              }
+                            }}
+                          />
+                        ) : (
+                          <select
+                            aria-label="成本店铺"
+                            value={costStore}
+                            onChange={(event) => {
+                              if (event.target.value === '__custom__') {
+                                setCustomStoreMode(true)
+                              } else {
+                                setCostStore(event.target.value)
+                              }
+                            }}
+                          >
+                            <option value="U2">U2</option>
+                            <option value="U4">U4</option>
+                            <option value="__custom__">其他…</option>
+                          </select>
+                        )}
+                        <Button
+                          size="xs"
+                          aria-label="下载成本模板"
+                          disabled={!!busy || !registeredStore || !validCostMonth}
+                          onClick={() =>
+                            void perform('正在生成成本模板', () =>
+                              downloadMonthlyCostTemplate(registeredStore, costMonth),
+                            )
                           }
-                          return next
-                        })
-                      }}
-                      empty={{
-                        kind: activeFilters ? 'filtered' : 'empty',
-                        title: activeFilters ? '当前筛选下没有产品' : '暂无产品资料',
-                        description: activeFilters
-                          ? '可以放宽筛选条件或一键重置当前筛选。'
-                          : '请导入属性清单或新增第一条产品档案。',
-                        action: activeFilters ? (
-                          <Button size="sm" onClick={clearFilters}>
-                            清除全部筛选
-                          </Button>
-                        ) : undefined,
-                      }}
-                      pagination={{
-                        page: currentPage,
-                        pageSize,
-                        total: sorted.length,
-                        onPageChange: (nextPage) => setPage(nextPage),
-                        onPageSizeChange: (nextSize) => {
-                          setPageSize(nextSize)
-                          setPage(0)
-                        },
-                        metaLeft: config ? <span>清单版本 v{config.revision}</span> : null,
-                      }}
-                    />
-                  </>
+                        >
+                          <Download size={12} aria-hidden="true" /> 成本模板
+                        </Button>
+                        <Button size="xs" disabled={!!busy} onClick={() => setCostImportOpen(true)}>
+                          批量导入成本
+                        </Button>
+                      </fieldset>
+                    )}
+                  </div>
+                ) : (
+                  <span className="muted product-cost-context-hint">
+                    按系列补齐品名或运营，即可一次性覆盖同系列子 SKU 变体
+                  </span>
                 )}
               </div>
-            </Panel>
+
+              {productList === 'pending' && edit ? (
+                <>
+                  {pendingSales.error && (
+                    <ErrorBox
+                      error={pendingSales.error}
+                      retry={() => {
+                        void pendingSales.refetch()
+                      }}
+                    />
+                  )}
+                  {pendingSales.isLoading && <Loading />}
+                  {pendingSales.data && (
+                    <PendingSalesList
+                      products={pendingSales.data}
+                      teamOwners={teamOwners.data}
+                      canEdit={!!config && !busy && !editorLoading}
+                      onEdit={editPendingProduct}
+                    />
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="product-filter-card">
+                    <fieldset className="product-filter-strip" aria-label="产品筛选">
+                      <div className="product-filter-strip-search">
+                        <Input
+                          size="sm"
+                          type="search"
+                          aria-label="搜索产品"
+                          icon={<Search size={13} aria-hidden="true" />}
+                          value={search}
+                          placeholder="搜索产品代码、SKU、品名或运营"
+                          onChange={(event) => {
+                            setSearch(event.target.value)
+                            setPage(0)
+                          }}
+                          onClear={() => {
+                            setSearch('')
+                            setPage(0)
+                          }}
+                        />
+                      </div>
+                      {edit && (
+                        <SelectField
+                          size="sm"
+                          aria-label="运营组筛选"
+                          value={teamFilter}
+                          onChange={(event) => {
+                            setTeamFilter(event.target.value)
+                            setPage(0)
+                          }}
+                          options={[
+                            { value: '', label: '全部运营组' },
+                            { value: 'a', label: 'A组' },
+                            { value: 'b', label: 'B组' },
+                            { value: 'c', label: 'C组' },
+                            { value: 'jimei', label: '集美' },
+                          ]}
+                        />
+                      )}
+                      <SelectField
+                        size="sm"
+                        aria-label="运营筛选"
+                        value={filters.owner}
+                        onChange={(event) => {
+                          setFilters({ ...filters, owner: event.target.value })
+                          setPage(0)
+                        }}
+                        options={[
+                          { value: '', label: '全部运营' },
+                          ...(filters.owner && !options[1].includes(filters.owner)
+                            ? [{ value: filters.owner, label: filters.owner }]
+                            : []),
+                          ...options[1].map((value) => ({ value, label: value })),
+                        ]}
+                      />
+                      {edit && (
+                        <>
+                          <SelectField
+                            size="sm"
+                            aria-label="生产工厂筛选"
+                            value={factoryFilter}
+                            onChange={(event) => {
+                              setFactoryFilter(event.target.value)
+                              setPage(0)
+                            }}
+                            options={[
+                              { value: '', label: '全部工厂' },
+                              ...productFactories.map((factory) => ({
+                                value: factory,
+                                label: factory,
+                              })),
+                              { value: 'unassigned', label: '未设置工厂' },
+                            ]}
+                          />
+                          <SelectField
+                            size="sm"
+                            aria-label="工艺筛选"
+                            value={craftFilter}
+                            onChange={(event) => {
+                              setCraftFilter(event.target.value)
+                              setPage(0)
+                            }}
+                            options={[
+                              { value: '', label: '全部工艺' },
+                              ...crafts.map((craft) => ({ value: craft, label: craft })),
+                              { value: 'unassigned', label: '未设置工艺' },
+                            ]}
+                          />
+                          <SelectField
+                            size="sm"
+                            aria-label="资料完整度筛选"
+                            value={gapFilter}
+                            onChange={(event) => {
+                              setGapFilter(event.target.value)
+                              setPage(0)
+                            }}
+                            options={[
+                              { value: '', label: '全部资料' },
+                              { value: 'missing-owner', label: '缺归属运营' },
+                              { value: 'missing-factory', label: '缺生产工厂' },
+                              { value: 'missing-craft', label: '缺生产工艺' },
+                              { value: 'missing-weight', label: '缺重量' },
+                              { value: 'missing-dims', label: '缺长宽高尺寸' },
+                            ]}
+                          />
+                        </>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="subtle"
+                        className="product-more-filter-btn"
+                        aria-expanded={moreFiltersOpen}
+                        onClick={() => setMoreFiltersOpen((open) => !open)}
+                      >
+                        <SlidersHorizontal size={13} aria-hidden="true" />
+                        更多筛选
+                        {(filters.group || filters.material) && <span className="filter-dot" />}
+                      </Button>
+                      {activeFilters && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          aria-label="清除产品筛选"
+                          onClick={clearFilters}
+                        >
+                          清除筛选
+                        </Button>
+                      )}
+                    </fieldset>
+                    {moreFiltersOpen && (
+                      <fieldset className="product-filter-more" aria-label="扩展筛选">
+                        <span className="product-filter-more-item">
+                          <span>分组键</span>
+                          <SelectField
+                            size="sm"
+                            aria-label="分组键筛选"
+                            value={filters.group}
+                            onChange={(event) => {
+                              setFilters({ ...filters, group: event.target.value })
+                              setPage(0)
+                            }}
+                            options={[
+                              { value: '', label: '全部分组' },
+                              ...(filters.group && !options[0].includes(filters.group)
+                                ? [{ value: filters.group, label: filters.group }]
+                                : []),
+                              ...options[0].map((value) => ({ value, label: value })),
+                            ]}
+                          />
+                        </span>
+                        <span className="product-filter-more-item">
+                          <span>材质</span>
+                          <SelectField
+                            size="sm"
+                            aria-label="材质筛选"
+                            value={filters.material}
+                            onChange={(event) => {
+                              setFilters({ ...filters, material: event.target.value })
+                              setPage(0)
+                            }}
+                            options={[
+                              { value: '', label: '全部材质' },
+                              ...(filters.material && !options[2].includes(filters.material)
+                                ? [{ value: filters.material, label: filters.material }]
+                                : []),
+                              ...options[2].map((value) => ({ value, label: value })),
+                            ]}
+                          />
+                        </span>
+                      </fieldset>
+                    )}
+                  </div>
+
+                  <div className="product-results-bar">
+                    <div className="product-results" aria-live="polite">
+                      <strong>
+                        {activeFilters ? `${filtered.length} / ${products.length}` : products.length}
+                      </strong>{' '}
+                      个产品
+                      {edit && (
+                        <span className="product-meta-hint">
+                          · 双击名称/材质/重量/运营可表内快改，点击产品代码展开详情抽屉
+                        </span>
+                      )}
+                    </div>
+                    {admin && (
+                      <span className="muted product-cost-context-hint">
+                        成本口径：{registeredStore || '—'} · {costMonth}
+                      </span>
+                    )}
+                  </div>
+
+                  {edit && selectedEntries.length > 0 && (
+                    <section className="erp-bulk-bar" aria-label="批量操作栏">
+                      <span>
+                        当前页已选 <strong>{selectedEntries.length}</strong>{' '}
+                        条产品（仅作用于当前页已选项）
+                      </span>
+                      <div className="erp-bulk-actions">
+                        <SelectField
+                          size="sm"
+                          aria-label="批量目标工厂"
+                          value={bulkFactory}
+                          onChange={(event) => setBulkFactory(event.target.value as ProductFactory | '')}
+                          options={[
+                            { value: '', label: '批量设生产工厂…' },
+                            ...productFactories.map((f) => ({ value: f, label: f })),
+                          ]}
+                        />
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={!bulkFactory || !!busy}
+                          onClick={() => void bulkApplyFactory()}
+                        >
+                          应用到已选 {selectedEntries.length} 条
+                        </Button>
+                        <Button size="sm" onClick={() => void copySelectedTsv()}>
+                          <ClipboardCopy size={13} aria-hidden="true" />
+                          复制为 TSV
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => setSelectedIds(new Set())}>
+                          清空已选
+                        </Button>
+                      </div>
+                    </section>
+                  )}
+
+                  {edit && fulfillmentRules.error && (
+                    <ErrorBox
+                      error={fulfillmentRules.error}
+                      retry={() => {
+                        void fulfillmentRules.refetch()
+                      }}
+                    />
+                  )}
+                  {edit && attributions.error && (
+                    <ErrorBox
+                      error={attributions.error}
+                      retry={() => {
+                        void attributions.refetch()
+                      }}
+                    />
+                  )}
+                  {edit && teamOwners.error && (
+                    <ErrorBox
+                      error={teamOwners.error}
+                      retry={() => {
+                        void teamOwners.refetch()
+                      }}
+                    />
+                  )}
+                  {admin && (
+                    <ErrorBox
+                      error={monthlyCosts.error}
+                      retry={() => {
+                        void monthlyCosts.refetch()
+                      }}
+                    />
+                  )}
+
+                  <DataTable
+                    ariaLabel="产品资料表"
+                    wrapClassName="product-table"
+                    rows={visible}
+                    columns={tableColumns}
+                    getRowId={rowKeyOf}
+                    density={density}
+                    sort={sort}
+                    onSortChange={(next) => {
+                      setSort(next)
+                      setPage(0)
+                    }}
+                    selectable={edit}
+                    selectedIds={selectedIds}
+                    onToggleRow={(id, checked) => {
+                      setSelectedIds((prev) => {
+                        const next = new Set(prev)
+                        if (checked) next.add(id)
+                        else next.delete(id)
+                        return next
+                      })
+                    }}
+                    onTogglePage={(ids, checked) => {
+                      setSelectedIds((prev) => {
+                        const next = new Set(prev)
+                        for (const id of ids) {
+                          if (checked) next.add(id)
+                          else next.delete(id)
+                        }
+                        return next
+                      })
+                    }}
+                    empty={{
+                      kind: activeFilters ? 'filtered' : 'empty',
+                      title: activeFilters ? '当前筛选下没有产品' : '暂无产品资料',
+                      description: activeFilters
+                        ? '可以放宽筛选条件或一键重置当前筛选。'
+                        : '请导入属性清单或新增第一条产品档案。',
+                      action: activeFilters ? (
+                        <Button size="sm" onClick={clearFilters}>
+                          清除全部筛选
+                        </Button>
+                      ) : undefined,
+                    }}
+                    pagination={{
+                      page: currentPage,
+                      pageSize,
+                      total: sorted.length,
+                      onPageChange: (nextPage) => setPage(nextPage),
+                      onPageSizeChange: (nextSize) => {
+                        setPageSize(nextSize)
+                        setPage(0)
+                      },
+                      metaLeft: config ? <span>清单版本 v{config.revision}</span> : null,
+                    }}
+                  />
+                </>
+              )}
+            </section>
           )}
 
           {detailEntry && (
@@ -2058,7 +2152,7 @@ export function ProductDataPage() {
               pending={editor.pending}
               initialSales={editor.sales}
               salesOnly={editor.salesOnly}
-              inferredTeam={assignedTeam(editor.row)}
+              inferredTeam={assignedTeam(editor.row) ?? editor.pending?.team ?? undefined}
               teamOwners={teamOwners.data}
               focusFactory={editor.focusFactory}
               suggestedRule={editor.suggestion}
@@ -2098,65 +2192,42 @@ export function ProductDataPage() {
           )}
           {edit && (
             <div hidden={view !== 'import'}>
-              <Panel
-                title="导入清单与模板"
-                extra={
-                  config && (
-                    <div className="actions">
-                      <span className="muted">当前生效版本 v{config.revision}</span>
-                      <button
-                        type="button"
-                        className="secondary"
-                        disabled={!!busy}
-                        onClick={() =>
-                          void perform('正在下载模板', async () =>
-                            download(await asset(config.templateKey), '分拣模板.xlsx'),
-                          )
-                        }
-                      >
-                        <Download size={14} aria-hidden="true" /> 下载当前模板
-                      </button>
-                    </div>
-                  )
-                }
-              >
-                <div className="panel-body stack">
-                  <p className="muted">
-                    选择文件后保存。导入清单会替换 ERP 当前清单；仅更换模板时，已有属性不变。清单由 ERP
-                    维护，不自动写回共享盘。
-                  </p>
-                  <div className="sorting-imports-grid" key={importKey}>
-                    <FileDropZone
-                      label="导入产品属性清单"
-                      ariaLabel="导入产品属性清单"
-                      hint="仅支持 .xlsx，不超过 6 MB；替换当前产品资料主表"
-                      accept=".xlsx"
-                      file={attrFile}
-                      disabled={!!busy}
-                      onSelect={setAttrFile}
-                    />
-                    <FileDropZone
-                      label="导入分拣模板"
-                      ariaLabel="导入分拣模板"
-                      hint="仅支持含订单明细与原始订单双工作表的 .xlsx 模板"
-                      accept=".xlsx"
-                      file={templateFile}
-                      disabled={!!busy}
-                      onSelect={setTemplateFile}
-                    />
-                  </div>
-                  <div className="actions">
-                    <button
-                      type="button"
-                      className="primary"
-                      disabled={!!busy || (!attrFile && !templateFile)}
-                      onClick={() => void importFiles()}
-                    >
-                      保存导入文件
-                    </button>
-                  </div>
+              <section className="product-workspace-card" aria-label="导入清单与模板">
+                <p className="muted">
+                  选择文件后保存。导入清单会替换 ERP 当前清单；仅更换模板时，已有属性不变。清单由 ERP
+                  维护，不自动写回共享盘。
+                </p>
+                <div className="sorting-imports-grid" key={importKey}>
+                  <FileDropZone
+                    label="导入产品属性清单"
+                    ariaLabel="导入产品属性清单"
+                    hint="仅支持 .xlsx，不超过 6 MB；替换当前产品资料主表"
+                    accept=".xlsx"
+                    file={attrFile}
+                    disabled={!!busy}
+                    onSelect={setAttrFile}
+                  />
+                  <FileDropZone
+                    label="导入分拣模板"
+                    ariaLabel="导入分拣模板"
+                    hint="仅支持含订单明细与原始订单双工作表的 .xlsx 模板"
+                    accept=".xlsx"
+                    file={templateFile}
+                    disabled={!!busy}
+                    onSelect={setTemplateFile}
+                  />
                 </div>
-              </Panel>
+                <div className="actions">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={!!busy || (!attrFile && !templateFile)}
+                    onClick={() => void importFiles()}
+                  >
+                    保存导入文件
+                  </Button>
+                </div>
+              </section>
             </div>
           )}
         </>
@@ -2181,20 +2252,22 @@ type PendingSeriesGroup = {
 
 const pendingTeamLabels: Record<
   NonNullable<PendingSalesProduct['team']>,
-  { label: string; tone: string }
+  { label: string; tone: StatusTone }
 > = {
-  c: { label: 'C组', tone: 'blue' },
+  a: { label: 'A组', tone: 'neutral' },
+  b: { label: 'B组', tone: 'neutral' },
+  c: { label: 'C组', tone: 'info' },
   jimei: { label: '集美', tone: 'teal' },
-  a: { label: 'A组', tone: 'slate' },
-  b: { label: 'B组', tone: 'slate' },
 }
 
 function PendingSalesList({
   products,
+  teamOwners,
   canEdit,
   onEdit,
 }: {
   products: PendingSalesProduct[]
+  teamOwners?: ProductTeamOwners
   canEdit: boolean
   onEdit: (product: PendingSalesProduct, useSeriesCode?: string) => void
 }) {
@@ -2203,10 +2276,13 @@ function PendingSalesList({
   const [team, setTeam] = useState('')
   const [mode, setMode] = useState<'series' | 'sku'>('series')
   const [sortBy, setSortBy] = useState<'units' | 'count' | 'recent'>('units')
+  const [skuSort, setSkuSort] = useState<DataTableSort | null>({ columnId: 'units', direction: 'desc' })
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [page, setPage] = useState(0)
+  const [pageSize, setPageSize] = useState(pendingPageSize)
 
   const term = search.trim().toLowerCase()
+  const activeFilter = Boolean(term || team || gap)
   const filtered = useMemo(
     () =>
       products.filter((item) => {
@@ -2254,304 +2330,454 @@ function PendingSalesList({
     })
   }, [filtered, sortBy])
 
-  const activeTotal = mode === 'series' ? seriesGroups.length : filtered.length
-  const pageCount = Math.max(1, Math.ceil(activeTotal / pendingPageSize))
+  const sortedSkus = useMemo(() => {
+    if (!skuSort) return filtered
+    const dir = skuSort.direction === 'asc' ? 1 : -1
+    return [...filtered].sort((a, b) => {
+      if (skuSort.columnId === 'units') return (a.units - b.units) * dir
+      if (skuSort.columnId === 'seenAt') return a.seenAt.localeCompare(b.seenAt) * dir
+      if (skuSort.columnId === 'team') return (a.team ?? '').localeCompare(b.team ?? '') * dir
+      return a.sku.localeCompare(b.sku) * dir
+    })
+  }, [filtered, skuSort])
+
+  const activeTotal = mode === 'series' ? seriesGroups.length : sortedSkus.length
+  const pageCount = Math.max(1, Math.ceil(activeTotal / pageSize))
   const currentPage = Math.min(page, pageCount - 1)
+  const visibleSeries = seriesGroups.slice(currentPage * pageSize, (currentPage + 1) * pageSize)
+  const visibleSkus = sortedSkus.slice(currentPage * pageSize, (currentPage + 1) * pageSize)
+
+  const emptyOwnerTeams = useMemo(() => {
+    if (!teamOwners) return [] as ProductTeam[]
+    const presentTeams = new Set<ProductTeam>()
+    for (const item of filtered) {
+      if (item.missingOwner && item.team) presentTeams.add(item.team)
+    }
+    return [...presentTeams].filter((t) => (teamOwners[t]?.length ?? 0) === 0)
+  }, [filtered, teamOwners])
 
   function toggleSeries(key: string) {
     setExpanded((prev) => ({ ...prev, [key]: !prev[key] }))
   }
 
+  function resetFilters() {
+    setSearch('')
+    setTeam('')
+    setGap('')
+    setPage(0)
+  }
+
+  const skuColumns: DataTableColumn<PendingSalesProduct>[] = [
+    {
+      id: 'sku',
+      header: 'SKU / 归属系列',
+      sticky: 'left',
+      width: 240,
+      sortable: true,
+      render: (item) => (
+        <div>
+          <strong className="product-code">{item.sku}</strong>
+          <span className="pending-sku-sub">
+            系列 {item.seriesKey || deriveSeriesKey(item.sku, item.code)}
+          </span>
+        </div>
+      ),
+    },
+    {
+      id: 'team',
+      header: '运营组',
+      minWidth: 84,
+      sortable: true,
+      render: (item) => {
+        const meta = item.team ? pendingTeamLabels[item.team] : null
+        return meta ? (
+          <StatusBadge tone={meta.tone} dot>
+            {meta.label}
+          </StatusBadge>
+        ) : (
+          <StatusBadge tone="neutral">未归组</StatusBadge>
+        )
+      },
+    },
+    {
+      id: 'name',
+      header: '品名',
+      minWidth: 140,
+      render: (item) => item.name || <span className="muted">—</span>,
+    },
+    {
+      id: 'gaps',
+      header: '缺失资料',
+      minWidth: 140,
+      render: (item) => (
+        <div className="product-gap-tags">
+          {item.missingName && <StatusBadge tone="warning">缺品名</StatusBadge>}
+          {item.missingOwner && <StatusBadge tone="warning">缺运营</StatusBadge>}
+        </div>
+      ),
+    },
+    {
+      id: 'units',
+      header: '最近统计销量',
+      numeric: true,
+      sortable: true,
+      minWidth: 108,
+      render: (item) => <strong>{item.units} 件</strong>,
+    },
+    {
+      id: 'seenAt',
+      header: '最近出单',
+      sortable: true,
+      minWidth: 112,
+      render: (item) => <span className="muted">{salesTime.format(new Date(item.seenAt))}</span>,
+    },
+    {
+      id: 'actions',
+      header: '操作',
+      sticky: 'right',
+      minWidth: 92,
+      render: (item) => (
+        <Button size="xs" variant="primary" disabled={!canEdit} onClick={() => onEdit(item)}>
+          补资料
+        </Button>
+      ),
+    },
+  ]
+
   return (
     <>
-      <div className="product-filter-row">
-        <fieldset className="product-filter-bar" aria-label="待补销量资料筛选">
-          <label className="product-filter-search">
-            搜索待补系列或 SKU{' '}
-            <span>
-              <Search size={16} aria-hidden="true" />
-              <input
-                type="search"
-                placeholder="系列前缀、SKU、产品代码或名称"
-                value={search}
-                onChange={(event) => {
-                  setSearch(event.target.value)
-                  setPage(0)
-                }}
-              />
-            </span>
-          </label>
-          <label>
-            归属主体{' '}
-            <select
-              value={team}
+      <div className="product-filter-card">
+        <fieldset className="product-filter-strip" aria-label="待补销量资料筛选">
+          <div className="product-filter-strip-search">
+            <Input
+              size="sm"
+              type="search"
+              aria-label="搜索待补系列或 SKU"
+              icon={<Search size={13} aria-hidden="true" />}
+              placeholder="搜索系列前缀、SKU、产品代码或名称"
+              value={search}
               onChange={(event) => {
-                setTeam(event.target.value)
+                setSearch(event.target.value)
                 setPage(0)
               }}
-            >
-              <option value="">全部主体</option>
-              <option value="c">C组</option>
-              <option value="jimei">集美</option>
-              <option value="a">A组</option>
-              <option value="b">B组</option>
-              <option value="unassigned">未归组</option>
-            </select>
-          </label>
-          <label>
-            缺失资料{' '}
-            <select
-              value={gap}
-              onChange={(event) => {
-                setGap(event.target.value)
+              onClear={() => {
+                setSearch('')
                 setPage(0)
               }}
-            >
-              <option value="">全部缺项</option>
-              <option value="name">缺品名</option>
-              <option value="owner">缺运营</option>
-            </select>
-          </label>
+            />
+          </div>
+          <SelectField
+            size="sm"
+            aria-label="运营组"
+            value={team}
+            onChange={(event) => {
+              setTeam(event.target.value)
+              setPage(0)
+            }}
+            options={[
+              { value: '', label: '全部运营组' },
+              { value: 'a', label: 'A组' },
+              { value: 'b', label: 'B组' },
+              { value: 'c', label: 'C组' },
+              { value: 'jimei', label: '集美' },
+              { value: 'unassigned', label: '未归组' },
+            ]}
+          />
+          <SelectField
+            size="sm"
+            aria-label="缺失资料"
+            value={gap}
+            onChange={(event) => {
+              setGap(event.target.value)
+              setPage(0)
+            }}
+            options={[
+              { value: '', label: '全部缺项' },
+              { value: 'name', label: '缺品名' },
+              { value: 'owner', label: '缺运营' },
+            ]}
+          />
           {mode === 'series' && (
-            <label>
-              排序{' '}
-              <select
-                value={sortBy}
-                onChange={(event) => {
-                  setSortBy(event.target.value as 'units' | 'count' | 'recent')
+            <SelectField
+              size="sm"
+              aria-label="排序"
+              value={sortBy}
+              onChange={(event) => {
+                setSortBy(event.target.value as 'units' | 'count' | 'recent')
+                setPage(0)
+              }}
+              options={[
+                { value: 'units', label: '按销量降序' },
+                { value: 'count', label: '按待补 SKU 数' },
+                { value: 'recent', label: '按最近出单' },
+              ]}
+            />
+          )}
+          {activeFilter && (
+            <Button size="sm" variant="ghost" onClick={resetFilters}>
+              清除筛选
+            </Button>
+          )}
+          <div className="product-filter-strip-end">
+            <fieldset className="product-view-toggle" aria-label="待补资料展示模式">
+              <button
+                type="button"
+                aria-pressed={mode === 'series'}
+                onClick={() => {
+                  setMode('series')
                   setPage(0)
                 }}
               >
-                <option value="units">按销量降序</option>
-                <option value="count">按待补 SKU 数</option>
-                <option value="recent">按最近出单</option>
-              </select>
-            </label>
-          )}
-        </fieldset>
-        <fieldset className="product-view-toggle" aria-label="待补资料展示模式">
-          <button
-            type="button"
-            className="secondary"
-            aria-pressed={mode === 'series'}
-            onClick={() => {
-              setMode('series')
-              setPage(0)
-            }}
-          >
-            <Layers size={14} aria-hidden="true" /> 按系列聚合
-          </button>
-          <button
-            type="button"
-            className="secondary"
-            aria-pressed={mode === 'sku'}
-            onClick={() => {
-              setMode('sku')
-              setPage(0)
-            }}
-          >
-            <List size={14} aria-hidden="true" /> 按 SKU 平铺
-          </button>
+                <Layers size={13} aria-hidden="true" /> 按系列聚合
+              </button>
+              <button
+                type="button"
+                aria-pressed={mode === 'sku'}
+                onClick={() => {
+                  setMode('sku')
+                  setPage(0)
+                }}
+              >
+                <List size={13} aria-hidden="true" /> 按 SKU 平铺
+              </button>
+            </fieldset>
+          </div>
         </fieldset>
       </div>
 
-      <p className="product-results" aria-live="polite">
-        共 <strong>{seriesGroups.length}</strong> 个产品系列（合并 <strong>{filtered.length}</strong>{' '}
-        个待补 SKU）· 补齐系列资料即可一次性覆盖同系列变体
-      </p>
+      <div className="product-results-bar">
+        <p className="product-results" aria-live="polite">
+          共 <strong>{seriesGroups.length}</strong> 个产品系列（合并 <strong>{filtered.length}</strong>{' '}
+          个待补 SKU）
+        </p>
+        {emptyOwnerTeams.length > 0 && (
+          <span className="product-results">
+            「{emptyOwnerTeams.map((t) => skuTeamNames[t]).join('、')}」暂未配置个人运营账号，
+            <PageLink className="product-owner-setup-link" href="/settings?tab=product-owners">
+              前往设置配置运营账号 →
+            </PageLink>
+          </span>
+        )}
+      </div>
 
       {!filtered.length ? (
-        <p className="sorting-empty">
-          {products.length ? '当前筛选下没有待补 SKU' : '暂无待补销量资料'}
-        </p>
+        <div className="erp-table-scroll">
+          <EmptyState
+            kind={activeFilter ? 'filtered' : 'empty'}
+            title={products.length ? '当前筛选下没有待补 SKU' : '暂无待补销量资料'}
+            description={
+              products.length
+                ? '可以放宽筛选条件或一键清除当前筛选。'
+                : '近期销量中所有活跃 SKU 的品名与运营资料均已补齐。'
+            }
+            action={
+              activeFilter ? (
+                <Button size="sm" onClick={resetFilters}>
+                  清除筛选
+                </Button>
+              ) : undefined
+            }
+          />
+        </div>
       ) : mode === 'series' ? (
         <section className="pending-series-list" aria-label="按系列聚合的待补销量资料">
-          {seriesGroups
-            .slice(currentPage * pendingPageSize, (currentPage + 1) * pendingPageSize)
-            .map((group) => {
-              const isOpen = !!expanded[group.seriesKey]
-              const teamMeta = group.team ? pendingTeamLabels[group.team] : null
-              return (
-                <article key={group.seriesKey} className="pending-series-card">
-                  <div className="pending-series-head">
-                    <button
-                      type="button"
-                      className="pending-series-info"
-                      aria-expanded={isOpen}
-                      aria-label={`展开系列 ${group.seriesKey}`}
-                      onClick={() => toggleSeries(group.seriesKey)}
-                    >
-                      <span className="pending-series-chevron" aria-hidden="true">
-                        {isOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                      </span>
-                      <span className="pending-series-content">
-                        <span className="pending-series-title-row">
-                          <strong className="product-code">{group.seriesKey}</strong>
-                          {teamMeta && (
-                            <span className={`sales-team-pill tone-${teamMeta.tone}`}>
-                              {teamMeta.label}
+          <div className="erp-table-scroll">
+            <table className="erp-table erp-table--compact pending-series-table">
+              <thead>
+                <tr>
+                  <th>产品系列 / SKU 数</th>
+                  <th>运营组</th>
+                  <th>已知品名</th>
+                  <th>缺失资料</th>
+                  <th className="is-numeric">近统计销量</th>
+                  <th>最近出单</th>
+                  <th className="is-sticky-right">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleSeries.map((group) => {
+                  const isOpen = !!expanded[group.seriesKey]
+                  const teamMeta = group.team ? pendingTeamLabels[group.team] : null
+                  return (
+                    <Fragment key={group.seriesKey}>
+                      <tr className={`pending-series-row${isOpen ? ' is-expanded' : ''}`}>
+                        <td>
+                          <button
+                            type="button"
+                            className="pending-series-toggle"
+                            aria-expanded={isOpen}
+                            aria-label={`展开系列 ${group.seriesKey}`}
+                            onClick={() => toggleSeries(group.seriesKey)}
+                          >
+                            <span className="pending-series-chevron" aria-hidden="true">
+                              {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                             </span>
+                            <strong className="product-code">{group.seriesKey}</strong>
+                            <span className="pending-series-count">{group.items.length} 个 SKU</span>
+                          </button>
+                        </td>
+                        <td>
+                          {teamMeta ? (
+                            <StatusBadge tone={teamMeta.tone} dot>
+                              {teamMeta.label}
+                            </StatusBadge>
+                          ) : (
+                            <StatusBadge tone="neutral">未归组</StatusBadge>
                           )}
-                          <span className="pending-series-count">{group.items.length} 个 SKU</span>
-                          {group.knownName && (
-                            <span className="pending-series-name">{group.knownName}</span>
-                          )}
-                        </span>
-                        <span className="pending-series-meta">
-                          <span className="product-gap-tags">
+                        </td>
+                        <td>{group.knownName || <span className="muted">—</span>}</td>
+                        <td>
+                          <div className="product-gap-tags">
                             {group.missingNameCount > 0 && (
-                              <span className="product-gap-tag">
+                              <StatusBadge tone="warning">
                                 缺品名{group.items.length > 1 ? ` (${group.missingNameCount})` : ''}
-                              </span>
+                              </StatusBadge>
                             )}
                             {group.missingOwnerCount > 0 && (
-                              <span className="product-gap-tag">
+                              <StatusBadge tone="warning">
                                 缺运营{group.items.length > 1 ? ` (${group.missingOwnerCount})` : ''}
-                              </span>
+                              </StatusBadge>
                             )}
-                          </span>
+                          </div>
+                        </td>
+                        <td className="is-numeric">
+                          <strong>{group.totalUnits} 件</strong>
+                        </td>
+                        <td>
                           <span className="muted">
-                            近统计合计 <strong>{group.totalUnits}</strong> 件 · 最近出单{' '}
                             {group.latestSeenAt ? salesTime.format(new Date(group.latestSeenAt)) : '—'}
                           </span>
-                        </span>
-                      </span>
-                    </button>
-                    <div className="actions">
-                      <button
-                        type="button"
-                        className="primary pending-series-fill-btn"
-                        disabled={!canEdit}
-                        onClick={() => onEdit(group.leadItem, group.seriesKey)}
-                      >
-                        {group.items.length > 1 ? '按系列补资料' : '补资料'}
-                      </button>
-                    </div>
-                  </div>
-                  {isOpen && (
-                    <div className="pending-series-children">
-                      <table>
-                        <thead>
-                          <tr>
-                            <th>子 SKU</th>
-                            <th>当前品名</th>
-                            <th>缺项</th>
-                            <th>最近统计销量</th>
-                            <th>单独操作</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {group.items.map((item) => (
-                            <tr key={item.sku}>
-                              <td>
-                                <span className="product-code">{item.sku}</span>
-                              </td>
-                              <td>{item.name || '—'}</td>
-                              <td>
-                                <div className="product-gap-tags">
-                                  {item.missingName && <span className="product-gap-tag">缺品名</span>}
-                                  {item.missingOwner && <span className="product-gap-tag">缺运营</span>}
-                                </div>
-                              </td>
-                              <td>
-                                {item.units} 件 ·{' '}
-                                <span className="muted">{salesTime.format(new Date(item.seenAt))}</span>
-                              </td>
-                              <td>
-                                <button
-                                  type="button"
-                                  className="secondary"
-                                  disabled={!canEdit}
-                                  onClick={() => onEdit(item)}
-                                >
-                                  单独补录
-                                </button>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </article>
-              )
-            })}
+                        </td>
+                        <td className="is-sticky-right">
+                          <Button
+                            size="xs"
+                            variant="primary"
+                            disabled={!canEdit}
+                            onClick={() => onEdit(group.leadItem, group.seriesKey)}
+                          >
+                            {group.items.length > 1 ? '按系列补资料' : '补资料'}
+                          </Button>
+                        </td>
+                      </tr>
+                      {isOpen && (
+                        <tr className="pending-series-detail-row">
+                          <td colSpan={7}>
+                            <div className="pending-series-children">
+                              <table className="pending-series-children-table">
+                                <thead>
+                                  <tr>
+                                    <th>子 SKU</th>
+                                    <th>当前品名</th>
+                                    <th>缺项</th>
+                                    <th className="is-numeric">最近统计销量</th>
+                                    <th>最近出单</th>
+                                    <th>单独操作</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {group.items.map((item) => (
+                                    <tr key={item.sku}>
+                                      <td>
+                                        <span className="product-code">{item.sku}</span>
+                                      </td>
+                                      <td>{item.name || <span className="muted">—</span>}</td>
+                                      <td>
+                                        <div className="product-gap-tags">
+                                          {item.missingName && (
+                                            <StatusBadge tone="warning">缺品名</StatusBadge>
+                                          )}
+                                          {item.missingOwner && (
+                                            <StatusBadge tone="warning">缺运营</StatusBadge>
+                                          )}
+                                        </div>
+                                      </td>
+                                      <td className="is-numeric">{item.units} 件</td>
+                                      <td>
+                                        <span className="muted">
+                                          {salesTime.format(new Date(item.seenAt))}
+                                        </span>
+                                      </td>
+                                      <td>
+                                        <Button
+                                          size="xs"
+                                          disabled={!canEdit}
+                                          onClick={() => onEdit(item)}
+                                        >
+                                          单独补录
+                                        </Button>
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="erp-table-foot">
+            <span>
+              第 {currentPage * pageSize + 1}–
+              {Math.min(seriesGroups.length, (currentPage + 1) * pageSize)} 系列 / 共{' '}
+              {seriesGroups.length} 系列
+            </span>
+            <div className="erp-table-pager">
+              <SelectField
+                size="sm"
+                aria-label="每页显示系列数"
+                value={String(pageSize)}
+                onChange={(event) => {
+                  setPageSize(Number(event.target.value))
+                  setPage(0)
+                }}
+                options={[25, 50, 100].map((n) => ({ value: String(n), label: `${n} 条 / 页` }))}
+              />
+              <Button size="sm" disabled={currentPage <= 0} onClick={() => setPage(currentPage - 1)}>
+                <ChevronLeft size={14} aria-hidden="true" /> 上一页
+              </Button>
+              <span>
+                {currentPage + 1} / {pageCount}
+              </span>
+              <Button
+                size="sm"
+                disabled={currentPage + 1 >= pageCount}
+                onClick={() => setPage(currentPage + 1)}
+              >
+                下一页 <ChevronRight size={14} aria-hidden="true" />
+              </Button>
+            </div>
+          </div>
         </section>
       ) : (
-        <div className="table-wrap product-rule-table">
-          <table aria-label="待补销量资料">
-            <thead>
-              <tr>
-                <th>SKU / 归属系列</th>
-                <th>品名</th>
-                <th>缺失资料</th>
-                <th>最近统计销量</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered
-                .slice(currentPage * pendingPageSize, (currentPage + 1) * pendingPageSize)
-                .map((item) => (
-                  <tr key={item.sku}>
-                    <td>
-                      <strong className="product-code">{item.sku}</strong>
-                      <small className="sorting-filename">
-                        系列 {item.seriesKey || deriveSeriesKey(item.sku, item.code)}
-                      </small>
-                    </td>
-                    <td>{item.name || '—'}</td>
-                    <td>
-                      <div className="product-gap-tags">
-                        {item.missingName && <span className="product-gap-tag">缺品名</span>}
-                        {item.missingOwner && <span className="product-gap-tag">缺运营</span>}
-                      </div>
-                    </td>
-                    <td>
-                      {item.units} 件{' '}
-                      <small className="sorting-filename">
-                        {salesTime.format(new Date(item.seenAt))}
-                      </small>
-                    </td>
-                    <td>
-                      <button
-                        type="button"
-                        className="secondary"
-                        disabled={!canEdit}
-                        onClick={() => onEdit(item)}
-                      >
-                        补资料
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {pageCount > 1 && (
-        <div className="actions product-rule-actions product-list-footer">
-          <button
-            type="button"
-            className="secondary"
-            disabled={!currentPage}
-            onClick={() => setPage(currentPage - 1)}
-          >
-            上一页
-          </button>
-          <span>
-            {currentPage + 1} / {pageCount}
-          </span>
-          <button
-            type="button"
-            className="secondary"
-            disabled={currentPage + 1 >= pageCount}
-            onClick={() => setPage(currentPage + 1)}
-          >
-            下一页
-          </button>
-        </div>
+        <DataTable
+          ariaLabel="待补销量资料"
+          rows={visibleSkus}
+          columns={skuColumns}
+          getRowId={(item) => item.sku}
+          density="compact"
+          sort={skuSort}
+          onSortChange={(next) => {
+            setSkuSort(next)
+            setPage(0)
+          }}
+          pagination={{
+            page: currentPage,
+            pageSize,
+            total: sortedSkus.length,
+            pageSizes: [25, 50, 100],
+            onPageChange: setPage,
+            onPageSizeChange: (nextSize) => {
+              setPageSize(nextSize)
+              setPage(0)
+            },
+          }}
+        />
       )}
     </>
   )

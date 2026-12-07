@@ -1,5 +1,14 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Download, FileSpreadsheet, Image as ImageIcon, Search, Upload } from 'lucide-react'
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  FileSpreadsheet,
+  Image as ImageIcon,
+  Search,
+  Upload,
+} from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FulfillmentDispatch } from '../../../packages/order-sorting/fulfillment-dispatch'
 import type { FulfillmentPackages } from '../../../packages/order-sorting/fulfillment-package'
@@ -9,6 +18,7 @@ import type { AttributeRow } from '../../../packages/order-sorting/rules'
 import { type ProductFactory, resolvedProductFactory } from '../../../packages/product-data/factory'
 import { isCGroupProduct, isSkuInProductCode } from '../../../packages/product-data/sku'
 import { matchSkuTeam, type SkuTeamPrefix } from '../../../packages/product-data/team-prefixes'
+import { Button, EmptyState, Input, SelectField, StatusBadge } from './components/ui'
 import { packPath } from './order-sorting-queries'
 import {
   ErrorBox,
@@ -815,6 +825,7 @@ export function FulfillmentRulesPanel({
   const [craftFilter, setCraftFilter] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   const [page, setPage] = useState(0)
+  const [pageSize, setPageSize] = useState(25)
   const [view, setView] = useState<'catalog' | 'pending'>(() =>
     params.get('rulesScope') === 'orders' ? 'pending' : 'catalog',
   )
@@ -915,29 +926,109 @@ export function FulfillmentRulesPanel({
         (statusFilter === 'excluded' && rule?.excluded) ||
         (statusFilter === 'pod' && rule?.pod && !rule.excluded)),
   )
-  const pageCount = Math.max(1, Math.ceil(list.length / 25))
+  const pageCount = Math.max(1, Math.ceil(list.length / pageSize))
   const currentPage = Math.min(page, pageCount - 1)
   return (
-    <Panel title="C 组分拣规则" className="product-rules">
-      <div className="panel-body stack">
-        <ErrorBox
-          error={inlineError || (view === 'pending' ? recent.error || pending.error : rules.error)}
-        />
-        {inlineMsg && <Notice success>{inlineMsg}</Notice>}
+    <section className="product-workspace-card product-rules" aria-label="C 组分拣规则工作区">
+      <ErrorBox
+        error={inlineError || (view === 'pending' ? recent.error || pending.error : rules.error)}
+      />
+      {inlineMsg && <Notice success>{inlineMsg}</Notice>}
+
+      <div className="product-top-strip">
         <fieldset className="product-segment" aria-label="分拣规则列表">
           <button type="button" aria-pressed={view === 'catalog'} onClick={() => setView('catalog')}>
             按产品查规则
           </button>
           <button type="button" aria-pressed={view === 'pending'} onClick={() => setView('pending')}>
-            订单待补规则{pending.data && <span>{pending.data.length}</span>}
+            订单待补规则
+            {pending.data && (
+              <span className={pending.data.length ? 'product-gap-tag' : 'product-segment-count'}>
+                {pending.data.length}
+              </span>
+            )}
           </button>
         </fieldset>
-        {view === 'pending' && (
-          <div className="stack">
-            <div className="product-filter-bar">
-              <label>
-                订单日期{' '}
+
+        {view === 'catalog' && (
+          <fieldset className="unified-pill-strip" aria-label="分拣规则快速筛选">
+            <button
+              type="button"
+              aria-pressed={!statusFilter && !factoryFilter}
+              onClick={() => {
+                setStatusFilter('')
+                setFactoryFilter('')
+                setPage(0)
+              }}
+            >
+              全部 <strong>{catalog.length}</strong>
+            </button>
+            <button
+              type="button"
+              className="tone-warn"
+              aria-pressed={statusFilter === 'missing'}
+              onClick={() => {
+                setStatusFilter(statusFilter === 'missing' ? '' : 'missing')
+                setFactoryFilter('')
+                setPage(0)
+              }}
+            >
+              待补规则 <strong>{catalog.filter((item) => !item.rule).length}</strong>
+            </button>
+            {factories.map((factory) => {
+              const count = catalog.filter((item) => item.factory === factory).length
+              const active = factoryFilter === factory
+              return (
+                <button
+                  key={factory}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    setFactoryFilter(active ? '' : factory)
+                    setStatusFilter('')
+                    setPage(0)
+                  }}
+                >
+                  {factory.replace('工厂', '')} <strong>{count}</strong>
+                </button>
+              )
+            })}
+            <button
+              type="button"
+              aria-pressed={statusFilter === 'pod'}
+              onClick={() => {
+                setStatusFilter(statusFilter === 'pod' ? '' : 'pod')
+                setFactoryFilter('')
+                setPage(0)
+              }}
+            >
+              含八点半{' '}
+              <strong>{catalog.filter((item) => item.rule?.pod && !item.rule.excluded).length}</strong>
+            </button>
+            <button
+              type="button"
+              aria-pressed={statusFilter === 'excluded'}
+              onClick={() => {
+                setStatusFilter(statusFilter === 'excluded' ? '' : 'excluded')
+                setFactoryFilter('')
+                setPage(0)
+              }}
+            >
+              已排除 <strong>{catalog.filter((item) => item.rule?.excluded).length}</strong>
+            </button>
+          </fieldset>
+        )}
+      </div>
+
+      {view === 'pending' && (
+        <>
+          <div className="product-filter-card">
+            <div className="product-filter-strip">
+              <span className="product-filter-more-item">
+                <span>订单日期</span>
                 <select
+                  className="erp-select erp-select--sm"
+                  aria-label="订单日期"
                   value={date}
                   disabled={recent.isLoading || !recentDates.length}
                   onChange={(event) => setSelectedDate(event.target.value)}
@@ -951,212 +1042,149 @@ export function FulfillmentRulesPanel({
                     </option>
                   ))}
                 </select>
-              </label>
+              </span>
+              {pending.data && (
+                <div className="product-filter-strip-end">
+                  <span className="product-results">
+                    <strong>{pending.data.length}</strong> 条待补规则
+                  </span>
+                </div>
+              )}
             </div>
-            {recent.isLoading || (date && pending.isLoading) ? (
-              <Loading />
-            ) : pending.data?.length ? (
-              <div className="table-wrap product-rule-table">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>产品代码 / SKU</th>
-                      <th>商品</th>
-                      <th>件数</th>
-                      <th>参考规则</th>
-                      <th>操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {pending.data.map((item) => (
-                      <tr key={item.code}>
-                        <td>
-                          <strong className="product-code">{item.code}</strong>
-                          {item.skus
-                            .filter((sku) => sku !== item.code)
-                            .map((sku) => (
-                              <div className="muted" key={sku}>
-                                {sku}
-                              </div>
-                            ))}
-                        </td>
-                        <td>{item.name || '—'}</td>
-                        <td>{item.units}</td>
-                        <td>
-                          {item.suggestion
-                            ? `${item.suggestion.factory} · ${item.suggestion.craft}`
-                            : item.relatedCodes.length
-                              ? '同系列规则不一致'
-                              : '—'}
-                          {!!item.relatedCodes.length && (
-                            <div className="muted">{item.relatedCodes.join('、')}</div>
-                          )}
-                        </td>
-                        <td>
-                          <button
-                            type="button"
-                            className="secondary"
-                            disabled={!canMaintain}
-                            onClick={() =>
-                              onMaintain(item.code, item.skus[0], item.suggestion ?? undefined)
-                            }
-                          >
-                            维护产品资料
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              !pending.error &&
-              !recent.error && (
-                <Notice>{date ? '该日期的 C 组产品已有分拣规则。' : '暂无已导入的订单。'}</Notice>
-              )
-            )}
           </div>
-        )}
-        {view === 'catalog' && (
-          <>
-            <div className="unified-filter-header">
-              <fieldset className="unified-pill-strip" aria-label="分拣规则快速筛选">
-                <button
-                  type="button"
-                  aria-pressed={!statusFilter && !factoryFilter}
-                  onClick={() => {
-                    setStatusFilter('')
-                    setFactoryFilter('')
-                    setPage(0)
-                  }}
-                >
-                  全部 <strong>{catalog.length}</strong>
-                </button>
-                <button
-                  type="button"
-                  className="tone-warn"
-                  aria-pressed={statusFilter === 'missing'}
-                  onClick={() => {
-                    setStatusFilter(statusFilter === 'missing' ? '' : 'missing')
-                    setFactoryFilter('')
-                    setPage(0)
-                  }}
-                >
-                  待补规则 <strong>{catalog.filter((item) => !item.rule).length}</strong>
-                </button>
-                {factories.map((factory) => {
-                  const count = catalog.filter((item) => item.factory === factory).length
-                  const active = factoryFilter === factory
-                  return (
-                    <button
-                      key={factory}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => {
-                        setFactoryFilter(active ? '' : factory)
-                        setStatusFilter('')
-                        setPage(0)
-                      }}
-                    >
-                      {factory.replace('工厂', '')} <strong>{count}</strong>
-                    </button>
-                  )
-                })}
-                <button
-                  type="button"
-                  aria-pressed={statusFilter === 'pod'}
-                  onClick={() => {
-                    setStatusFilter(statusFilter === 'pod' ? '' : 'pod')
-                    setFactoryFilter('')
-                    setPage(0)
-                  }}
-                >
-                  含八点半{' '}
-                  <strong>
-                    {catalog.filter((item) => item.rule?.pod && !item.rule.excluded).length}
-                  </strong>
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={statusFilter === 'excluded'}
-                  onClick={() => {
-                    setStatusFilter(statusFilter === 'excluded' ? '' : 'excluded')
-                    setFactoryFilter('')
-                    setPage(0)
-                  }}
-                >
-                  已排除 <strong>{catalog.filter((item) => item.rule?.excluded).length}</strong>
-                </button>
-              </fieldset>
+          {recent.isLoading || (date && pending.isLoading) ? (
+            <Loading />
+          ) : pending.data?.length ? (
+            <div className="erp-table-scroll">
+              <table className="erp-table erp-table--compact" aria-label="订单待补规则">
+                <thead>
+                  <tr>
+                    <th>产品代码 / SKU</th>
+                    <th>商品</th>
+                    <th className="is-numeric">件数</th>
+                    <th>参考规则</th>
+                    <th className="is-sticky-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pending.data.map((item) => (
+                    <tr key={item.code}>
+                      <td>
+                        <strong className="product-code">{item.code}</strong>
+                        {item.skus
+                          .filter((sku) => sku !== item.code)
+                          .map((sku) => (
+                            <span className="pending-sku-sub" key={sku}>
+                              {sku}
+                            </span>
+                          ))}
+                      </td>
+                      <td>{item.name || '—'}</td>
+                      <td className="is-numeric">{item.units}</td>
+                      <td>
+                        {item.suggestion
+                          ? `${item.suggestion.factory} · ${item.suggestion.craft}`
+                          : item.relatedCodes.length
+                            ? '同系列规则不一致'
+                            : '—'}
+                        {!!item.relatedCodes.length && (
+                          <span className="pending-sku-sub">{item.relatedCodes.join('、')}</span>
+                        )}
+                      </td>
+                      <td className="is-sticky-right">
+                        <Button
+                          size="xs"
+                          variant="primary"
+                          disabled={!canMaintain}
+                          onClick={() =>
+                            onMaintain(item.code, item.skus[0], item.suggestion ?? undefined)
+                          }
+                        >
+                          维护产品资料
+                        </Button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-            <fieldset className="product-filter-bar unified-inline-bar" aria-label="规则筛选">
-              <label className="product-filter-search">
-                搜索分拣规则{' '}
-                <span>
-                  <Search size={16} aria-hidden="true" />
-                  <input
-                    type="search"
-                    placeholder="产品代码、SKU 或名称"
-                    value={search}
-                    onChange={(event) => {
-                      setSearch(event.target.value)
-                      setPage(0)
-                    }}
-                  />
-                </span>
-              </label>
-              <label>
-                工厂{' '}
-                <select
-                  aria-label="工厂筛选"
-                  value={factoryFilter}
+          ) : (
+            !pending.error &&
+            !recent.error && (
+              <Notice>{date ? '该日期的 C 组产品已有分拣规则。' : '暂无已导入的订单。'}</Notice>
+            )
+          )}
+        </>
+      )}
+
+      {view === 'catalog' && (
+        <>
+          <div className="product-filter-card">
+            <fieldset className="product-filter-strip" aria-label="规则筛选">
+              <div className="product-filter-strip-search">
+                <Input
+                  size="sm"
+                  type="search"
+                  aria-label="搜索分拣规则"
+                  icon={<Search size={13} aria-hidden="true" />}
+                  placeholder="搜索产品代码、SKU 或名称"
+                  value={search}
                   onChange={(event) => {
-                    setFactoryFilter(event.target.value)
+                    setSearch(event.target.value)
                     setPage(0)
                   }}
-                >
-                  <option value="">全部工厂</option>
-                  {factories.map((factory) => (
-                    <option key={factory}>{factory}</option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                工艺{' '}
-                <select
-                  aria-label="工艺筛选"
-                  value={craftFilter}
-                  onChange={(event) => {
-                    setCraftFilter(event.target.value)
+                  onClear={() => {
+                    setSearch('')
                     setPage(0)
                   }}
-                >
-                  <option value="">全部工艺</option>
-                  {crafts.map((craft) => (
-                    <option key={craft}>{craft}</option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                范围{' '}
-                <select
-                  value={statusFilter}
-                  onChange={(event) => {
-                    setStatusFilter(event.target.value)
-                    setPage(0)
-                  }}
-                >
-                  <option value="">全部状态</option>
-                  <option value="missing">待补规则</option>
-                  <option value="saved">已有规则</option>
-                  <option value="pod">包含八点半</option>
-                  <option value="excluded">已排除</option>
-                </select>
-              </label>
+                />
+              </div>
+              <SelectField
+                size="sm"
+                aria-label="工厂筛选"
+                value={factoryFilter}
+                onChange={(event) => {
+                  setFactoryFilter(event.target.value)
+                  setPage(0)
+                }}
+                options={[
+                  { value: '', label: '全部工厂' },
+                  ...factories.map((factory) => ({ value: factory, label: factory })),
+                ]}
+              />
+              <SelectField
+                size="sm"
+                aria-label="工艺筛选"
+                value={craftFilter}
+                onChange={(event) => {
+                  setCraftFilter(event.target.value)
+                  setPage(0)
+                }}
+                options={[
+                  { value: '', label: '全部工艺' },
+                  ...crafts.map((craft) => ({ value: craft, label: craft })),
+                ]}
+              />
+              <SelectField
+                size="sm"
+                aria-label="范围筛选"
+                value={statusFilter}
+                onChange={(event) => {
+                  setStatusFilter(event.target.value)
+                  setPage(0)
+                }}
+                options={[
+                  { value: '', label: '全部状态' },
+                  { value: 'missing', label: '待补规则' },
+                  { value: 'saved', label: '已有规则' },
+                  { value: 'pod', label: '包含八点半' },
+                  { value: 'excluded', label: '已排除' },
+                ]}
+              />
               {filtered && (
-                <button
-                  type="button"
-                  className="secondary"
+                <Button
+                  size="sm"
+                  variant="ghost"
                   onClick={() => {
                     setSearch('')
                     setFactoryFilter('')
@@ -1166,267 +1194,301 @@ export function FulfillmentRulesPanel({
                   }}
                 >
                   清除筛选
-                </button>
+                </Button>
               )}
+              <div className="product-filter-strip-end">
+                <span className="product-results" aria-live="polite">
+                  <strong>{filtered ? `${list.length} / ${catalog.length}` : list.length}</strong> 条记录
+                </span>
+              </div>
             </fieldset>
-            {rules.isLoading ? (
-              <Loading />
-            ) : (
-              rules.data && (
-                <>
-                  <div className="product-results" aria-live="polite">
-                    <strong>{filtered ? `${list.length} / ${catalog.length}` : list.length}</strong>{' '}
-                    条记录
-                  </div>
-                  <div className="table-wrap product-rule-table">
-                    <table aria-label="C 组产品与分拣规则">
-                      <thead>
-                        <tr>
-                          <th>产品代码</th>
-                          <th>名称</th>
-                          <th>工厂</th>
-                          <th>工艺</th>
-                          <th>采购件数 / 件</th>
-                          <th>状态</th>
-                          <th>操作</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {list
-                          .slice(currentPage * 25, (currentPage + 1) * 25)
-                          .map(({ code, name, rule, factory }) => {
-                            const editing = inlineDraft?.code === (rule?.code ?? code)
-                            const gaoluUv =
-                              editing &&
-                              !inlineDraft.excluded &&
-                              inlineDraft.factory === '高璐工厂' &&
-                              inlineDraft.craft === 'UV'
-                            return (
-                              <tr key={code} className={editing ? 'is-inline-editing' : undefined}>
-                                <td className="product-code">{code}</td>
-                                <td>{name || '—'}</td>
-                                <td>
-                                  {editing ? (
-                                    <select
-                                      aria-label={`选择 ${code} 工厂`}
-                                      disabled={inlineBusy || inlineDraft.excluded}
-                                      value={inlineDraft.factory}
-                                      onChange={(event) => {
-                                        const nextFactory = event.target.value as ProductFactory | ''
+          </div>
+          {rules.isLoading ? (
+            <Loading />
+          ) : (
+            rules.data && (
+              <>
+                <div className="erp-table-scroll">
+                  <table className="erp-table erp-table--compact" aria-label="C 组产品与分拣规则">
+                    <thead>
+                      <tr>
+                        <th>产品代码</th>
+                        <th>名称</th>
+                        <th>工厂</th>
+                        <th>工艺</th>
+                        <th className="is-numeric">采购件数 / 件</th>
+                        <th>状态</th>
+                        <th className="is-sticky-right">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {list
+                        .slice(currentPage * pageSize, (currentPage + 1) * pageSize)
+                        .map(({ code, name, rule, factory }) => {
+                          const editing = inlineDraft?.code === (rule?.code ?? code)
+                          const gaoluUv =
+                            editing &&
+                            !inlineDraft.excluded &&
+                            inlineDraft.factory === '高璐工厂' &&
+                            inlineDraft.craft === 'UV'
+                          return (
+                            <tr key={code} className={editing ? 'is-inline-editing' : undefined}>
+                              <td className="product-code">{code}</td>
+                              <td>{name || '—'}</td>
+                              <td>
+                                {editing ? (
+                                  <select
+                                    className="erp-select erp-select--sm"
+                                    aria-label={`选择 ${code} 工厂`}
+                                    disabled={inlineBusy || inlineDraft.excluded}
+                                    value={inlineDraft.factory}
+                                    onChange={(event) => {
+                                      const nextFactory = event.target.value as ProductFactory | ''
+                                      setInlineDraft({
+                                        ...inlineDraft,
+                                        factory: nextFactory,
+                                        piecesPerSale:
+                                          nextFactory === '高璐工厂' ? inlineDraft.piecesPerSale : 1,
+                                      })
+                                    }}
+                                  >
+                                    <option value="">选择工厂</option>
+                                    {factories.map((f) => (
+                                      <option key={f} value={f}>
+                                        {f}
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : (
+                                  (factory ?? <span className="muted">未设置</span>)
+                                )}
+                              </td>
+                              <td>
+                                {editing ? (
+                                  <select
+                                    className="erp-select erp-select--sm"
+                                    aria-label={`选择 ${code} 工艺`}
+                                    disabled={inlineBusy || inlineDraft.excluded}
+                                    value={inlineDraft.craft}
+                                    onChange={(event) => {
+                                      const nextCraft = event.target.value as
+                                        | (typeof crafts)[number]
+                                        | ''
+                                      setInlineDraft({
+                                        ...inlineDraft,
+                                        craft: nextCraft,
+                                        pod:
+                                          nextCraft === 'UV' ||
+                                          (nextCraft === '帆布画' && inlineDraft.pod),
+                                      })
+                                    }}
+                                  >
+                                    <option value="">选择工艺</option>
+                                    {crafts.map((c) => (
+                                      <option key={c} value={c}>
+                                        {c}
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : (
+                                  (rule?.craft ?? <span className="muted">—</span>)
+                                )}
+                              </td>
+                              <td className="is-numeric">
+                                {editing ? (
+                                  inlineDraft.excluded ? (
+                                    '—'
+                                  ) : (
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      step={1}
+                                      className="erp-input erp-input--sm inline-qty-input"
+                                      aria-label={`${code} 采购件数`}
+                                      disabled={inlineBusy || inlineDraft.factory !== '高璐工厂'}
+                                      value={inlineDraft.piecesPerSale}
+                                      onChange={(event) =>
                                         setInlineDraft({
                                           ...inlineDraft,
-                                          factory: nextFactory,
-                                          piecesPerSale:
-                                            nextFactory === '高璐工厂' ? inlineDraft.piecesPerSale : 1,
+                                          piecesPerSale: Math.max(1, event.target.valueAsNumber || 1),
                                         })
-                                      }}
-                                    >
-                                      <option value="">选择工厂</option>
-                                      {factories.map((f) => (
-                                        <option key={f} value={f}>
-                                          {f}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  ) : (
-                                    (factory ?? <span className="muted">未设置</span>)
-                                  )}
-                                </td>
-                                <td>
-                                  {editing ? (
-                                    <select
-                                      aria-label={`选择 ${code} 工艺`}
-                                      disabled={inlineBusy || inlineDraft.excluded}
-                                      value={inlineDraft.craft}
-                                      onChange={(event) => {
-                                        const nextCraft = event.target.value as
-                                          | (typeof crafts)[number]
-                                          | ''
-                                        setInlineDraft({
-                                          ...inlineDraft,
-                                          craft: nextCraft,
-                                          pod:
-                                            nextCraft === 'UV' ||
-                                            (nextCraft === '帆布画' && inlineDraft.pod),
-                                        })
-                                      }}
-                                    >
-                                      <option value="">选择工艺</option>
-                                      {crafts.map((c) => (
-                                        <option key={c} value={c}>
-                                          {c}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  ) : (
-                                    (rule?.craft ?? <span className="muted">—</span>)
-                                  )}
-                                </td>
-                                <td>
-                                  {editing ? (
-                                    inlineDraft.excluded ? (
-                                      '—'
-                                    ) : (
+                                      }
+                                    />
+                                  )
+                                ) : !rule || rule.excluded ? (
+                                  '—'
+                                ) : (
+                                  (rule.piecesPerSale ?? 1)
+                                )}
+                              </td>
+                              <td>
+                                {editing ? (
+                                  <div className="inline-rule-flags">
+                                    <label>
                                       <input
-                                        type="number"
-                                        min={1}
-                                        step={1}
-                                        className="inline-qty-input"
-                                        aria-label={`${code} 采购件数`}
-                                        disabled={inlineBusy || inlineDraft.factory !== '高璐工厂'}
-                                        value={inlineDraft.piecesPerSale}
+                                        type="checkbox"
+                                        disabled={
+                                          inlineBusy ||
+                                          inlineDraft.excluded ||
+                                          gaoluUv ||
+                                          (inlineDraft.craft !== 'UV' && inlineDraft.craft !== '帆布画')
+                                        }
+                                        checked={!inlineDraft.excluded && (inlineDraft.pod || gaoluUv)}
+                                        onChange={(event) =>
+                                          setInlineDraft({ ...inlineDraft, pod: event.target.checked })
+                                        }
+                                      />
+                                      八点半
+                                    </label>
+                                    <label>
+                                      <input
+                                        type="checkbox"
+                                        disabled={inlineBusy}
+                                        checked={inlineDraft.excluded}
                                         onChange={(event) =>
                                           setInlineDraft({
                                             ...inlineDraft,
-                                            piecesPerSale: Math.max(1, event.target.valueAsNumber || 1),
+                                            excluded: event.target.checked,
                                           })
                                         }
                                       />
-                                    )
-                                  ) : !rule || rule.excluded ? (
-                                    '—'
-                                  ) : (
-                                    (rule.piecesPerSale ?? 1)
-                                  )}
-                                </td>
-                                <td>
-                                  {editing ? (
-                                    <div className="inline-rule-flags">
-                                      <label>
-                                        <input
-                                          type="checkbox"
-                                          disabled={
-                                            inlineBusy ||
-                                            inlineDraft.excluded ||
-                                            gaoluUv ||
-                                            (inlineDraft.craft !== 'UV' &&
-                                              inlineDraft.craft !== '帆布画')
-                                          }
-                                          checked={!inlineDraft.excluded && (inlineDraft.pod || gaoluUv)}
-                                          onChange={(event) =>
-                                            setInlineDraft({ ...inlineDraft, pod: event.target.checked })
-                                          }
-                                        />
-                                        八点半
-                                      </label>
-                                      <label>
-                                        <input
-                                          type="checkbox"
-                                          disabled={inlineBusy}
-                                          checked={inlineDraft.excluded}
-                                          onChange={(event) =>
-                                            setInlineDraft({
-                                              ...inlineDraft,
-                                              excluded: event.target.checked,
-                                            })
-                                          }
-                                        />
-                                        排除
-                                      </label>
-                                    </div>
-                                  ) : !rule ? (
-                                    <span className="product-gap-tag">待补规则</span>
-                                  ) : (
-                                    <>
-                                      <span
-                                        className="dispatch-state"
-                                        data-state={rule.pod ? 'pending' : undefined}
-                                      >
-                                        {rule.excluded ? '已排除' : rule.pod ? '八点半' : '已有规则'}
-                                      </span>
-                                      {rule.code !== code && (
-                                        <small className="sorting-filename">匹配 {rule.code}</small>
-                                      )}
-                                    </>
-                                  )}
-                                </td>
-                                <td>
-                                  <div className="actions product-row-actions">
-                                    {editing ? (
-                                      <>
-                                        <button
-                                          type="button"
-                                          className="primary"
-                                          disabled={
-                                            inlineBusy ||
-                                            (!inlineDraft.excluded &&
-                                              (!inlineDraft.factory || !inlineDraft.craft))
-                                          }
-                                          onClick={() => void saveInlineRule()}
-                                        >
-                                          {inlineBusy ? '保存中…' : '保存'}
-                                        </button>
-                                        <button
-                                          type="button"
-                                          className="secondary"
-                                          disabled={inlineBusy}
-                                          onClick={() => setInlineDraft(null)}
-                                        >
-                                          取消
-                                        </button>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <button
-                                          type="button"
-                                          className="secondary"
-                                          disabled={!canMaintain || inlineBusy}
-                                          onClick={() => openInlineEdit(code, rule, factory)}
-                                        >
-                                          {rule ? '改规则' : '配规则'}
-                                        </button>
-                                        <button
-                                          type="button"
-                                          className="secondary"
-                                          disabled={!canMaintain || inlineBusy}
-                                          onClick={() => onMaintain(rule?.code ?? code)}
-                                        >
-                                          完整资料
-                                        </button>
-                                      </>
+                                      排除
+                                    </label>
+                                  </div>
+                                ) : !rule ? (
+                                  <StatusBadge tone="warning">待补规则</StatusBadge>
+                                ) : (
+                                  <div className="actions" style={{ gap: 5 }}>
+                                    <StatusBadge
+                                      tone={rule.excluded ? 'neutral' : rule.pod ? 'info' : 'success'}
+                                      dot={!rule.excluded}
+                                    >
+                                      {rule.excluded ? '已排除' : rule.pod ? '八点半' : '已有规则'}
+                                    </StatusBadge>
+                                    {rule.code !== code && (
+                                      <span className="muted">匹配 {rule.code}</span>
                                     )}
                                   </div>
-                                </td>
-                              </tr>
-                            )
-                          })}
-                      </tbody>
-                    </table>
-                    {!list.length && (
-                      <p className="sorting-empty">
-                        {filtered ? '当前筛选下没有产品或规则' : '暂无 C 组产品和规则'}
-                      </p>
-                    )}
-                  </div>
-                  {pageCount > 1 && (
-                    <div className="actions product-rule-actions product-list-footer">
-                      <button
-                        type="button"
-                        className="secondary"
-                        disabled={!currentPage}
-                        onClick={() => setPage(currentPage - 1)}
-                      >
-                        上一页
-                      </button>
+                                )}
+                              </td>
+                              <td className="is-sticky-right">
+                                <div className="actions product-row-actions">
+                                  {editing ? (
+                                    <>
+                                      <Button
+                                        size="xs"
+                                        variant="primary"
+                                        disabled={
+                                          inlineBusy ||
+                                          (!inlineDraft.excluded &&
+                                            (!inlineDraft.factory || !inlineDraft.craft))
+                                        }
+                                        onClick={() => void saveInlineRule()}
+                                      >
+                                        {inlineBusy ? '保存中…' : '保存'}
+                                      </Button>
+                                      <Button
+                                        size="xs"
+                                        disabled={inlineBusy}
+                                        onClick={() => setInlineDraft(null)}
+                                      >
+                                        取消
+                                      </Button>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Button
+                                        size="xs"
+                                        variant={rule ? 'secondary' : 'primary'}
+                                        disabled={!canMaintain || inlineBusy}
+                                        onClick={() => openInlineEdit(code, rule, factory)}
+                                      >
+                                        {rule ? '改规则' : '配规则'}
+                                      </Button>
+                                      <Button
+                                        size="xs"
+                                        disabled={!canMaintain || inlineBusy}
+                                        onClick={() => onMaintain(rule?.code ?? code)}
+                                      >
+                                        完整资料
+                                      </Button>
+                                    </>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      {!list.length && (
+                        <tr>
+                          <td colSpan={7} style={{ whiteSpace: 'normal', padding: 0 }}>
+                            <EmptyState
+                              kind={filtered ? 'filtered' : 'empty'}
+                              title={filtered ? '当前筛选下没有产品或规则' : '暂无 C 组产品和规则'}
+                              action={
+                                filtered ? (
+                                  <Button
+                                    size="sm"
+                                    onClick={() => {
+                                      setSearch('')
+                                      setFactoryFilter('')
+                                      setCraftFilter('')
+                                      setStatusFilter('')
+                                      setPage(0)
+                                    }}
+                                  >
+                                    清除筛选
+                                  </Button>
+                                ) : undefined
+                              }
+                            />
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                {list.length > 0 && (
+                  <div className="erp-table-foot">
+                    <span>
+                      第 {currentPage * pageSize + 1}–
+                      {Math.min(list.length, (currentPage + 1) * pageSize)} 条 / 共 {list.length} 条
+                    </span>
+                    <div className="erp-table-pager">
+                      <SelectField
+                        size="sm"
+                        aria-label="每页显示条数"
+                        value={String(pageSize)}
+                        onChange={(event) => {
+                          setPageSize(Number(event.target.value))
+                          setPage(0)
+                        }}
+                        options={[25, 50, 100].map((n) => ({
+                          value: String(n),
+                          label: `${n} 条 / 页`,
+                        }))}
+                      />
+                      <Button size="sm" disabled={!currentPage} onClick={() => setPage(currentPage - 1)}>
+                        <ChevronLeft size={14} aria-hidden="true" /> 上一页
+                      </Button>
                       <span>
                         {currentPage + 1} / {pageCount}
                       </span>
-                      <button
-                        type="button"
-                        className="secondary"
+                      <Button
+                        size="sm"
                         disabled={currentPage + 1 >= pageCount}
                         onClick={() => setPage(currentPage + 1)}
                       >
-                        下一页
-                      </button>
+                        下一页 <ChevronRight size={14} aria-hidden="true" />
+                      </Button>
                     </div>
-                  )}
-                </>
-              )
-            )}
-          </>
-        )}
-      </div>
-    </Panel>
+                  </div>
+                )}
+              </>
+            )
+          )}
+        </>
+      )}
+    </section>
   )
 }

@@ -137,7 +137,7 @@
   align-items: center;
 }
 
-.erp-input {
+input.erp-input {
   width: 100%;
   min-width: 0;
   min-height: 32px;
@@ -151,21 +151,21 @@
   transition: border-color var(--erp-duration-fast) var(--erp-ease);
 }
 
-.erp-input--sm {
+input.erp-input.erp-input--sm {
   min-height: 28px;
   padding: 3px 8px;
   font-size: 12px;
 }
 
-.erp-input--has-icon {
-  padding-inline-start: 30px;
+input.erp-input.erp-input--has-icon {
+  padding-inline-start: 28px;
 }
 
-.erp-input--has-clear {
+input.erp-input.erp-input--has-clear {
   padding-inline-end: 26px;
 }
 
-.erp-input--error {
+input.erp-input.erp-input--error {
   border-color: var(--erp-danger-ink);
 }
 

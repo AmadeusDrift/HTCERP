@@ -146,7 +146,15 @@ export function ProductDetailSheet({
       />
 
       {tab === 'overview' && (
-        <div className="stack" style={{ gap: 14 }}>
+        <div className="stack" style={{ gap: 10 }}>
+          <section className="product-sheet-completeness" aria-label="档案完整度检查">
+            {completenessChecks.map((check) => (
+              <StatusBadge key={check.label} tone={check.ok ? 'success' : 'warning'} dot>
+                {check.label}
+                {check.ok ? '已填' : '缺失'}
+              </StatusBadge>
+            ))}
+          </section>
           <section className="product-sheet-card">
             <h3 className="product-sheet-heading">
               <Package size={14} aria-hidden="true" />
