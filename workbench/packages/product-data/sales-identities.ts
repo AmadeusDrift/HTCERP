@@ -5,7 +5,13 @@ import { resolveInheritedU2Seller } from '../weekly-feedback/owner-rules'
 
 const SKU_LINK_BATCH_SIZE = 500
 const SKU_LINK_MAX_CONCURRENCY = 4
-const SKU_LINK_FULL_SCAN_LIMIT = 2000
+const SKU_LINK_FULL_SCAN_LIMIT = 20000
+
+type CachedSellerLinks = {
+  prefixes: ProductLink[]
+  fullExact: Map<string, ProductLink> | null
+}
+export type SalesSellerLinksCache = Map<string, Promise<CachedSellerLinks>>
 
 export type SalesProductIdentity = { code: string; name: string }
 export const isErpSalesProductCode = (code: string) => code.startsWith('ERP:')
@@ -175,70 +181,108 @@ export async function readSalesProductIdentities(
   seller: string,
   skus: readonly string[],
   attributes: ReadonlyMap<string, SalesProductIdentity> = new Map(),
+  sellerLinksCache?: SalesSellerLinksCache,
 ) {
   if (!skus.length) return new Map<string, SalesProductIdentity>()
   const keys = [...new Set(skus.map(normalize))]
 
-  const loadExactLinks = async (
+  const queryExactBatch = async (
     targetSeller: string,
-    lookupKeys: readonly string[],
+    batch: readonly string[],
   ): Promise<ProductLink[]> => {
-    if (!lookupKeys.length) return []
-    if (lookupKeys.length <= SKU_LINK_BATCH_SIZE) {
-      const { results } = await db
-        .prepare(`SELECT l.match_kind AS kind,l.pattern,p.code,p.name
-          FROM product_sales_sku_links l
-          JOIN json_each(?3) k ON k.value=l.pattern
-          JOIN product_sales_products p
-            ON p.seller=l.seller AND p.marketplace=l.marketplace AND p.code=l.product_code
-          WHERE l.seller=?1 AND l.marketplace=?2 AND l.match_kind='sku'`)
-        .bind(targetSeller, marketplace, JSON.stringify(lookupKeys))
-        .all<ProductLink>()
-      return results
-    }
-    // Fast path: when a seller has <= 2,000 exact SKU links, one indexed scan avoids large json_each payloads and multi-batch round-trips.
-    const { results: probe } = await db
+    const { results } = await db
       .prepare(`SELECT l.match_kind AS kind,l.pattern,p.code,p.name
-        FROM product_sales_sku_links l JOIN product_sales_products p
+        FROM product_sales_sku_links l
+        JOIN product_sales_products p
           ON p.seller=l.seller AND p.marketplace=l.marketplace AND p.code=l.product_code
         WHERE l.seller=?1 AND l.marketplace=?2 AND l.match_kind='sku'
-        LIMIT ?3`)
-      .bind(targetSeller, marketplace, SKU_LINK_FULL_SCAN_LIMIT + 1)
+          AND l.pattern IN (SELECT value FROM json_each(?3))`)
+      .bind(targetSeller, marketplace, JSON.stringify(batch))
       .all<ProductLink>()
-    if (probe.length <= SKU_LINK_FULL_SCAN_LIMIT) return probe
+    return results
+  }
 
+  const queryExactBatches = async (
+    targetSeller: string,
+    lookupKeys: readonly string[],
+  ): Promise<Map<string, ProductLink>> => {
+    if (!lookupKeys.length) return new Map()
+    if (lookupKeys.length <= SKU_LINK_BATCH_SIZE) {
+      const rows = await queryExactBatch(targetSeller, lookupKeys)
+      return new Map(rows.map((link) => [link.pattern, link]))
+    }
     const batches: string[][] = []
     for (let offset = 0; offset < lookupKeys.length; offset += SKU_LINK_BATCH_SIZE) {
       batches.push(lookupKeys.slice(offset, offset + SKU_LINK_BATCH_SIZE))
     }
-    const pages = await runWithConcurrency(batches, SKU_LINK_MAX_CONCURRENCY, async (batch) => {
-      const { results } = await db
-        .prepare(`SELECT l.match_kind AS kind,l.pattern,p.code,p.name
-          FROM product_sales_sku_links l
-          JOIN json_each(?3) k ON k.value=l.pattern
-          JOIN product_sales_products p
-            ON p.seller=l.seller AND p.marketplace=l.marketplace AND p.code=l.product_code
-          WHERE l.seller=?1 AND l.marketplace=?2 AND l.match_kind='sku'`)
-        .bind(targetSeller, marketplace, JSON.stringify(batch))
-        .all<ProductLink>()
-      return results
-    })
-    return pages.flat()
+    const pages = await runWithConcurrency(batches, SKU_LINK_MAX_CONCURRENCY, (batch) =>
+      queryExactBatch(targetSeller, batch),
+    )
+    const map = new Map<string, ProductLink>()
+    for (const page of pages) {
+      for (const link of page) map.set(link.pattern, link)
+    }
+    return map
+  }
+
+  const queryPrefixes = async (targetSeller: string) => {
+    const { results } = await db
+      .prepare(`SELECT l.match_kind AS kind,l.pattern,p.code,p.name
+        FROM product_sales_sku_links l JOIN product_sales_products p
+          ON p.seller=l.seller AND p.marketplace=l.marketplace AND p.code=l.product_code
+        WHERE l.seller=?1 AND l.marketplace=?2 AND l.match_kind='prefix'
+        ORDER BY length(l.pattern) DESC,l.pattern`)
+      .bind(targetSeller, marketplace)
+      .all<ProductLink>()
+    return results
   }
 
   const loadLinks = async (targetSeller: string, lookupKeys: readonly string[]) => {
-    const [prefixPage, exactRows] = await Promise.all([
-      db
-        .prepare(`SELECT l.match_kind AS kind,l.pattern,p.code,p.name
-          FROM product_sales_sku_links l JOIN product_sales_products p
-            ON p.seller=l.seller AND p.marketplace=l.marketplace AND p.code=l.product_code
-          WHERE l.seller=?1 AND l.marketplace=?2 AND l.match_kind='prefix'
-          ORDER BY length(l.pattern) DESC,l.pattern`)
-        .bind(targetSeller, marketplace)
-        .all<ProductLink>(),
-      loadExactLinks(targetSeller, lookupKeys),
-    ])
-    return { prefixes: prefixPage.results, exactRows }
+    const cachedPromise = sellerLinksCache?.get(targetSeller)
+    if (cachedPromise) {
+      const cached = await cachedPromise
+      if (cached.fullExact) {
+        return { prefixes: cached.prefixes, exact: cached.fullExact }
+      }
+      return { prefixes: cached.prefixes, exact: await queryExactBatches(targetSeller, lookupKeys) }
+    }
+
+    if (lookupKeys.length <= SKU_LINK_BATCH_SIZE) {
+      const [prefixes, exact] = await Promise.all([
+        queryPrefixes(targetSeller),
+        queryExactBatches(targetSeller, lookupKeys),
+      ])
+      return { prefixes, exact }
+    }
+
+    // Fast path: when a seller has <= 20,000 exact SKU links, one indexed scan avoids
+    // multi-batch round-trips and can be reused across inherited U4 -> U2 lookups.
+    const loadFull = (async (): Promise<CachedSellerLinks> => {
+      const [prefixes, probePage] = await Promise.all([
+        queryPrefixes(targetSeller),
+        db
+          .prepare(`SELECT l.match_kind AS kind,l.pattern,p.code,p.name
+            FROM product_sales_sku_links l JOIN product_sales_products p
+              ON p.seller=l.seller AND p.marketplace=l.marketplace AND p.code=l.product_code
+            WHERE l.seller=?1 AND l.marketplace=?2 AND l.match_kind='sku'
+            LIMIT ?3`)
+          .bind(targetSeller, marketplace, SKU_LINK_FULL_SCAN_LIMIT + 1)
+          .all<ProductLink>(),
+      ])
+      return {
+        prefixes,
+        fullExact:
+          probePage.results.length <= SKU_LINK_FULL_SCAN_LIMIT
+            ? new Map(probePage.results.map((link) => [link.pattern, link]))
+            : null,
+      }
+    })()
+    sellerLinksCache?.set(targetSeller, loadFull)
+    const loaded = await loadFull
+    if (loaded.fullExact) {
+      return { prefixes: loaded.prefixes, exact: loaded.fullExact }
+    }
+    return { prefixes: loaded.prefixes, exact: await queryExactBatches(targetSeller, lookupKeys) }
   }
 
   const [ownLinks, u2Seller] = await Promise.all([
@@ -256,11 +300,11 @@ export async function readSalesProductIdentities(
     : []
   const inheritedLinks = u2Seller
     ? await loadLinks(u2Seller, inheritedKeys)
-    : { prefixes: [] as ProductLink[], exactRows: [] as ProductLink[] }
+    : { prefixes: [] as ProductLink[], exact: new Map<string, ProductLink>() }
 
-  const exact = new Map(ownLinks.exactRows.map((link) => [link.pattern, link]))
+  const exact = ownLinks.exact
   const matchPrefix = buildProductCodeMatcher(ownLinks.prefixes, (link) => link.pattern)
-  const inheritedExact = new Map(inheritedLinks.exactRows.map((link) => [link.pattern, link]))
+  const inheritedExact = inheritedLinks.exact
   const matchInheritedPrefix = buildProductCodeMatcher(inheritedLinks.prefixes, (link) => link.pattern)
   const matched = new Map<string, SalesProductIdentity>()
   for (const sku of skus) {

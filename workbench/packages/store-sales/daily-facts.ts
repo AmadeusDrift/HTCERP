@@ -61,6 +61,35 @@ export type DailySkuFactRow = {
   unknown_cents_lines: number
 }
 
+export type WorkbenchDailyFactRow = {
+  sale_date: string
+  sku: string
+  asin: string | null
+  units: number
+  cancelled_units: number
+  item_cents: number
+  shipping_cents: number
+  discount_cents: number
+  known_cents_sum: number
+  known_cents_units: number
+}
+
+type CompactWorkbenchFactRow = {
+  d: string
+  s: string
+  a: string | null
+  u: number
+  c: number
+  i: number
+  sh: number
+  dc: number
+  ks: number
+  ku: number
+}
+
+const TITLE_LOOKUP_BATCH_SIZE = 500
+const TITLE_LOOKUP_MAX_CONCURRENCY = 4
+
 export function affectedSaleDates(timestamps: readonly string[]) {
   const dates = new Set<string>()
   for (const iso of timestamps) {
@@ -312,4 +341,132 @@ export async function readAllMonthlyRollups(
     .bind(identity.seller, identity.revision, fromDate, toDate)
     .all<DailySkuFactRow>()
   return results
+}
+
+function mapCompactWorkbenchRow(row: CompactWorkbenchFactRow): WorkbenchDailyFactRow {
+  return {
+    sale_date: row.d,
+    sku: row.s,
+    asin: row.a,
+    units: row.u,
+    cancelled_units: row.c,
+    item_cents: row.i,
+    shipping_cents: row.sh,
+    discount_cents: row.dc,
+    known_cents_sum: row.ks,
+    known_cents_units: row.ku,
+  }
+}
+
+/**
+ * Slim daily-facts reader for Performance Workbench:
+ * omits repeated per-day listing titles and unused line-count/tax columns,
+ * cutting multi-week D1 JSON payloads and Worker V8 heap usage by ~4.5x.
+ */
+export async function readWorkbenchDailyFactsRange(
+  db: D1Database,
+  identity: SourceIdentity,
+  dates: readonly string[],
+): Promise<{ facts: WorkbenchDailyFactRow[]; fallbackTitles?: Map<string, string> }> {
+  if (!dates.length) return { facts: [] }
+  const sorted = [...new Set(dates)].sort()
+  const sql = `SELECT sale_date AS d, sku AS s, asin AS a, units AS u, cancelled_units AS c,
+      item_cents AS i, shipping_cents AS sh, discount_cents AS dc,
+      known_cents_sum AS ks, known_cents_units AS ku
+    FROM performance_daily_sku_facts
+    WHERE seller=? AND connection_revision=? AND sale_date>=? AND sale_date<=? AND sku IS NOT NULL
+    ORDER BY sale_date DESC`
+  try {
+    await ensureDailyFacts(db, identity, sorted)
+    const spans = groupContiguousDateRanges(sorted)
+    if (spans.length === 1) {
+      const { results } = await db
+        .prepare(sql)
+        .bind(identity.seller, identity.revision, spans[0].from, spans[0].to)
+        .all<CompactWorkbenchFactRow>()
+      return { facts: results.map(mapCompactWorkbenchRow) }
+    }
+    const pages = await runWithConcurrency(spans, MAX_DATE_QUERY_CONCURRENCY, async (span) => {
+      const { results } = await db
+        .prepare(sql)
+        .bind(identity.seller, identity.revision, span.from, span.to)
+        .all<CompactWorkbenchFactRow>()
+      return results.map(mapCompactWorkbenchRow)
+    })
+    return {
+      facts: pages.flat().sort((a, b) => b.sale_date.localeCompare(a.sale_date)),
+    }
+  } catch (error) {
+    if (isMissingRollupTable(error)) {
+      const rows = (await fallbackDailyFacts(db, identity, sorted)).sort((a, b) =>
+        b.sale_date.localeCompare(a.sale_date),
+      )
+      const facts: WorkbenchDailyFactRow[] = []
+      const fallbackTitles = new Map<string, string>()
+      for (const row of rows) {
+        if (!row.sku) continue
+        if (row.title && !fallbackTitles.has(row.sku)) fallbackTitles.set(row.sku, row.title)
+        facts.push({
+          sale_date: row.sale_date,
+          sku: row.sku,
+          asin: row.asin,
+          units: row.units,
+          cancelled_units: row.cancelled_units,
+          item_cents: row.item_cents,
+          shipping_cents: row.shipping_cents,
+          discount_cents: row.discount_cents,
+          known_cents_sum: row.known_cents_sum,
+          known_cents_units: row.known_cents_units,
+        })
+      }
+      return { facts, fallbackTitles }
+    }
+    throw error
+  }
+}
+
+/**
+ * Fetches latest non-empty Amazon listing titles ONLY for SKUs that still lack
+ * an ERP or sales-identity product name, using the (seller, connection_revision, sku_key, sale_date) index.
+ */
+export async function readFallbackSkuTitles(
+  db: D1Database,
+  identity: SourceIdentity,
+  skus: readonly string[],
+  fromDate: string,
+  toDate: string,
+): Promise<Map<string, string>> {
+  const unique = [...new Set(skus.filter(Boolean))]
+  const titles = new Map<string, string>()
+  if (!unique.length) return titles
+  const batches: string[][] = []
+  for (let offset = 0; offset < unique.length; offset += TITLE_LOOKUP_BATCH_SIZE) {
+    batches.push(unique.slice(offset, offset + TITLE_LOOKUP_BATCH_SIZE))
+  }
+  try {
+    const pages = await runWithConcurrency(batches, TITLE_LOOKUP_MAX_CONCURRENCY, async (batch) => {
+      const { results } = await db
+        .prepare(
+          `SELECT sku, substr(MAX(sale_date || char(31) || title), 12) AS title
+           FROM performance_daily_sku_facts
+           WHERE seller=?1 AND connection_revision=?2
+             AND sku_key IN (SELECT value FROM json_each(?3))
+             AND sale_date>=?4 AND sale_date<=?5
+             AND sku IS NOT NULL AND title <> ''
+           GROUP BY sku`,
+        )
+        .bind(identity.seller, identity.revision, JSON.stringify(batch), fromDate, toDate)
+        .all<{ sku: string; title: string }>()
+      return results
+    })
+    for (const page of pages) {
+      for (const row of page) {
+        if (row.title) titles.set(row.sku, row.title)
+      }
+    }
+  } catch (error) {
+    if (isMissingRollupTable(error)) return titles
+    throw error
+  }
+  return titles
 }

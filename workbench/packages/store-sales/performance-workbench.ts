@@ -24,7 +24,11 @@ import { remotePerformanceIdentity, remotePerformanceState } from '../remote-ama
 import { marketplace } from '../weekly-feedback/model'
 import { type CatalogSnapshotRow, readCatalogSnapshots } from './catalog-snapshots'
 import { dailySalesWindow } from './daily'
-import { type DailySkuFactRow, readDailyFactsRange } from './daily-facts'
+import {
+  readFallbackSkuTitles,
+  readWorkbenchDailyFactsRange,
+  type WorkbenchDailyFactRow,
+} from './daily-facts'
 import { loadSnapshotRollupBySku, type SnapshotCoverageSummary } from './order-cost-snapshots'
 import {
   currentPerformanceSettings,
@@ -765,9 +769,9 @@ export async function buildPerformanceWorkbench(
     const sixMonthsAgo = daysBefore(yesterday, 180)
     const windowStartIso = dailySalesWindow(range.from).start
     const windowEndIso = dailySalesWindow(range.to).end
-    const [facts, snapshots, monthlyFactsRaw, monthlyCosts, settledRaw, snapshotRollup] =
+    const [factsResult, snapshots, monthlyFactsRaw, monthlyCosts, settledRaw, snapshotRollup] =
       await Promise.all([
-        readDailyFactsRange(env.DB, scope.identity, allReadDates),
+        readWorkbenchDailyFactsRange(env.DB, scope.identity, allReadDates),
         readCatalogSnapshots(env.DB, scope.shop, scope.identity.seller),
         env.DB.prepare(
           `SELECT substr(sale_date,1,7) AS month, sku, SUM(units) AS units,
@@ -824,9 +828,9 @@ export async function buildPerformanceWorkbench(
     const settledBySku = new Map(settledRaw.results.map((r) => [r.sku, r]))
 
     // Group facts by SKU and separate active window/14d/snapshot SKUs from pure 6-month historical SKUs
-    const factsBySku = new Map<string, DailySkuFactRow[]>()
+    const factsBySku = new Map<string, WorkbenchDailyFactRow[]>()
     const detailSkus = new Set<string>()
-    for (const f of facts) {
+    for (const f of factsResult.facts) {
       if (!f.sku) continue
       detailSkus.add(f.sku)
       const list = factsBySku.get(f.sku)
@@ -901,6 +905,24 @@ export async function buildPerformanceWorkbench(
       }
     }
 
+    let fallbackTitles = factsResult.fallbackTitles
+    if (!fallbackTitles) {
+      const namelessSkus: string[] = []
+      for (const sku of relevantSkus) {
+        if (!catalogInfo.get(sku)?.name && factsBySku.has(sku)) namelessSkus.push(sku)
+      }
+      fallbackTitles =
+        namelessSkus.length && allReadDates.length
+          ? await readFallbackSkuTitles(
+              env.DB,
+              scope.identity,
+              namelessSkus,
+              allReadDates[0],
+              allReadDates[allReadDates.length - 1],
+            )
+          : new Map()
+    }
+
     for (const sku of relevantSkus) {
       const info: ResolvedProductInfo = catalogInfo.get(sku)!
       const entity = info.entity as WorkbenchEntityKey
@@ -916,7 +938,7 @@ export async function buildPerformanceWorkbench(
       let units7d = 0
       let fulfillmentFeeCentsSum = 0
       let feeSource: WorkbenchSkuRow['fulfillmentFeeSource'] = 'default'
-      let latestTitle = ''
+      const latestTitle = fallbackTitles.get(sku) ?? ''
       let latestAsin: string | null = snap?.asin ?? null
       const dayUnitsMap = new Map<string, number>()
 
@@ -942,7 +964,6 @@ export async function buildPerformanceWorkbench(
       let allSoldDaysHaveCost = true
 
       for (const f of skuFacts) {
-        if (!latestTitle && f.title) latestTitle = f.title
         if (!latestAsin && f.asin) latestAsin = f.asin
         if (trailing14Set.has(f.sale_date)) units14d += f.units
         if (trailing7Set.has(f.sale_date)) {

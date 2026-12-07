@@ -4,7 +4,7 @@ import type { DailySalesGroups, DailySalesTeam } from './daily'
 
 const OWNER_LOOKUP_BATCH_SIZE = 500
 const OWNER_LOOKUP_MAX_CONCURRENCY = 4
-const OWNER_FULL_SCAN_LIMIT = 2000
+const OWNER_FULL_SCAN_LIMIT = 10000
 
 type LoadedOwnerRule = Awaited<ReturnType<typeof feedbackOwnerRules>>[number]
 
@@ -120,16 +120,16 @@ export async function salesSkuOwners(db: D1Database, seller: string, skus: reado
     if (unique.length <= OWNER_LOOKUP_BATCH_SIZE) {
       const { results } = await db
         .prepare(`SELECT o.sku,a.id,o.source FROM weekly_feedback_owners o
-          JOIN json_each(?3) k ON k.value=o.sku
           JOIN accounts a ON a.id=o.account_id
-          WHERE o.seller=?1 AND o.marketplace=?2 AND a.active=1 AND a.role IN ('operator','admin')`)
+          WHERE o.seller=?1 AND o.marketplace=?2 AND o.sku IN (SELECT value FROM json_each(?3))
+            AND a.active=1 AND a.role IN ('operator','admin')`)
         .bind(seller, marketplace, JSON.stringify(unique))
         .all<{ sku: string; id: string; source: string }>()
       for (const row of results) assignments.set(row.sku, row)
       return assignments
     }
 
-    // Fast path: when a seller has <= 2,000 saved owners, one indexed scan avoids dozens of batched D1 round-trips.
+    // Fast path: when a seller has <= 10,000 saved owners, one indexed scan avoids dozens of batched D1 round-trips.
     const { results: probe } = await db
       .prepare(`SELECT o.sku,a.id,o.source FROM weekly_feedback_owners o
         JOIN accounts a ON a.id=o.account_id
@@ -149,9 +149,9 @@ export async function salesSkuOwners(db: D1Database, seller: string, skus: reado
     const pages = await runWithConcurrency(batches, OWNER_LOOKUP_MAX_CONCURRENCY, (batch) =>
       db
         .prepare(`SELECT o.sku,a.id,o.source FROM weekly_feedback_owners o
-          JOIN json_each(?3) k ON k.value=o.sku
           JOIN accounts a ON a.id=o.account_id
-          WHERE o.seller=?1 AND o.marketplace=?2 AND a.active=1 AND a.role IN ('operator','admin')`)
+          WHERE o.seller=?1 AND o.marketplace=?2 AND o.sku IN (SELECT value FROM json_each(?3))
+            AND a.active=1 AND a.role IN ('operator','admin')`)
         .bind(seller, marketplace, JSON.stringify(batch))
         .all<{ sku: string; id: string; source: string }>(),
     )

@@ -91,7 +91,13 @@ app.use('/api/*', (c, next) => {
     return next()
   if (/^\/api\/order-sorting\/(config|preview|run|pack\/manual-import)$/.test(c.req.path))
     return sortingLimit(c, next)
-  if (c.req.path === '/api/order-sorting/product-data/batch-items') return dispatchLimit(c, next)
+  if (
+    c.req.path === '/api/order-sorting/product-data/batch-items' ||
+    c.req.path === '/api/order-sorting/product-data/sku-identities/batch' ||
+    c.req.path === '/api/order-sorting/product-data/team-prefixes/batch' ||
+    c.req.path === '/api/order-sorting/fulfillment-rules/batch'
+  )
+    return dispatchLimit(c, next)
   if (/^\/api\/order-sorting\/pack\/days\/[^/]+\/dispatch(?:\/skip)?$/.test(c.req.path))
     return dispatchLimit(c, next)
   if (/^\/api\/inventory-device\/pack-orders\/(?:import|[a-f\d-]{36}\/labels)$/.test(c.req.path))
@@ -193,6 +199,9 @@ app.onError((e, c) => {
         : e instanceof HTTPException
           ? new PublicError('REQUEST_FAILED', e.message, e.status)
           : new PublicError('INTERNAL', '工作台暂时无法完成操作。', 500)
+  if (!(e instanceof PublicError) && !(e instanceof SyntaxError) && !(e instanceof HTTPException)) {
+    console.error('[api-error]', c.var.requestId, c.req.method, c.req.path, e)
+  }
   return Response.json(
     {
       code: err.code,

@@ -6,7 +6,11 @@ import { dailySalesSkuTeam, skuIsJimei } from '../store-sales/daily'
 import { type ProductFactory, resolvedProductFactory } from './factory'
 import { productIdForCode, readStructuredAttributeRowsAtRevision } from './master-store'
 import { productWeightColumn } from './measurements'
-import { buildProductCodeMatcher, readSalesProductIdentities } from './sales-identities'
+import {
+  buildProductCodeMatcher,
+  readSalesProductIdentities,
+  type SalesSellerLinksCache,
+} from './sales-identities'
 import { isCGroupProduct } from './sku'
 import {
   individualSalesOperator,
@@ -59,6 +63,7 @@ export type SharedProductCatalogContext = {
   matchCOwner: (sku: string) => string | undefined
   teamByAccount: Map<string, ProductTeam>
   accountNames: Map<string, string>
+  sellerLinksCache?: SalesSellerLinksCache
 }
 
 const cellText = (value: Cell | undefined): string =>
@@ -365,6 +370,7 @@ export async function preloadSharedProductCatalogContext(
     matchCOwner: buildCOwnerMatcher(cOwners),
     teamByAccount,
     accountNames,
+    sellerLinksCache: new Map(),
   }
 }
 
@@ -405,7 +411,13 @@ export async function resolveProductCatalogInfo(
       // Ignore conflicting attribute row
     }
   }
-  const identities = await readSalesProductIdentities(db, seller, uniqueSkus, salesAttr)
+  const identities = await readSalesProductIdentities(
+    db,
+    seller,
+    uniqueSkus,
+    salesAttr,
+    ctx.sellerLinksCache,
+  )
 
   for (const sku of uniqueSkus) {
     const upper = sku.toUpperCase()
@@ -602,7 +614,7 @@ export async function resolveWorkbenchProductCatalog(
     ? [...uniqueDetailSkus, ...identityNeededEntitySkus.map((item) => item.sku)]
     : uniqueDetailSkus
   const identities = identityQuerySkus.length
-    ? await readSalesProductIdentities(db, seller, identityQuerySkus, salesAttr)
+    ? await readSalesProductIdentities(db, seller, identityQuerySkus, salesAttr, ctx.sellerLinksCache)
     : new Map<string, { code: string; name: string }>()
 
   for (const item of identityNeededEntitySkus) {

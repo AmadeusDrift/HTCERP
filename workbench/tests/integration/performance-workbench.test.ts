@@ -2,16 +2,22 @@ import { expect, it } from 'vitest'
 import { OrderSorting } from '../../packages/order-sorting/service'
 import { productWeightColumn } from '../../packages/product-data/measurements'
 import {
+  preloadSharedProductCatalogContext,
   resolveProductCatalogInfo,
   resolveWorkbenchProductCatalog,
 } from '../../packages/product-data/records'
 import { deriveSeriesKey } from '../../packages/product-data/sales-gaps'
+import { readSalesProductIdentities } from '../../packages/product-data/sales-identities'
 import { objectKey as remoteJobObjectKey } from '../../packages/remote-amazon/archive'
 import {
   ingestCatalogSnapshotsFromR2,
   normalizeAmazonOpenDate,
   syncLatestCatalogSnapshotFromRuns,
 } from '../../packages/store-sales/catalog-snapshots'
+import {
+  readFallbackSkuTitles,
+  readWorkbenchDailyFactsRange,
+} from '../../packages/store-sales/daily-facts'
 import { savePerformanceFacts } from '../../packages/store-sales/facts'
 import {
   currentPerformanceSettings,
@@ -1106,6 +1112,157 @@ it('batches D1 lookups safely above 2,000 rows and keeps split entity resolution
     for (const sku of testSkus) {
       expect(split.entities.get(sku)).toBe(full.get(sku)?.entity)
     }
+  } finally {
+    db.close()
+  }
+})
+
+it('uses indexed IN-subquery plans (no json_each cartesian scan), reuses U2 link cache on U4, and resolves latest fallback titles cleanly', async () => {
+  const { db, env } = investigationFixture()
+  try {
+    const u2Seller = 'SELLER_U2_PERF'
+    const u4Seller = 'SELLER_U4_PERF'
+    const nowIso = '2026-12-06T12:00:00.000Z'
+
+    // Configure U2 and U4 registrations so U4 inherits U2 sales identities
+    db.prepare('INSERT INTO title_audit_store(singleton,seller,enabled) VALUES(1,?,1)').run(u2Seller)
+    db.prepare(
+      `INSERT INTO remote_amazon_devices(id,shop,token_hash,seller,marketplace,name,last_seen)
+       VALUES('dev-u4','U4','tok-hash',?,'ATVPDKIKX0DER','U4-PC',1)`,
+    ).run(u4Seller)
+    db.prepare(
+      `INSERT INTO product_sales_products(seller,marketplace,code,name,revision,edit_token)
+       VALUES(?,'ATVPDKIKX0DER','HUC.CANVAS','三联内框帆布画1624',1,'tok')`,
+    ).run(u2Seller)
+    db.exec('BEGIN')
+    const insLink = db.prepare(
+      `INSERT INTO product_sales_sku_links(seller,marketplace,match_kind,pattern,product_code)
+       VALUES(?,'ATVPDKIKX0DER','sku',?,'HUC.CANVAS')`,
+    )
+    for (let i = 0; i < 600; i++) {
+      insLink.run(u2Seller, `HUC.CANVAS-${String(i).padStart(4, '0')}`)
+    }
+    db.exec('COMMIT')
+
+    // 1. Verify SQLite query plans use PK/index + LIST SUBQUERY instead of scanning json_each in an inner loop
+    const checkPlan = (sql: string, params: Array<string | number>) => {
+      const rows = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as Array<{ detail: string }>
+      const joined = rows.map((r) => r.detail).join(' | ')
+      expect(joined).toContain('LIST SUBQUERY')
+      expect(joined).not.toContain('SCAN k VIRTUAL TABLE')
+      return joined
+    }
+    const skuJson = JSON.stringify(['HUC.CANVAS-0001', 'HUC.CANVAS-0002'])
+    const linkPlan = checkPlan(
+      `SELECT l.match_kind AS kind,l.pattern,p.code,p.name
+       FROM product_sales_sku_links l
+       JOIN product_sales_products p
+         ON p.seller=l.seller AND p.marketplace=l.marketplace AND p.code=l.product_code
+       WHERE l.seller=?1 AND l.marketplace=?2 AND l.match_kind='sku'
+         AND l.pattern IN (SELECT value FROM json_each(?3))`,
+      [u2Seller, 'ATVPDKIKX0DER', skuJson],
+    )
+    expect(linkPlan).toContain('product_sales_sku_links')
+
+    const ownerPlan = checkPlan(
+      `SELECT o.sku,o.account_id,o.source FROM weekly_feedback_owners o
+       WHERE o.seller=?1 AND o.marketplace=?2 AND o.sku IN (SELECT value FROM json_each(?3))`,
+      [u2Seller, 'ATVPDKIKX0DER', skuJson],
+    )
+    expect(ownerPlan).toContain('weekly_feedback_owners')
+
+    const titlePlan = checkPlan(
+      `SELECT sku, substr(MAX(sale_date || char(31) || title), 12) AS title
+       FROM performance_daily_sku_facts
+       WHERE seller=?1 AND connection_revision=?2
+         AND sku_key IN (SELECT value FROM json_each(?3))
+         AND sale_date>=?4 AND sale_date<=?5
+         AND sku IS NOT NULL AND title <> ''
+       GROUP BY sku`,
+      [u2Seller, 'rev-1', skuJson, '2026-12-01', '2026-12-06'],
+    )
+    expect(titlePlan).toContain('performance_daily_sku_facts_sku')
+
+    // 2. Verify SharedProductCatalogContext reuses loaded U2 links when U4 inherits U2
+    const sharedCtx = await preloadSharedProductCatalogContext(env.DB)
+    let u2LinkQueries = 0
+    const origPrepare = env.DB.prepare.bind(env.DB)
+    const countingDb = {
+      ...env.DB,
+      prepare: (sql: string) => {
+        const stmt = origPrepare(sql)
+        const wrap = (
+          s: ReturnType<typeof origPrepare>,
+          args: unknown[] = [],
+        ): ReturnType<typeof origPrepare> =>
+          ({
+            ...s,
+            bind: (...nextArgs: unknown[]) => wrap(s.bind(...nextArgs), nextArgs),
+            all: async () => {
+              if (sql.includes('product_sales_sku_links') && args[0] === u2Seller) u2LinkQueries++
+              return s.all()
+            },
+            first: async (col?: string) => (col ? s.first(col) : s.first()),
+            run: async () => s.run(),
+          }) as unknown as ReturnType<typeof origPrepare>
+        return wrap(stmt)
+      },
+    } as unknown as D1Database
+
+    const u2Skus = Array.from({ length: 550 }, (_, i) => `HUC.CANVAS-${String(i).padStart(4, '0')}`)
+    const u2Ids = await readSalesProductIdentities(
+      countingDb,
+      u2Seller,
+      u2Skus,
+      new Map(),
+      sharedCtx.sellerLinksCache,
+    )
+    expect(u2Ids.get('HUC.CANVAS-0001')?.name).toBe('三联内框帆布画1624')
+    const queriesAfterU2 = u2LinkQueries
+    expect(queriesAfterU2).toBe(2) // 1 prefix scan + 1 full exact scan
+
+    const u4Ids = await readSalesProductIdentities(
+      countingDb,
+      u4Seller,
+      ['H4C.CANVAS-0001', 'H4C.CANVAS-0002'],
+      new Map(),
+      sharedCtx.sellerLinksCache,
+    )
+    expect(u4Ids.get('H4C.CANVAS-0001')?.name).toBe('三联内框帆布画1624')
+    // U4 inherited lookup must reuse the cached U2 links with 0 extra U2 queries
+    expect(u2LinkQueries).toBe(queriesAfterU2)
+
+    // 3. Verify slim daily facts + fallback title lookup returns the latest non-empty UTF-8 title
+    db.prepare(
+      `INSERT INTO performance_daily_rollup_dates(seller,connection_revision,sale_date,line_count,updated_at)
+       VALUES(?,'rev-1','2026-12-05',2,?),(?,'rev-1','2026-12-06',2,?)`,
+    ).run(u2Seller, nowIso, u2Seller, nowIso)
+    db.prepare(
+      `INSERT INTO performance_daily_sku_facts(
+        seller,connection_revision,sale_date,sku_key,sku,asin,title,
+        units,cancelled_units,line_count,item_cents,shipping_cents,discount_cents,tax_cents,
+        known_cents_sum,known_cents_units,known_cents_lines,unknown_cents_units,unknown_cents_lines,updated_at
+       ) VALUES
+       (?,'rev-1','2026-12-05','HUC.RAW-01','HUC.RAW-01','B0RAW1','旧标题 Old Title',2,0,1,1000,0,0,0,1000,2,1,0,0,?),
+       (?,'rev-1','2026-12-06','HUC.RAW-01','HUC.RAW-01','B0RAW1','最新中文标题 New Title',3,0,1,1500,0,0,0,1500,3,1,0,0,?),
+       (?,'rev-1','2026-12-06','HUC.RAW-02','HUC.RAW-02','B0RAW2','',1,0,1,500,0,0,0,500,1,1,0,0,?)`,
+    ).run(u2Seller, nowIso, u2Seller, nowIso, u2Seller, nowIso)
+
+    const slim = await readWorkbenchDailyFactsRange(env.DB, { seller: u2Seller, revision: 'rev-1' }, [
+      '2026-12-05',
+      '2026-12-06',
+    ])
+    expect(slim.facts.length).toBe(3)
+    expect(slim.facts[0].sale_date).toBe('2026-12-06')
+    const fallbackTitles = await readFallbackSkuTitles(
+      env.DB,
+      { seller: u2Seller, revision: 'rev-1' },
+      ['HUC.RAW-01', 'HUC.RAW-02'],
+      '2026-12-05',
+      '2026-12-06',
+    )
+    expect(fallbackTitles.get('HUC.RAW-01')).toBe('最新中文标题 New Title')
+    expect(fallbackTitles.has('HUC.RAW-02')).toBe(false)
   } finally {
     db.close()
   }

@@ -44,8 +44,7 @@ async function ownersFor(db: D1Database, seller: string, skus: string[]) {
     batches.map((batch) =>
       db
         .prepare(`SELECT o.sku,o.account_id,o.source FROM weekly_feedback_owners o
-          JOIN json_each(?3) k ON k.value=o.sku
-          WHERE o.seller=?1 AND o.marketplace=?2`)
+          WHERE o.seller=?1 AND o.marketplace=?2 AND o.sku IN (SELECT value FROM json_each(?3))`)
         .bind(seller, marketplace, JSON.stringify(batch))
         .all<{ sku: string; account_id: string; source: string }>(),
     ),
