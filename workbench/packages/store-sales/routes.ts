@@ -1038,18 +1038,27 @@ storeSalesRoutes.post('/performance/sync', async (c) => {
   const u4Job = await scheduleRemotePerformance(c.env.DB).catch(() => null)
   const u2Scope = await sourceConnection(c.env).catch(() => null)
   const u4Scope = await remotePerformanceIdentity(c.env.DB).catch(() => null)
-  const [u2Cat, u4Cat] = await Promise.all([
-    u2Scope
-      ? syncLatestCatalogSnapshotFromRuns(c.env.DB, c.env.ARCHIVE, 'U2', u2Scope.identity.seller).catch(
-          () => null,
-        )
-      : Promise.resolve(null),
-    u4Scope
-      ? syncLatestCatalogSnapshotFromRuns(c.env.DB, c.env.ARCHIVE, 'U4', u4Scope.seller).catch(
-          () => null,
-        )
-      : Promise.resolve(null),
-  ])
+  const u4Cat = u4Scope
+    ? await syncLatestCatalogSnapshotFromRuns(c.env.DB, c.env.ARCHIVE, 'U4', u4Scope.seller).catch(
+        () => null,
+      )
+    : null
+  // U2 catalog TSVs are 100-300+ MB; run in background when executionCtx is available so
+  // POST /performance/sync responds immediately without risking request timeouts.
+  let u2Cat: Awaited<ReturnType<typeof syncLatestCatalogSnapshotFromRuns>> | null = null
+  if (u2Scope) {
+    const task = syncLatestCatalogSnapshotFromRuns(
+      c.env.DB,
+      c.env.ARCHIVE,
+      'U2',
+      u2Scope.identity.seller,
+    ).catch(() => null)
+    try {
+      c.executionCtx.waitUntil(task)
+    } catch {
+      u2Cat = await task
+    }
+  }
   return c.json(
     {
       u2: u2Run ? { id: u2Run.id, status: u2Run.status } : null,

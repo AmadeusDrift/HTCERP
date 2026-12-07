@@ -417,7 +417,7 @@ it('computes C-group and Jimei separately with 6.7 FX, weekly FBA fees, and Opti
   }
 })
 
-it('syncs catalog snapshots from COMPLETE runs and U4 remote jobs, and computes avgPrice/profit over settled units only', async () => {
+it('syncs catalog snapshots from COMPLETE runs and U4 remote jobs, and fills unpriced pending orders with SKU price', async () => {
   const { db, env } = investigationFixture()
   try {
     const seller = 'SELLER_U4_ALIGN'
@@ -549,14 +549,16 @@ it('syncs catalog snapshots from COMPLETE runs and U4 remote jobs, and computes 
       range: 'yesterday',
       now: new Date('2026-12-05T18:00:00.000Z'),
     })
-    // Free-shipping SHIPPED $20 recovered; avgPrice is $20 / 2 settled units = $10 (not $20 / 4 = $5!)
+    // Free-shipping SHIPPED $20 recovered; 2 pending units filled in at the SKU's $10 settled price -> $40 total.
     expect(wb.totals.units).toBe(4)
-    expect(wb.totals.salesUsd).toBe(20)
+    expect(wb.totals.salesUsd).toBe(40)
     expect(wb.totals.avgPriceUsd).toBe(10)
     expect(wb.entities.c.avgPriceUsd).toBe(10)
     expect(wb.productGroups[0]?.avgPriceUsd).toBe(10)
-    // Profit calculated on 2 settled units: ($20 * 0.85 - $0.50 * 2) * 6.7 - (10 + 2) * 2 = 16 * 6.7 - 24 = 83.20
-    expect(wb.skuRows[0]?.grossProfitCny).toBeCloseTo(83.2, 2)
+    // dailyTrend must match totals.salesUsd strictly
+    expect(wb.dailyTrend.reduce((sum, d) => sum + d.totalSalesUsd, 0)).toBe(40)
+    // Profit calculated on all 4 priced units: ($40 * 0.85 - $0.50 * 4) * 6.7 - (10 + 2) * 4 = 32 * 6.7 - 48 = 166.40
+    expect(wb.skuRows[0]?.grossProfitCny).toBeCloseTo(166.4, 2)
     expect(wb.skuRows[0]?.sellableQty).toBe(18)
     expect(wb.skuRows[0]?.firstListedAt).toBe('2026-11-29T16:00:00.000Z')
   } finally {
@@ -1263,6 +1265,223 @@ it('uses indexed IN-subquery plans (no json_each cartesian scan), reuses U2 link
     )
     expect(fallbackTitles.get('HUC.RAW-01')).toBe('最新中文标题 New Title')
     expect(fallbackTitles.has('HUC.RAW-02')).toBe(false)
+  } finally {
+    db.close()
+  }
+})
+
+it('fills pure-PENDING orders from catalog price or historical settled avg, skips cancelled units, and filters U2 streaming catalog ingest', async () => {
+  const { db, env } = investigationFixture()
+  try {
+    const seller = 'SELLER_PENDING_PRICE'
+    const revision = 'remote-amazon:U4:ATVPDKIKX0DER'
+    const now = Date.now()
+    const nowIso = '2026-12-06T12:00:00.000Z'
+
+    await env.DB.prepare(
+      "INSERT INTO captainbi_connection(singleton,nonce,ciphertext) VALUES(1,'fix','fix')",
+    ).run()
+    await env.DB.prepare(
+      `INSERT INTO captainbi_stores(revision,id,seller,site_id,title,country,currency,active,channel_hash,channel_nonce,channel_ciphertext,discovery_attempt)
+       VALUES('fix',6535,?,1,'U4','US','USD',1,'h','n','c',1)`,
+    )
+      .bind(seller)
+      .run()
+
+    // 3 SKUs:
+    // 1. HUC.CAT-001: has catalog snapshot price ($2.50), all orders yesterday are PENDING + 1 CANCELLED
+    // 2. HUC.HIST-001: NO catalog snapshot, has mature free-shipping order 10 days ago ($4.00/unit), yesterday is PENDING
+    // 3. HUC.DEAD-001: zero stock and not in relevantSkuKeys -> filtered out by streaming ingest
+    await env.DB.prepare(
+      "INSERT INTO order_sorting_assets VALUES('a','attrs.xlsx','attributes','h1','h1',?),('t','tpl.xlsx','template','h2','h2',?)",
+    )
+      .bind(now, now)
+      .run()
+    await env.DB.prepare('INSERT INTO order_sorting_config VALUES(1,1,?,?,?,?)')
+      .bind(
+        JSON.stringify([
+          ['HUC-SS', '家宇', 'HUC.CAT', 'HUC.CAT-001', '目录价商品', null, '纯棉', 18, null, null, null],
+          [
+            'HUC-SS',
+            '家宇',
+            'HUC.HIST',
+            'HUC.HIST-001',
+            '历史价商品',
+            null,
+            '纯棉',
+            18,
+            null,
+            null,
+            null,
+          ],
+        ]),
+        'a',
+        't',
+        now,
+      )
+      .run()
+
+    const invTsv = [
+      'sku\tasin\tfnsku\tstore\tafn-fulfillable-quantity\tafn-reserved-quantity\tafn-inbound-working-quantity\tafn-inbound-shipped-quantity\tafn-inbound-receiving-quantity\tafn-total-quantity\tyour-price',
+      'HUC.CAT-001\tB0CAT001\tX001CAT\tLow-Cost Store\t12\t1\t0\t0\t0\t13\t2.50',
+      'HUC.LIVE-001\tB0LIVE01\tX001LIVE\tLow-Cost Store\t5\t0\t0\t0\t0\t5\t3.00',
+      'HUC.DEAD-001\tB0DEAD01\tX001DEAD\tLow-Cost Store\t0\t0\t0\t0\t0\t0\t9.99',
+    ].join('\n')
+    const listTsv = [
+      'seller-sku\tasin1\tstatus\topen-date',
+      'HUC.CAT-001\tB0CAT001\tActive\t2026-11-20 08:00:00 PST',
+      'HUC.DEAD-001\tB0DEAD01\tInactive\t2026-10-01 08:00:00 PST',
+    ].join('\n')
+    await env.ARCHIVE.put('test/inv-stream.tsv', invTsv)
+    await env.ARCHIVE.put('test/list-stream.tsv', listTsv)
+
+    const ingest = await ingestCatalogSnapshotsFromR2(env.DB, env.ARCHIVE, {
+      shop: 'U4',
+      seller,
+      runId: 'run-stream-1',
+      inventoryKey: 'test/inv-stream.tsv',
+      listingsKey: 'test/list-stream.tsv',
+      nowIso,
+      relevantSkuKeys: new Set(['HUC.CAT-001']),
+    })
+    // Keeps HUC.CAT-001 (relevant) and HUC.LIVE-001 (in-stock), skips HUC.DEAD-001 (irrelevant + zero stock)
+    expect(ingest.upserted).toBe(2)
+    const snapRows = await env.DB.prepare(
+      'SELECT sku_key, price_cents, first_listed_at FROM performance_sku_catalog_snapshots WHERE shop=? AND seller=? ORDER BY sku_key',
+    )
+      .bind('U4', seller)
+      .all<{ sku_key: string; price_cents: number | null; first_listed_at: string | null }>()
+    expect(snapRows.results.map((r) => r.sku_key)).toEqual(['HUC.CAT-001', 'HUC.LIVE-001'])
+    expect(snapRows.results[0]?.price_cents).toBe(250)
+    expect(snapRows.results[0]?.first_listed_at).toBe('2026-11-20T16:00:00.000Z')
+
+    await savePerformanceFacts(
+      env.DB,
+      { seller, revision },
+      [
+        // Mature free-shipping shipped order 10 days ago for HUC.HIST-001: 3 units @ $4.00 = $12.00 (knownCents=null)
+        {
+          orderId: 'O-HIST-1',
+          itemId: 'I-HIST-1',
+          purchasedAt: '2026-11-25T18:00:00.000Z',
+          updatedAt: '2026-11-26T18:00:00.000Z',
+          sku: 'HUC.HIST-001',
+          asin: 'B0HIST01',
+          title: 'Hist Item',
+          quantity: 3,
+          status: 'SHIPPED',
+          cancelled: false,
+          itemCents: 1200,
+          shippingCents: null,
+          discountCents: 0,
+          taxCents: null,
+          knownCents: null,
+          rawJson: '{}',
+        },
+        // Yesterday (2026-12-06): 4 PENDING + 1 CANCELLED for HUC.CAT-001 (catalog price $2.50 -> $10.00, cancelled excluded)
+        {
+          orderId: 'O-CAT-PEND',
+          itemId: 'I-CAT-1',
+          purchasedAt: '2026-12-06T18:00:00.000Z',
+          updatedAt: '2026-12-06T18:05:00.000Z',
+          sku: 'HUC.CAT-001',
+          asin: 'B0CAT001',
+          title: 'Cat Item',
+          quantity: 4,
+          status: 'PENDING',
+          cancelled: false,
+          itemCents: null,
+          shippingCents: null,
+          discountCents: null,
+          taxCents: null,
+          knownCents: null,
+          rawJson: '{}',
+        },
+        {
+          orderId: 'O-CAT-CANC',
+          itemId: 'I-CAT-2',
+          purchasedAt: '2026-12-06T19:00:00.000Z',
+          updatedAt: '2026-12-06T19:05:00.000Z',
+          sku: 'HUC.CAT-001',
+          asin: 'B0CAT001',
+          title: 'Cat Item',
+          quantity: 1,
+          status: 'CANCELLED',
+          cancelled: true,
+          itemCents: null,
+          shippingCents: null,
+          discountCents: null,
+          taxCents: null,
+          knownCents: null,
+          rawJson: '{}',
+        },
+        // Yesterday (2026-12-06): 2 PENDING for HUC.HIST-001 (no snapshot -> falls back to mature $4.00/unit -> $8.00)
+        {
+          orderId: 'O-HIST-PEND',
+          itemId: 'I-HIST-2',
+          purchasedAt: '2026-12-06T20:00:00.000Z',
+          updatedAt: '2026-12-06T20:05:00.000Z',
+          sku: 'HUC.HIST-001',
+          asin: 'B0HIST01',
+          title: 'Hist Item',
+          quantity: 2,
+          status: 'PENDING',
+          cancelled: false,
+          itemCents: null,
+          shippingCents: null,
+          discountCents: null,
+          taxCents: null,
+          knownCents: null,
+          rawJson: '{}',
+        },
+        // 2026-12-05: 2 SHIPPED @ $2.50 for HUC.CAT-001 (for multi-day trend reconciliation check)
+        {
+          orderId: 'O-CAT-SHIP',
+          itemId: 'I-CAT-3',
+          purchasedAt: '2026-12-05T18:00:00.000Z',
+          updatedAt: '2026-12-05T20:00:00.000Z',
+          sku: 'HUC.CAT-001',
+          asin: 'B0CAT001',
+          title: 'Cat Item',
+          quantity: 2,
+          status: 'SHIPPED',
+          cancelled: false,
+          itemCents: 500,
+          shippingCents: 0,
+          discountCents: 0,
+          taxCents: 0,
+          knownCents: 500,
+          rawJson: '{}',
+        },
+      ],
+      nowIso,
+    )
+
+    // Yesterday (2026-12-06) only: HUC.CAT-001 = 4 * $2.50 = $10, HUC.HIST-001 = 2 * $4.00 = $8 => $18 total
+    const wbYesterday = await buildPerformanceWorkbench(env, {
+      shop: 'U4',
+      entity: 'all',
+      range: 'yesterday',
+      now: new Date('2026-12-07T18:00:00.000Z'),
+    })
+    expect(wbYesterday.totals.salesUsd).toBe(18)
+    expect(wbYesterday.dailyTrend.reduce((sum, d) => sum + d.totalSalesUsd, 0)).toBe(18)
+    const catRow = wbYesterday.skuRows.find((r) => r.sku === 'HUC.CAT-001')
+    const histRow = wbYesterday.skuRows.find((r) => r.sku === 'HUC.HIST-001')
+    expect(catRow?.salesUsd).toBe(10)
+    expect(catRow?.avgPriceUsd).toBe(2.5)
+    expect(histRow?.salesUsd).toBe(8)
+    expect(histRow?.avgPriceUsd).toBe(4)
+
+    // 7d window (2026-11-30..2026-12-06): adds $5 shipped on 12-05 => $23 total, dailyTrend must match strictly
+    const wb7d = await buildPerformanceWorkbench(env, {
+      shop: 'U4',
+      entity: 'all',
+      range: '7d',
+      now: new Date('2026-12-07T18:00:00.000Z'),
+    })
+    expect(wb7d.totals.salesUsd).toBe(23)
+    expect(wb7d.dailyTrend.reduce((sum, d) => sum + d.totalSalesUsd, 0)).toBe(23)
   } finally {
     db.close()
   }

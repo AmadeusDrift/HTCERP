@@ -769,19 +769,45 @@ export async function buildPerformanceWorkbench(
     const sixMonthsAgo = daysBefore(yesterday, 180)
     const windowStartIso = dailySalesWindow(range.from).start
     const windowEndIso = dailySalesWindow(range.to).end
+    const matureCutoff = daysBefore(yesterday, 5)
     const [factsResult, snapshots, monthlyFactsRaw, monthlyCosts, settledRaw, snapshotRollup] =
       await Promise.all([
         readWorkbenchDailyFactsRange(env.DB, scope.identity, allReadDates),
         readCatalogSnapshots(env.DB, scope.shop, scope.identity.seller),
         env.DB.prepare(
-          `SELECT substr(sale_date,1,7) AS month, sku, SUM(units) AS units,
-           SUM(MAX(known_cents_sum, MAX(0, item_cents + shipping_cents - discount_cents))) AS settled_cents_sum
+          `SELECT substr(sale_date,1,7) AS month, sku,
+           SUM(units) AS units,
+           SUM(cancelled_units) AS cancelled_units,
+           SUM(MAX(known_cents_sum, MAX(0, item_cents + shipping_cents - discount_cents))) AS settled_cents_sum,
+           SUM(known_cents_sum) AS known_cents_sum,
+           SUM(known_cents_units) AS known_cents_units,
+           SUM(unknown_cents_units) AS unknown_cents_units,
+           SUM(CASE WHEN sale_date<=? THEN MAX(known_cents_sum, MAX(0, item_cents + shipping_cents - discount_cents)) ELSE 0 END) AS mature_settled_cents,
+           SUM(CASE WHEN sale_date<=? THEN MAX(0, units - cancelled_units) ELSE 0 END) AS mature_active_units
          FROM performance_daily_sku_facts
          WHERE seller=? AND connection_revision=? AND sale_date>=? AND sale_date<=? AND sku IS NOT NULL
          GROUP BY substr(sale_date,1,7), sku`,
         )
-          .bind(scope.identity.seller, scope.identity.revision, sixMonthsAgo, yesterday)
-          .all<{ month: string; sku: string; units: number; settled_cents_sum: number }>(),
+          .bind(
+            matureCutoff,
+            matureCutoff,
+            scope.identity.seller,
+            scope.identity.revision,
+            sixMonthsAgo,
+            yesterday,
+          )
+          .all<{
+            month: string
+            sku: string
+            units: number
+            cancelled_units: number
+            settled_cents_sum: number
+            known_cents_sum: number
+            known_cents_units: number
+            unknown_cents_units: number
+            mature_settled_cents: number
+            mature_active_units: number
+          }>(),
         loadLatestMonthlyCosts(env.DB, scope.identity.seller, scope.shop, windowMonths),
         Promise.resolve()
           .then(() =>
@@ -794,7 +820,7 @@ export async function buildPerformanceWorkbench(
                END) AS settled_cents,
                SUM(CASE WHEN known_cents IS NOT NULL OR item_cents IS NOT NULL THEN quantity ELSE 0 END) AS settled_units
              FROM performance_order_lines
-             WHERE seller=? AND connection_revision=? AND purchased_at>=? AND purchased_at<? AND sku IS NOT NULL
+             WHERE seller=? AND connection_revision=? AND purchased_at>=? AND purchased_at<? AND sku IS NOT NULL AND cancelled=0
              GROUP BY sku`,
             )
               .bind(scope.identity.seller, scope.identity.revision, windowStartIso, windowEndIso)
@@ -826,6 +852,52 @@ export async function buildPerformanceWorkbench(
       }
     }
     const settledBySku = new Map(settledRaw.results.map((r) => [r.sku, r]))
+
+    // Precompute per-SKU 6-month historical average unit price (cents/unit) from settled lines.
+    const histPriceAcc = new Map<string, { cents: number; units: number }>()
+    const histMaturePriceAcc = new Map<string, { cents: number; units: number }>()
+    for (const mf of monthlyFactsRaw.results) {
+      if (!mf.sku) continue
+      if (mf.known_cents_units > 0 && mf.known_cents_sum > 0) {
+        const acc = histPriceAcc.get(mf.sku)
+        if (acc) {
+          acc.cents += mf.known_cents_sum
+          acc.units += mf.known_cents_units
+        } else {
+          histPriceAcc.set(mf.sku, { cents: mf.known_cents_sum, units: mf.known_cents_units })
+        }
+      }
+      if (mf.mature_active_units > 0 && mf.mature_settled_cents > 0) {
+        const acc = histMaturePriceAcc.get(mf.sku)
+        if (acc) {
+          acc.cents += mf.mature_settled_cents
+          acc.units += mf.mature_active_units
+        } else {
+          histMaturePriceAcc.set(mf.sku, {
+            cents: mf.mature_settled_cents,
+            units: mf.mature_active_units,
+          })
+        }
+      }
+    }
+    const resolveFallbackUnitCents = (
+      sku: string,
+      snapPriceCents: number | null | undefined,
+      windowSettledCents = 0,
+      windowSettledUnits = 0,
+    ): number | null => {
+      if (windowSettledUnits > 0 && windowSettledCents > 0) {
+        return Math.round(windowSettledCents / windowSettledUnits)
+      }
+      if (snapPriceCents != null && snapPriceCents > 0) return snapPriceCents
+      const hist = histPriceAcc.get(sku)
+      if (hist && hist.units > 0 && hist.cents > 0) return Math.round(hist.cents / hist.units)
+      const mature = histMaturePriceAcc.get(sku)
+      if (mature && mature.units > 0 && mature.cents > 0) {
+        return Math.round(mature.cents / mature.units)
+      }
+      return null
+    }
 
     // Group facts by SKU and separate active window/14d/snapshot SKUs from pure 6-month historical SKUs
     const factsBySku = new Map<string, WorkbenchDailyFactRow[]>()
@@ -876,7 +948,24 @@ export async function buildPerformanceWorkbench(
         totalUnits: 0,
         totalSalesCents: 0n,
       }
-      const cents = BigInt(Math.trunc(mf.settled_cents_sum))
+      const snap = snapshots.get(mf.sku.toUpperCase())
+      const activeMonthUnits = Math.max(0, mf.units - (mf.cancelled_units ?? 0))
+      const fallbackUnitCents = resolveFallbackUnitCents(mf.sku, snap?.price_cents)
+      // Estimate unpriced (PENDING) units in the month using catalog/historical unit price.
+      const estPricedUnits =
+        mf.settled_cents_sum <= mf.known_cents_sum
+          ? mf.known_cents_units
+          : fallbackUnitCents && fallbackUnitCents > 0
+            ? Math.min(
+                activeMonthUnits,
+                Math.max(mf.known_cents_units, Math.round(mf.settled_cents_sum / fallbackUnitCents)),
+              )
+            : activeMonthUnits
+      const unpricedMonthUnits = Math.max(0, activeMonthUnits - estPricedUnits)
+      const monthEffectiveCents =
+        mf.settled_cents_sum +
+        (unpricedMonthUnits > 0 && fallbackUnitCents ? unpricedMonthUnits * fallbackUnitCents : 0)
+      const cents = BigInt(Math.trunc(monthEffectiveCents))
       if (entity === 'a') {
         point.aUnits += mf.units
         point.aSalesCents += cents
@@ -962,6 +1051,7 @@ export async function buildPerformanceWorkbench(
       let totalPurchaseCnyMicros = 0n
       let totalFreightCnyMicros = 0n
       let allSoldDaysHaveCost = true
+      const windowFacts: WorkbenchDailyFactRow[] = []
 
       for (const f of skuFacts) {
         if (!latestAsin && f.asin) latestAsin = f.asin
@@ -972,18 +1062,113 @@ export async function buildPerformanceWorkbench(
         }
         if (!windowDateSet.has(f.sale_date)) continue
 
+        windowFacts.push(f)
         units += f.units
         cancelledUnits += f.cancelled_units
+        const dayActiveUnits = Math.max(0, f.units - f.cancelled_units)
         const daySettledCents = Math.max(
           f.known_cents_sum,
           Math.max(0, f.item_cents + f.shipping_cents - f.discount_cents),
         )
         factSettledCents += daySettledCents
-        const dayPricedUnits =
+        const dayFactPricedUnits =
           daySettledCents === f.known_cents_sum
-            ? f.known_cents_units
-            : Math.min(f.units, Math.max(f.known_cents_units, f.units - f.cancelled_units))
-        factKnownUnits += dayPricedUnits
+            ? Math.min(dayActiveUnits, f.known_cents_units)
+            : dayActiveUnits
+        factKnownUnits += dayFactPricedUnits
+      }
+
+      const activeUnits = Math.max(0, units - cancelledUnits)
+      const exactSettled = settledBySku.get(sku)
+      const rawSettledCents = exactSettled
+        ? Math.max(exactSettled.settled_cents, factSettledCents)
+        : factSettledCents
+      const rawSettledUnits = exactSettled
+        ? Math.min(activeUnits, Math.max(exactSettled.settled_units, 0))
+        : Math.min(activeUnits, factKnownUnits)
+      const fallbackUnitCents = resolveFallbackUnitCents(
+        sku,
+        snap?.price_cents,
+        rawSettledCents,
+        rawSettledUnits,
+      )
+      const windowUnpricedUnits = Math.max(0, activeUnits - rawSettledUnits)
+      const estimatedWindowCents =
+        windowUnpricedUnits > 0 && fallbackUnitCents != null
+          ? windowUnpricedUnits * fallbackUnitCents
+          : 0
+      const settledCents = rawSettledCents + estimatedWindowCents
+      const settledUnits = rawSettledUnits + (estimatedWindowCents > 0 ? windowUnpricedUnits : 0)
+
+      // Distribute exact settled + fallback-estimated PENDING sales across window days
+      // so dailyTrend strictly sums to SKU / entity / total sales.
+      const dayEntries = windowFacts.map((f) => {
+        const dayActiveUnits = Math.max(0, f.units - f.cancelled_units)
+        const daySettledCents = Math.max(
+          f.known_cents_sum,
+          Math.max(0, f.item_cents + f.shipping_cents - f.discount_cents),
+        )
+        const dayBasePricedUnits =
+          windowFacts.length === 1
+            ? rawSettledUnits
+            : daySettledCents <= f.known_cents_sum
+              ? Math.min(dayActiveUnits, f.known_cents_units)
+              : fallbackUnitCents != null && fallbackUnitCents > 0
+                ? Math.min(
+                    dayActiveUnits,
+                    Math.max(f.known_cents_units, Math.round(daySettledCents / fallbackUnitCents)),
+                  )
+                : dayActiveUnits
+        return {
+          f,
+          dayActiveUnits,
+          daySettledCents,
+          dayUnpricedUnits: Math.max(0, dayActiveUnits - dayBasePricedUnits),
+        }
+      })
+
+      if (dayEntries.length > 1) {
+        let unpricedSum = 0
+        for (const entry of dayEntries) unpricedSum += entry.dayUnpricedUnits
+        let unpricedDiff = windowUnpricedUnits - unpricedSum
+        if (unpricedDiff > 0) {
+          const newestFirst = [...dayEntries].sort((a, b) => b.f.sale_date.localeCompare(a.f.sale_date))
+          for (const entry of newestFirst) {
+            if (unpricedDiff <= 0) break
+            const room = Math.max(0, entry.dayActiveUnits - entry.dayUnpricedUnits)
+            const add = Math.min(room, unpricedDiff)
+            entry.dayUnpricedUnits += add
+            unpricedDiff -= add
+          }
+        } else if (unpricedDiff < 0) {
+          const oldestFirst = [...dayEntries].sort((a, b) => a.f.sale_date.localeCompare(b.f.sale_date))
+          for (const entry of oldestFirst) {
+            if (unpricedDiff >= 0) break
+            const sub = Math.min(entry.dayUnpricedUnits, -unpricedDiff)
+            entry.dayUnpricedUnits -= sub
+            unpricedDiff += sub
+          }
+        }
+      }
+      const settledDeltaCents = Math.max(0, rawSettledCents - factSettledCents)
+      if (settledDeltaCents > 0 && dayEntries.length > 0) {
+        let newest = dayEntries[0]
+        for (let i = 1; i < dayEntries.length; i++) {
+          if (dayEntries[i].f.sale_date > newest.f.sale_date) newest = dayEntries[i]
+        }
+        newest.daySettledCents += settledDeltaCents
+      }
+
+      for (const entry of dayEntries) {
+        const { f } = entry
+        const dayEstimatedCents =
+          entry.dayUnpricedUnits > 0 && fallbackUnitCents != null
+            ? entry.dayUnpricedUnits * fallbackUnitCents
+            : 0
+        const dayEffectiveCents = entry.daySettledCents + dayEstimatedCents
+        const dayEffectivePricedUnits =
+          Math.max(0, entry.dayActiveUnits - entry.dayUnpricedUnits) +
+          (dayEstimatedCents > 0 ? entry.dayUnpricedUnits : 0)
 
         const feeRes = resolveFastFulfillmentFee(scope.shop, upperSku, f.sale_date)
         feeSource = feeRes.source
@@ -1003,8 +1188,8 @@ export async function buildPerformanceWorkbench(
           totalPurchaseCnyMicros += multiplyMicrosByInt(dayPurchaseCnyMicros, f.units) ?? 0n
           totalFreightCnyMicros += multiplyMicrosByInt(dayFreightCnyMicros, f.units) ?? 0n
           const dayProfit = computeOrderProfitMicros({
-            revenueUsdCents: daySettledCents > 0 ? daySettledCents : null,
-            settledUnits: dayPricedUnits,
+            revenueUsdCents: dayEffectiveCents > 0 ? dayEffectiveCents : null,
+            settledUnits: dayEffectivePricedUnits,
             totalUnits: f.units,
             referralFeeRateMicros,
             totalFulfillmentFeeUsdCents: dayFeeCents,
@@ -1022,7 +1207,7 @@ export async function buildPerformanceWorkbench(
 
         const trendPoint = dailyMap.get(f.sale_date)
         if (trendPoint) {
-          const daySalesCentsBig = BigInt(Math.trunc(daySettledCents))
+          const daySalesCentsBig = BigInt(Math.trunc(dayEffectiveCents))
           const dayIsJit = skuIsJit(sku) || /j1t/i.test(sku)
           if (entity === 'a') {
             trendPoint.aUnits += f.units
@@ -1065,13 +1250,6 @@ export async function buildPerformanceWorkbench(
         }
       }
 
-      const exactSettled = settledBySku.get(sku)
-      const settledCents = exactSettled
-        ? Math.max(exactSettled.settled_cents, factSettledCents)
-        : factSettledCents
-      const settledUnits = exactSettled
-        ? Math.min(units, Math.max(exactSettled.settled_units, 0))
-        : Math.min(units, factKnownUnits)
       const settledCentsBig = BigInt(Math.trunc(settledCents))
       const salesUsdMicros = settledCentsBig * CENTS_TO_MICROS
 

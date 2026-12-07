@@ -141,10 +141,9 @@ async function* iterateTsvLines(body: ReadableStream<Uint8Array>): AsyncGenerato
   }
 }
 
-export async function parseAllInventoryTsv(
+async function* streamInventoryTsv(
   body: ReadableStream<Uint8Array>,
-): Promise<Map<string, ParsedInventory>> {
-  const out = new Map<string, ParsedInventory>()
+): AsyncGenerator<{ skuKey: string; row: ParsedInventory }> {
   let header: string[] | null = null
   const idx = new Map<string, number>()
   for await (const fields of iterateTsvLines(body)) {
@@ -178,25 +177,26 @@ export async function parseAllInventoryTsv(
       idx.has('afn-inbound-receiving-quantity')
     const fnsku = get('fnsku').trim()
     const asin = get('asin').trim()
-    out.set(sku.toUpperCase(), {
-      sku,
-      asin: /^[A-Z0-9]{10}$/.test(asin) ? asin : null,
-      fnsku: /^[A-Z0-9]{10}$/.test(fnsku) ? fnsku : null,
-      sellableQty: parseNonNegInt(get('afn-fulfillable-quantity')),
-      reservedQty: parseNonNegInt(get('afn-reserved-quantity')),
-      inboundQty: hasInboundCols ? working + shipped + receiving : null,
-      totalFbaQty: parseNonNegInt(get('afn-total-quantity')),
-      priceCents: parsePriceCents(get('your-price')),
-      unitVolumeCuft: parseVolumeCuft(get('per-unit-volume'), get('unit-of-volume')),
-    })
+    yield {
+      skuKey: sku.toUpperCase(),
+      row: {
+        sku,
+        asin: /^[A-Z0-9]{10}$/.test(asin) ? asin : null,
+        fnsku: /^[A-Z0-9]{10}$/.test(fnsku) ? fnsku : null,
+        sellableQty: parseNonNegInt(get('afn-fulfillable-quantity')),
+        reservedQty: parseNonNegInt(get('afn-reserved-quantity')),
+        inboundQty: hasInboundCols ? working + shipped + receiving : null,
+        totalFbaQty: parseNonNegInt(get('afn-total-quantity')),
+        priceCents: parsePriceCents(get('your-price')),
+        unitVolumeCuft: parseVolumeCuft(get('per-unit-volume'), get('unit-of-volume')),
+      },
+    }
   }
-  return out
 }
 
-export async function parseAllListingsTsv(
+async function* streamListingsTsv(
   body: ReadableStream<Uint8Array>,
-): Promise<Map<string, ParsedListing>> {
-  const out = new Map<string, ParsedListing>()
+): AsyncGenerator<{ skuKey: string; row: ParsedListing }> {
   let header: string[] | null = null
   const idx = new Map<string, number>()
   for await (const fields of iterateTsvLines(body)) {
@@ -227,13 +227,31 @@ export async function parseAllListingsTsv(
         ? 'unknown'
         : null
     const asin = (get('asin1') || get('asin')).trim()
-    out.set(sku.toUpperCase(), {
-      sku,
-      asin: /^[A-Z0-9]{10}$/.test(asin) ? asin : null,
-      status,
-      openDate: normalizeAmazonOpenDate(get('open-date')),
-    })
+    yield {
+      skuKey: sku.toUpperCase(),
+      row: {
+        sku,
+        asin: /^[A-Z0-9]{10}$/.test(asin) ? asin : null,
+        status,
+        openDate: normalizeAmazonOpenDate(get('open-date')),
+      },
+    }
   }
+}
+
+export async function parseAllInventoryTsv(
+  body: ReadableStream<Uint8Array>,
+): Promise<Map<string, ParsedInventory>> {
+  const out = new Map<string, ParsedInventory>()
+  for await (const { skuKey, row } of streamInventoryTsv(body)) out.set(skuKey, row)
+  return out
+}
+
+export async function parseAllListingsTsv(
+  body: ReadableStream<Uint8Array>,
+): Promise<Map<string, ParsedListing>> {
+  const out = new Map<string, ParsedListing>()
+  for await (const { skuKey, row } of streamListingsTsv(body)) out.set(skuKey, row)
   return out
 }
 
@@ -263,6 +281,134 @@ async function toStream(obj: R2ObjectBody, compressed = false): Promise<Readable
     : stream
 }
 
+const CATALOG_UPSERT_BATCH = 250
+
+type InventoryBatchItem = ParsedInventory & { skuKey: string }
+type ListingBatchItem = ParsedListing & { skuKey: string }
+
+async function flushInventoryBatch(
+  db: D1Database,
+  shop: 'U2' | 'U4',
+  seller: string,
+  runId: string,
+  nowIso: string,
+  batch: InventoryBatchItem[],
+) {
+  if (!batch.length) return
+  await db
+    .prepare(`INSERT INTO performance_sku_catalog_snapshots(
+      shop,seller,sku_key,sku,asin,fnsku,listing_status,
+      open_date,first_seen_at,first_listed_at,
+      sellable_qty,reserved_qty,inbound_qty,total_fba_qty,
+      price_cents,unit_volume_cuft,source_run_id,
+      inventory_updated_at,listings_updated_at,updated_at
+    )
+    SELECT ?1,?2,
+      j.value->>'$.skuKey',
+      j.value->>'$.sku',
+      j.value->>'$.asin',
+      j.value->>'$.fnsku',
+      NULL,
+      NULL,
+      ?4,
+      ?4,
+      j.value->>'$.sellableQty',
+      j.value->>'$.reservedQty',
+      j.value->>'$.inboundQty',
+      j.value->>'$.totalFbaQty',
+      j.value->>'$.priceCents',
+      j.value->>'$.unitVolumeCuft',
+      ?3,
+      ?4,
+      NULL,
+      ?4
+    FROM json_each(?5) j WHERE 1
+    ON CONFLICT(shop,seller,sku_key) DO UPDATE SET
+      sku=excluded.sku,
+      asin=COALESCE(excluded.asin, performance_sku_catalog_snapshots.asin),
+      fnsku=COALESCE(excluded.fnsku, performance_sku_catalog_snapshots.fnsku),
+      first_seen_at=MIN(performance_sku_catalog_snapshots.first_seen_at, excluded.first_seen_at),
+      first_listed_at=COALESCE(
+        performance_sku_catalog_snapshots.open_date,
+        MIN(performance_sku_catalog_snapshots.first_seen_at, excluded.first_seen_at)
+      ),
+      sellable_qty=excluded.sellable_qty,
+      reserved_qty=excluded.reserved_qty,
+      inbound_qty=excluded.inbound_qty,
+      total_fba_qty=excluded.total_fba_qty,
+      price_cents=COALESCE(excluded.price_cents, performance_sku_catalog_snapshots.price_cents),
+      unit_volume_cuft=COALESCE(excluded.unit_volume_cuft, performance_sku_catalog_snapshots.unit_volume_cuft),
+      source_run_id=excluded.source_run_id,
+      inventory_updated_at=excluded.inventory_updated_at,
+      updated_at=excluded.updated_at`)
+    .bind(shop, seller, runId, nowIso, JSON.stringify(batch))
+    .run()
+}
+
+async function flushListingsBatch(
+  db: D1Database,
+  shop: 'U2' | 'U4',
+  seller: string,
+  runId: string,
+  nowIso: string,
+  batch: ListingBatchItem[],
+) {
+  if (!batch.length) return
+  await db
+    .prepare(`INSERT INTO performance_sku_catalog_snapshots(
+      shop,seller,sku_key,sku,asin,fnsku,listing_status,
+      open_date,first_seen_at,first_listed_at,
+      sellable_qty,reserved_qty,inbound_qty,total_fba_qty,
+      price_cents,unit_volume_cuft,source_run_id,
+      inventory_updated_at,listings_updated_at,updated_at
+    )
+    SELECT ?1,?2,
+      j.value->>'$.skuKey',
+      j.value->>'$.sku',
+      j.value->>'$.asin',
+      NULL,
+      j.value->>'$.status',
+      j.value->>'$.openDate',
+      ?4,
+      COALESCE(j.value->>'$.openDate', ?4),
+      NULL,
+      NULL,
+      NULL,
+      NULL,
+      NULL,
+      NULL,
+      ?3,
+      NULL,
+      ?4,
+      ?4
+    FROM json_each(?5) j WHERE 1
+    ON CONFLICT(shop,seller,sku_key) DO UPDATE SET
+      sku=excluded.sku,
+      asin=COALESCE(excluded.asin, performance_sku_catalog_snapshots.asin),
+      listing_status=COALESCE(excluded.listing_status, performance_sku_catalog_snapshots.listing_status),
+      open_date=CASE
+        WHEN performance_sku_catalog_snapshots.open_date IS NULL THEN excluded.open_date
+        WHEN excluded.open_date IS NULL THEN performance_sku_catalog_snapshots.open_date
+        WHEN excluded.open_date < performance_sku_catalog_snapshots.open_date THEN excluded.open_date
+        ELSE performance_sku_catalog_snapshots.open_date
+      END,
+      first_seen_at=MIN(performance_sku_catalog_snapshots.first_seen_at, excluded.first_seen_at),
+      first_listed_at=COALESCE(
+        CASE
+          WHEN performance_sku_catalog_snapshots.open_date IS NULL THEN excluded.open_date
+          WHEN excluded.open_date IS NULL THEN performance_sku_catalog_snapshots.open_date
+          WHEN excluded.open_date < performance_sku_catalog_snapshots.open_date THEN excluded.open_date
+          ELSE performance_sku_catalog_snapshots.open_date
+        END,
+        MIN(performance_sku_catalog_snapshots.first_seen_at, excluded.first_seen_at)
+      ),
+      source_run_id=excluded.source_run_id,
+      listings_updated_at=excluded.listings_updated_at,
+      updated_at=excluded.updated_at`)
+    .bind(shop, seller, runId, nowIso, JSON.stringify(batch))
+    .run()
+}
+
 export async function ingestCatalogSnapshotsFromR2(
   db: D1Database,
   archive: R2Bucket,
@@ -275,104 +421,84 @@ export async function ingestCatalogSnapshotsFromR2(
     inventoryCompressed?: boolean
     listingsCompressed?: boolean
     nowIso?: string
+    /** When provided, only ingests SKUs in this set (or inventory rows with live stock > 0). */
+    relevantSkuKeys?: ReadonlySet<string> | null
   },
 ): Promise<{ upserted: number; inventoryRows: number; listingRows: number }> {
   const nowIso = options.nowIso ?? new Date().toISOString()
-  const [invObj, listObj] = await Promise.all([
-    options.inventoryKey ? archive.get(options.inventoryKey) : Promise.resolve(null),
-    options.listingsKey ? archive.get(options.listingsKey) : Promise.resolve(null),
-  ])
-  const inventoryMap = invObj
-    ? await parseAllInventoryTsv(await toStream(invObj, options.inventoryCompressed))
-    : new Map<string, ParsedInventory>()
-  const listingsMap = listObj
-    ? await parseAllListingsTsv(await toStream(listObj, options.listingsCompressed))
-    : new Map<string, ParsedListing>()
-  const keys = new Set<string>([...inventoryMap.keys(), ...listingsMap.keys()])
-  if (!keys.size) {
-    return { upserted: 0, inventoryRows: inventoryMap.size, listingRows: listingsMap.size }
+  const filter = options.relevantSkuKeys ?? null
+  const seenKeys = new Set<string>()
+  let inventoryRows = 0
+  let listingRows = 0
+
+  // Phase 1: stream inventory TSV with bounded memory (never hold 400k+ rows in RAM).
+  if (options.inventoryKey) {
+    const invObj = await archive.get(options.inventoryKey)
+    if (invObj) {
+      let batch: InventoryBatchItem[] = []
+      const flush = async () => {
+        if (!batch.length) return
+        // Deduplicate within batch by skuKey (last row wins)
+        const dedup = new Map<string, InventoryBatchItem>()
+        for (const item of batch) dedup.set(item.skuKey, item)
+        await flushInventoryBatch(db, options.shop, options.seller, options.runId, nowIso, [
+          ...dedup.values(),
+        ])
+        batch = []
+      }
+      for await (const { skuKey, row } of streamInventoryTsv(
+        await toStream(invObj, options.inventoryCompressed),
+      )) {
+        const hasStock =
+          (row.sellableQty ?? 0) > 0 ||
+          (row.reservedQty ?? 0) > 0 ||
+          (row.inboundQty ?? 0) > 0 ||
+          (row.totalFbaQty ?? 0) > 0
+        if (filter && !filter.has(skuKey) && !hasStock) continue
+        if (!seenKeys.has(skuKey)) inventoryRows++
+        seenKeys.add(skuKey)
+        batch.push({ ...row, skuKey })
+        if (batch.length >= CATALOG_UPSERT_BATCH) await flush()
+      }
+      await flush()
+    }
   }
-  const statements: D1PreparedStatement[] = []
-  const invAt = invObj ? nowIso : null
-  const listAt = listObj ? nowIso : null
-  for (const skuKey of keys) {
-    const inv = inventoryMap.get(skuKey)
-    const list = listingsMap.get(skuKey)
-    const sku = inv?.sku ?? list?.sku ?? skuKey
-    const asin = inv?.asin ?? list?.asin ?? null
-    const openDate = list?.openDate ?? null
-    const firstListedAt = openDate ?? nowIso
-    statements.push(
-      db
-        .prepare(`INSERT INTO performance_sku_catalog_snapshots(
-          shop,seller,sku_key,sku,asin,fnsku,listing_status,
-          open_date,first_seen_at,first_listed_at,
-          sellable_qty,reserved_qty,inbound_qty,total_fba_qty,
-          price_cents,unit_volume_cuft,source_run_id,
-          inventory_updated_at,listings_updated_at,updated_at
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-        ON CONFLICT(shop,seller,sku_key) DO UPDATE SET
-          sku=excluded.sku,
-          asin=COALESCE(excluded.asin, performance_sku_catalog_snapshots.asin),
-          fnsku=COALESCE(excluded.fnsku, performance_sku_catalog_snapshots.fnsku),
-          listing_status=COALESCE(excluded.listing_status, performance_sku_catalog_snapshots.listing_status),
-          open_date=CASE
-            WHEN performance_sku_catalog_snapshots.open_date IS NULL THEN excluded.open_date
-            WHEN excluded.open_date IS NULL THEN performance_sku_catalog_snapshots.open_date
-            WHEN excluded.open_date < performance_sku_catalog_snapshots.open_date THEN excluded.open_date
-            ELSE performance_sku_catalog_snapshots.open_date
-          END,
-          first_seen_at=MIN(performance_sku_catalog_snapshots.first_seen_at, excluded.first_seen_at),
-          first_listed_at=COALESCE(
-            CASE
-              WHEN performance_sku_catalog_snapshots.open_date IS NULL THEN excluded.open_date
-              WHEN excluded.open_date IS NULL THEN performance_sku_catalog_snapshots.open_date
-              WHEN excluded.open_date < performance_sku_catalog_snapshots.open_date THEN excluded.open_date
-              ELSE performance_sku_catalog_snapshots.open_date
-            END,
-            MIN(performance_sku_catalog_snapshots.first_seen_at, excluded.first_seen_at)
-          ),
-          sellable_qty=CASE WHEN excluded.inventory_updated_at IS NOT NULL THEN excluded.sellable_qty ELSE performance_sku_catalog_snapshots.sellable_qty END,
-          reserved_qty=CASE WHEN excluded.inventory_updated_at IS NOT NULL THEN excluded.reserved_qty ELSE performance_sku_catalog_snapshots.reserved_qty END,
-          inbound_qty=CASE WHEN excluded.inventory_updated_at IS NOT NULL THEN excluded.inbound_qty ELSE performance_sku_catalog_snapshots.inbound_qty END,
-          total_fba_qty=CASE WHEN excluded.inventory_updated_at IS NOT NULL THEN excluded.total_fba_qty ELSE performance_sku_catalog_snapshots.total_fba_qty END,
-          price_cents=CASE WHEN excluded.inventory_updated_at IS NOT NULL THEN COALESCE(excluded.price_cents, performance_sku_catalog_snapshots.price_cents) ELSE performance_sku_catalog_snapshots.price_cents END,
-          unit_volume_cuft=CASE WHEN excluded.inventory_updated_at IS NOT NULL THEN COALESCE(excluded.unit_volume_cuft, performance_sku_catalog_snapshots.unit_volume_cuft) ELSE performance_sku_catalog_snapshots.unit_volume_cuft END,
-          source_run_id=excluded.source_run_id,
-          inventory_updated_at=COALESCE(excluded.inventory_updated_at, performance_sku_catalog_snapshots.inventory_updated_at),
-          listings_updated_at=COALESCE(excluded.listings_updated_at, performance_sku_catalog_snapshots.listings_updated_at),
-          updated_at=excluded.updated_at`)
-        .bind(
-          options.shop,
-          options.seller,
-          skuKey,
-          sku,
-          asin,
-          inv?.fnsku ?? null,
-          list?.status ?? null,
-          openDate,
-          nowIso,
-          firstListedAt,
-          inv?.sellableQty ?? null,
-          inv?.reservedQty ?? null,
-          inv?.inboundQty ?? null,
-          inv?.totalFbaQty ?? null,
-          inv?.priceCents ?? null,
-          inv?.unitVolumeCuft ?? null,
-          options.runId,
-          invAt,
-          listAt,
-          nowIso,
-        ),
-    )
+
+  // Phase 2: stream listings TSV sequentially so both streams never overlap in memory.
+  if (options.listingsKey) {
+    const listObj = await archive.get(options.listingsKey)
+    if (listObj) {
+      let batch: ListingBatchItem[] = []
+      const seenListings = new Set<string>()
+      const flush = async () => {
+        if (!batch.length) return
+        const dedup = new Map<string, ListingBatchItem>()
+        for (const item of batch) dedup.set(item.skuKey, item)
+        await flushListingsBatch(db, options.shop, options.seller, options.runId, nowIso, [
+          ...dedup.values(),
+        ])
+        batch = []
+      }
+      for await (const { skuKey, row } of streamListingsTsv(
+        await toStream(listObj, options.listingsCompressed),
+      )) {
+        if (filter && !filter.has(skuKey) && !seenKeys.has(skuKey)) continue
+        if (!seenListings.has(skuKey)) {
+          seenListings.add(skuKey)
+          listingRows++
+        }
+        seenKeys.add(skuKey)
+        batch.push({ ...row, skuKey })
+        if (batch.length >= CATALOG_UPSERT_BATCH) await flush()
+      }
+      await flush()
+    }
   }
-  for (let offset = 0; offset < statements.length; offset += 80) {
-    await db.batch(statements.slice(offset, offset + 80))
-  }
+
   return {
-    upserted: keys.size,
-    inventoryRows: inventoryMap.size,
-    listingRows: listingsMap.size,
+    upserted: seenKeys.size,
+    inventoryRows,
+    listingRows,
   }
 }
 
@@ -382,6 +508,39 @@ async function safeFirst<T>(run: () => Promise<T | null> | T | null): Promise<T 
   } catch {
     return null
   }
+}
+
+async function loadRelevantSkuKeys(
+  db: D1Database,
+  shop: 'U2' | 'U4',
+  seller: string,
+): Promise<Set<string>> {
+  const keys = new Set<string>()
+  const [factSkus, orderSkus, snapSkus] = await Promise.all([
+    db
+      .prepare(
+        'SELECT DISTINCT UPPER(sku) AS k FROM performance_daily_sku_facts WHERE seller=? AND sku IS NOT NULL',
+      )
+      .bind(seller)
+      .all<{ k: string }>()
+      .catch(() => ({ results: [] as { k: string }[] })),
+    db
+      .prepare(
+        'SELECT DISTINCT UPPER(sku) AS k FROM performance_order_lines WHERE seller=? AND sku IS NOT NULL',
+      )
+      .bind(seller)
+      .all<{ k: string }>()
+      .catch(() => ({ results: [] as { k: string }[] })),
+    db
+      .prepare('SELECT sku_key AS k FROM performance_sku_catalog_snapshots WHERE shop=? AND seller=?')
+      .bind(shop, seller)
+      .all<{ k: string }>()
+      .catch(() => ({ results: [] as { k: string }[] })),
+  ])
+  for (const row of factSkus.results) if (row.k) keys.add(row.k)
+  for (const row of orderSkus.results) if (row.k) keys.add(row.k)
+  for (const row of snapSkus.results) if (row.k) keys.add(row.k)
+  return keys
 }
 
 export async function syncLatestCatalogSnapshotFromRuns(
@@ -529,6 +688,9 @@ export async function syncLatestCatalogSnapshotFromRuns(
     .bind(shop, seller, compositeRunId)
     .first()
   if (already) return { synced: false, runId: compositeRunId, upserted: 0 }
+  // U2 full store reports contain 400k+ rows. Restricting to sold / existing / in-stock SKUs
+  // keeps ingestion and subsequent workbench reads fast and well within Worker memory limits.
+  const relevantSkuKeys = shop === 'U2' ? await loadRelevantSkuKeys(db, shop, seller) : null
   const result = await ingestCatalogSnapshotsFromR2(db, archive, {
     shop,
     seller,
@@ -537,6 +699,7 @@ export async function syncLatestCatalogSnapshotFromRuns(
     listingsKey: listSource?.key ?? null,
     inventoryCompressed: invSource?.compressed ?? false,
     listingsCompressed: listSource?.compressed ?? false,
+    relevantSkuKeys: relevantSkuKeys && relevantSkuKeys.size > 0 ? relevantSkuKeys : null,
   })
   return { synced: result.upserted > 0, runId: compositeRunId, upserted: result.upserted }
 }
