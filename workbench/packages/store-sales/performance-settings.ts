@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { PublicError } from '../contracts/errors'
+import { parseToCents } from '../contracts/money'
 import { remoteFeeSnapshotKey, type Snapshot, snapshotKey } from './c-shirt-fees'
 import { daysBefore } from './report'
 
@@ -330,7 +331,10 @@ export async function saveManualWeeklyFulfillmentFee(
   const data = parsed.data
   const window = isoWeekWindow(data.effectiveWeek)
   const now = new Date().toISOString()
-  const cents = Math.round(data.avgFeeUsd * 100)
+  const cents = parseToCents(data.avgFeeUsd, { roundExcessDecimals: true })
+  if (cents == null) {
+    throw new PublicError('INVALID_INPUT', '周尾程配送费金额无效。', 400)
+  }
   await db
     .prepare(`INSERT INTO product_weekly_fulfillment_fees(
       shop,series_code,series_label,effective_week,week_start,week_end,
@@ -478,7 +482,7 @@ export function resolveFulfillmentFeeCents(
     }
   }
   return {
-    cents: Math.round(settings.defaultFulfillmentFeeUsd * 100),
+    cents: parseToCents(settings.defaultFulfillmentFeeUsd, { roundExcessDecimals: true }) ?? 0,
     source: 'default',
     seriesLabel: series?.label ?? null,
   }

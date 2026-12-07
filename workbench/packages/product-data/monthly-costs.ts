@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { PublicError } from '../contracts/errors'
+import { MAX_MONTHLY_COST_UNITS, microsToNumber, parseToMicros } from '../contracts/money'
 import { matchAttribute } from '../order-sorting/rules'
 import { productAttributeRows, readProductRecords } from './records'
 import { readSalesProductIdentities } from './sales-identities'
@@ -24,7 +25,6 @@ type StoredCost = Omit<MonthlyCost, 'purchasePrice' | 'unitFreight'> & {
   unitFreightMicros: number | null
 }
 
-const microsPerUnit = 1_000_000
 const scopeFilter = 'seller=? AND marketplace=? AND store=? AND month=?'
 const columns = `sku, product_code AS productCode, purchase_price_micros AS purchasePriceMicros,
   unit_freight_micros AS unitFreightMicros, currency, revision, updated_at AS updatedAt, tax_basis AS tax, source`
@@ -49,13 +49,16 @@ const location = {
     .trim()
     .regex(/^[1-9]\d{3}-(0[1-9]|1[0-2])$/),
 }
-const amount = z
-  .number()
-  .nonnegative()
-  .max(1_000_000_000)
-  .refine((value) => Number(value.toFixed(6)) === value)
-  .transform((value) => Math.round(value * microsPerUnit))
-  .nullable()
+const amount = z.union([z.number(), z.string(), z.null()]).transform((value, ctx) => {
+  if (value === null) return null
+  if (typeof value === 'string' && !value.trim()) return null
+  const parsed = parseToMicros(value, { maxWholeUnits: MAX_MONTHLY_COST_UNITS })
+  if (parsed === undefined) {
+    ctx.addIssue({ code: 'custom', message: 'Invalid fixed-point monetary amount' })
+    return z.NEVER
+  }
+  return parsed
+})
 const lookup = z.strictObject({ ...location, skus: z.array(sku).max(500) })
 const byProducts = z.strictObject({ ...location, productCodes: z.array(productCode).max(100) })
 const currency = z
@@ -123,11 +126,15 @@ type ImportPreview = {
   message?: string
   previous?: Pick<MonthlyCost, 'purchasePrice' | 'unitFreight' | 'currency'>
 }
-type ImportPlan = { view: ImportPreview; tax: TaxBasis | null }
+type ImportPlan = {
+  view: ImportPreview
+  tax: TaxBasis | null
+  purchasePriceMicros: number | null
+  unitFreightMicros: number | null
+}
 type ImportKey = Pick<ImportRow, 'store' | 'month' | 'sku'>
 
-const asUnits = (value: number | null) => (value === null ? null : value / microsPerUnit)
-const asMicros = (value: number | null) => (value === null ? null : Math.round(value * microsPerUnit))
+const asUnits = (value: number | null) => microsToNumber(value)
 
 function parseImport(input: unknown) {
   const envelope = importEnvelope.safeParse(input)
@@ -262,7 +269,7 @@ async function currentImportCosts(db: D1Database, scope: CostScope, keys: readon
     WHERE ${newest}`)
     .bind(...bindings, scope.sellerAccountId, scope.marketplaceId)
     .all<StoredCost & ImportKey>()
-  return new Map(results.map((row) => [importKey(row), forClient(row)]))
+  return new Map(results.map((row) => [importKey(row), row]))
 }
 
 async function planImportRows(
@@ -308,15 +315,17 @@ async function planImportRows(
 
 function planImportRow(
   row: ImportRow,
-  current: ReadonlyMap<string, MonthlyCost>,
+  current: ReadonlyMap<string, StoredCost & ImportKey>,
   productCodes: ReadonlySet<string>,
   codesBySku: ReadonlyMap<string, string>,
   duplicates: ReadonlySet<string>,
 ): ImportPlan {
   const key = importKey(row)
   const previous = current.get(key)
-  const purchasePrice = asUnits(row.purchasePrice) ?? previous?.purchasePrice ?? null
-  const unitFreight = asUnits(row.unitFreight) ?? previous?.unitFreight ?? null
+  const purchasePriceMicros = row.purchasePrice ?? previous?.purchasePriceMicros ?? null
+  const unitFreightMicros = row.unitFreight ?? previous?.unitFreightMicros ?? null
+  const purchasePrice = asUnits(purchasePriceMicros)
+  const unitFreight = asUnits(unitFreightMicros)
   const currency = row.currency || previous?.currency || 'CNY'
   const savedCode = previous?.productCode
   const matchedCode = savedCode && productCodes.has(savedCode) ? savedCode : codesBySku.get(row.sku)
@@ -333,19 +342,24 @@ function planImportRow(
     revision: previous?.revision ?? null,
     status: !previous
       ? 'create'
-      : previous.purchasePrice === purchasePrice &&
-          previous.unitFreight === unitFreight &&
+      : previous.purchasePriceMicros === purchasePriceMicros &&
+          previous.unitFreightMicros === unitFreightMicros &&
           previous.currency === currency &&
           previous.productCode === productCode
         ? 'unchanged'
         : 'update',
   }
   const tax = previous?.tax ?? null
-  const error = (message: string): ImportPlan => ({ view: { ...view, status: 'error', message }, tax })
+  const error = (message: string): ImportPlan => ({
+    view: { ...view, status: 'error', message },
+    tax,
+    purchasePriceMicros,
+    unitFreightMicros,
+  })
   if (previous)
     view.previous = {
-      purchasePrice: previous.purchasePrice,
-      unitFreight: previous.unitFreight,
+      purchasePrice: asUnits(previous.purchasePriceMicros),
+      unitFreight: asUnits(previous.unitFreightMicros),
       currency: previous.currency,
     }
   if (duplicates.has(key)) return error('文件内有重复的店铺、月份和 SKU。')
@@ -358,11 +372,11 @@ function planImportRow(
   if (
     previous?.currency &&
     previous.currency !== currency &&
-    ((row.purchasePrice === null && previous.purchasePrice !== null) ||
-      (row.unitFreight === null && previous.unitFreight !== null))
+    ((row.purchasePrice === null && previous.purchasePriceMicros !== null) ||
+      (row.unitFreight === null && previous.unitFreightMicros !== null))
   )
     return error('币种变化时，请同时填写需要按新币种保存的金额。')
-  return { view, tax }
+  return { view, tax, purchasePriceMicros, unitFreightMicros }
 }
 
 function invalidImportRow(input: unknown, index: number): ImportPreview {
@@ -428,15 +442,15 @@ export async function importMonthlyCosts(
     throw new PublicError('INVALID_INPUT', `第 ${invalid.view.row} 行，${invalid.view.message}`, 400)
 
   const { query, bindings } = importJson(
-    planned.map(({ view, tax }) => [
+    planned.map(({ view, tax, purchasePriceMicros, unitFreightMicros }) => [
       view.store,
       view.month,
       view.sku,
       view.revision ?? 0,
       view.status,
       view.productCode,
-      asMicros(view.purchasePrice),
-      asMicros(view.unitFreight),
+      purchasePriceMicros,
+      unitFreightMicros,
       view.currency,
       tax,
     ]),

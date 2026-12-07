@@ -328,27 +328,45 @@ export function TkSales() {
   if (endDay) queryParams.set('endDay', endDay)
   const ledger = useData<LedgerResponse>(`/tk-sales/ledger?${queryParams.toString()}`, true, 30_000)
 
-  const pair = useWrite<{ code: string }>(({ code: next }) => {
-    setCode(next)
-    setCopyStatus('')
+  const pair = useWrite<{ code: string }>({
+    onDone: ({ code: next }) => {
+      setCode(next)
+      setCopyStatus('')
+    },
+    invalidate: [{ prefix: '/tk-sales' }],
   })
-  const revoke = useWrite<{ ok: true }>(() => setCode(''))
-  const saveEntry = useWrite<{ ok: true }>(() => setEditing(null))
-  const importXlsx = useWrite<{ ledgerRows: number; summaryRemarks: number }>((res) => {
-    setImportNotice(`已导入 ${res.ledgerRows} 条店铺日记录、${res.summaryRemarks} 条主表备注。`)
+  const revoke = useWrite<{ ok: true }>({
+    onDone: () => setCode(''),
+    invalidate: [{ prefix: '/tk-sales' }],
   })
-  const savePushConfig = useWrite<{ ok: true }>(() => {
-    setPushNotice('企微推送配置已更新。')
+  const saveEntry = useWrite<{ ok: true }>({
+    onDone: () => setEditing(null),
+    invalidate: [{ prefix: '/tk-sales/ledger' }],
+  })
+  const importXlsx = useWrite<{ ledgerRows: number; summaryRemarks: number }>({
+    onDone: (res) => {
+      setImportNotice(`已导入 ${res.ledgerRows} 条店铺日记录、${res.summaryRemarks} 条主表备注。`)
+    },
+    invalidate: [{ prefix: '/tk-sales/ledger' }],
+  })
+  const savePushConfig = useWrite<{ ok: true }>({
+    onDone: () => {
+      setPushNotice('企微推送配置已更新。')
+    },
+    invalidate: [{ prefix: '/tk-sales/push' }, { prefix: '/tk-sales/ledger' }],
   })
   const sendPush = useWrite<{
     imagesSent: number
     totalImages: number
     windowStart: string
     windowEnd: string
-  }>((res) => {
-    setPushNotice(
-      `已向企业微信群发送 ${res.imagesSent}/${res.totalImages} 张报表图（${res.windowStart} ~ ${res.windowEnd}）。`,
-    )
+  }>({
+    onDone: (res) => {
+      setPushNotice(
+        `已向企业微信群发送 ${res.imagesSent}/${res.totalImages} 张报表图（${res.windowStart} ~ ${res.windowEnd}）。`,
+      )
+    },
+    invalidate: [{ prefix: '/tk-sales/push' }],
   })
 
   async function copyCode() {

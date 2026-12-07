@@ -3,6 +3,7 @@ import { PublicError } from '../contracts/errors'
 import { inventoryDeviceScope } from '../inventory-sync/connection'
 import { syncProductAliases } from '../product-data/aliases'
 import { productFactory, productFactoryColumn } from '../product-data/factory'
+import { hasProductMasterTables, prepareMasterSyncStatements } from '../product-data/master-store'
 import {
   measurementMm,
   productAttributeColumns,
@@ -86,6 +87,22 @@ const itemSaveSchema = z
     row: attributeRowSchema.nullable(),
     fulfillmentRule: z.unknown().optional(),
     salesPrefix: z.unknown().optional(),
+  })
+  .strict()
+const batchItemsSaveSchema = z
+  .object({
+    revision,
+    items: z
+      .array(
+        z
+          .object({
+            index: z.number().int().nonnegative().nullable(),
+            row: attributeRowSchema,
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(500),
   })
   .strict()
 const previewSchema = z.object({ revision, order: orderSchema }).strict()
@@ -224,6 +241,7 @@ export class OrderSorting {
     now: number,
     rule?: FulfillmentRule,
     sales?: ReturnType<typeof prepareSalesSkuTeamChange>,
+    syncMaster = false,
   ) {
     const rows = this.rowsJson(config.rows)
     const ruleGuard = rule
@@ -233,6 +251,14 @@ export class OrderSorting {
     END`
       : ''
     const ruleArgs = rule ? [rule.version ?? null, rule.code, rule.code, rule.version ?? null] : []
+    const masterSyncStatements = syncMaster
+      ? prepareMasterSyncStatements(
+          this.env.DB,
+          config.rows,
+          config.revision,
+          new Date(now).toISOString(),
+        ).statements
+      : []
     return [
       this.env.DB.prepare(`INSERT INTO order_sorting_versions(revision,rows_json,attribute_key,template_key,actor,created_at,guard)
         VALUES(?,?,?,?,?,?,CASE WHEN COALESCE((SELECT revision FROM order_sorting_config WHERE singleton=1),0)=?${ruleGuard}${sales ? ` AND ${sales.guard}` : ''} THEN 1 ELSE 0 END)`).bind(
@@ -249,6 +275,7 @@ export class OrderSorting {
       this.env.DB.prepare(
         `INSERT INTO order_sorting_config VALUES(1,?,?,?,?,?) ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,rows_json=excluded.rows_json,attribute_key=excluded.attribute_key,template_key=excluded.template_key,updated_at=excluded.updated_at WHERE order_sorting_config.revision=?`,
       ).bind(config.revision, rows, config.attributeKey, config.templateKey, now, expected),
+      ...masterSyncStatements,
     ]
   }
   async configure(role: string, input: unknown, actor: string): Promise<SortingState> {
@@ -376,11 +403,12 @@ export class OrderSorting {
       templateKey: template?.id ?? old!.templateKey,
       updatedAt: now,
     }
+    const syncMaster = await hasProductMasterTables(this.env.DB)
     try {
       await this.env.DB.batch([
         ...(attr ? [attr.statement] : []),
         ...(template ? [template.statement] : []),
-        ...this.versionStatements(next, data.revision, actor, now, fulfillment?.rule, sales),
+        ...this.versionStatements(next, data.revision, actor, now, fulfillment?.rule, sales, syncMaster),
         ...(fulfillment ? [fulfillment.statement] : []),
         ...(sales ? [sales.statement] : []),
       ])
@@ -514,9 +542,10 @@ export class OrderSorting {
       templateKey: old.templateKey,
       updatedAt: now,
     }
+    const syncMaster = await hasProductMasterTables(this.env.DB)
     try {
       await this.env.DB.batch([
-        ...this.versionStatements(next, data.revision, actor, now, fulfillment?.rule, sales),
+        ...this.versionStatements(next, data.revision, actor, now, fulfillment?.rule, sales, syncMaster),
         ...(fulfillment ? [fulfillment.statement] : []),
         ...(sales ? [sales.statement] : []),
       ])
@@ -535,6 +564,114 @@ export class OrderSorting {
       index: savedIndex,
       row: savedRow,
       totalRows: rows.length,
+    }
+  }
+  async batchSaveItems(
+    role: string,
+    input: unknown,
+    actor: string,
+  ): Promise<{
+    revision: number
+    updatedAt: number
+    updatedCount: number
+    insertedCount: number
+    totalRows: number
+    rows: AttributeRow[]
+  }> {
+    if (role !== 'admin' && role !== 'operator')
+      throw new PublicError('FORBIDDEN', '仅运营和管理员可批量维护产品资料。', 403)
+    const data = parse(batchItemsSaveSchema, input)
+    const old = await this.config()
+    if (!old) throw conflict('请先由管理员导入产品属性清单和分拣模板。')
+    if (old.revision !== data.revision) throw conflict('属性清单版本已变化，请刷新后重试。')
+
+    const seenIndices = new Set<number>()
+    for (const item of data.items) {
+      if (item.index !== null) {
+        if (item.index >= old.rows.length) throw conflict('目标产品行已变化，请刷新后重试。')
+        if (seenIndices.has(item.index)) throw invalid('同一批提交不能重复修改同一行产品。')
+        seenIndices.add(item.index)
+      }
+    }
+
+    const productCodeOf = (row: AttributeRow) =>
+      String(row[2] ?? '')
+        .trim()
+        .toUpperCase()
+    const normalizeRow = (source: AttributeRow, existing?: AttributeRow): AttributeRow => {
+      const supplied = (index: number) => index < source.length
+      const row = splitLegacyProductMeasurements(source, supplied)
+      const code = productCodeOf(source)
+      if (!code) throw invalid('产品资料缺少产品代码。')
+      if (!supplied(11) && existing?.[11] != null) setProductAttribute(row, 11, existing[11])
+      if (!supplied(12) && existing?.[12] != null) setProductAttribute(row, 12, existing[12])
+      const factory = supplied(productFactoryColumn)
+        ? row[productFactoryColumn]
+        : existing?.[productFactoryColumn]
+      if (factory != null && factory !== '' && !productFactory(factory))
+        throw invalid('请选择有效的生产工厂。')
+      if (factory != null)
+        setProductAttribute(row, productFactoryColumn, productFactory(factory) ?? null)
+      if (row[11] != null && row[11] !== '' && !parseCrystalPrintSize(row[11]))
+        throw invalid('水晶标印花尺寸格式不正确。')
+      if (row[12] != null && row[12] !== '' && !parseHeatPrintArea(row[12]))
+        throw invalid('烫画印花区域请输入宽 × 高，单位 mm。')
+      for (const { index, label } of productMeasurements) {
+        const next = row[index] ?? (supplied(index) ? null : existing?.[index])
+        if (next == null && !supplied(index)) continue
+        const value = measurementMm(next)
+        if (value === undefined) throw invalid(`${code} 的${label}需为大于 0 的数值，单位 mm。`)
+        setProductAttribute(row, index, value)
+      }
+      const rawWeight =
+        row[productWeightColumn] ??
+        (supplied(productWeightColumn) ? null : existing?.[productWeightColumn])
+      if (rawWeight != null || supplied(productWeightColumn)) {
+        const weight = weightGrams(rawWeight)
+        if (weight === undefined) throw invalid(`${code} 的重量需为大于 0 的数值，单位 g。`)
+        setProductAttribute(row, productWeightColumn, weight)
+      }
+      return row
+    }
+
+    const rows = old.rows.map((r) => [...r])
+    let updatedCount = 0
+    let insertedCount = 0
+    for (const item of data.items) {
+      if (item.index === null) {
+        rows.push(normalizeRow(item.row))
+        insertedCount++
+      } else {
+        rows[item.index] = normalizeRow(item.row, rows[item.index])
+        updatedCount++
+      }
+    }
+    syncProductAliases(rows, old.rows)
+    this.rowsJson(rows)
+
+    const now = Date.now()
+    const next: SortConfig = {
+      revision: data.revision + 1,
+      rows,
+      attributeKey: old.attributeKey,
+      templateKey: old.templateKey,
+      updatedAt: now,
+    }
+    const syncMaster = await hasProductMasterTables(this.env.DB)
+    try {
+      await this.env.DB.batch(
+        this.versionStatements(next, data.revision, actor, now, undefined, undefined, syncMaster),
+      )
+    } catch {
+      throw conflict('属性清单版本已变化，未覆盖其他人的修改，请刷新后重试。')
+    }
+    return {
+      revision: next.revision,
+      updatedAt: now,
+      updatedCount,
+      insertedCount,
+      totalRows: rows.length,
+      rows,
     }
   }
   async preview(input: unknown): Promise<SortPlan> {
@@ -617,6 +754,7 @@ export class OrderSorting {
     await this.env.ARCHIVE.put(resultKey, JSON.stringify(result), {
       httpMetadata: { contentType: 'application/json' },
     })
+    const syncMaster = await hasProductMasterTables(this.env.DB)
     try {
       await this.env.DB.batch([
         ...this.versionStatements(
@@ -624,6 +762,9 @@ export class OrderSorting {
           config.revision,
           actor,
           now,
+          undefined,
+          undefined,
+          syncMaster,
         ),
         this.env.DB.prepare('INSERT INTO order_sorting_runs VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind(
           data.id,

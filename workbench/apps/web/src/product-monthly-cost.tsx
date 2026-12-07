@@ -1,5 +1,11 @@
 import { useQuery } from '@tanstack/react-query'
 import { useId, useState } from 'react'
+import {
+  addNullableMicros,
+  MAX_MONTHLY_COST_UNITS,
+  microsToNumber,
+  parseToMicros,
+} from '../../../packages/contracts/money'
 import { Dialog, ErrorBox, Field, Loading, request } from './ui'
 
 const costPath = '/order-sorting/product-data/monthly-costs'
@@ -47,10 +53,12 @@ export function useProductMonthlyCosts(
 const money = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 6 })
 const amount = (value: number | null, currency: string | null) =>
   value === null ? '未登记' : money.format(value) + (currency ? ' ' + currency : '')
-const total = (purchasePrice: number | null, unitFreight: number | null) =>
-  purchasePrice !== null && unitFreight !== null
-    ? Number((purchasePrice + unitFreight).toFixed(6))
-    : null
+const total = (purchasePrice: number | null, unitFreight: number | null) => {
+  const purchaseMicros = parseToMicros(purchasePrice, { maxWholeUnits: MAX_MONTHLY_COST_UNITS })
+  const freightMicros = parseToMicros(unitFreight, { maxWholeUnits: MAX_MONTHLY_COST_UNITS })
+  if (purchaseMicros == null || freightMicros == null) return null
+  return microsToNumber(addNullableMicros(purchaseMicros, freightMicros))
+}
 
 export function productMonthlyCostValue(
   rows: ProductMonthlyCost[],
@@ -66,10 +74,11 @@ export function productMonthlyCostValue(
 
 function readAmount(value: string) {
   if (!value.trim()) return null
-  if (!/^\d+(?:\.\d{1,6})?$/.test(value.trim()) || !Number.isFinite(Number(value))) {
+  const micros = parseToMicros(value.trim(), { maxWholeUnits: MAX_MONTHLY_COST_UNITS })
+  if (micros === undefined) {
     throw new Error('请输入非负金额，最多保留 6 位小数。')
   }
-  return Number(value)
+  return microsToNumber(micros)
 }
 
 function CostForm({
@@ -92,7 +101,16 @@ function CostForm({
   const [currency, setCurrency] = useState(row.currency ?? 'CNY')
   const [error, setError] = useState<Error | null>(null)
   const [saving, setSaving] = useState(false)
-  const cost = purchase.trim() && freight.trim() ? total(Number(purchase), Number(freight)) : null
+  const previewPurchase = purchase.trim()
+    ? parseToMicros(purchase.trim(), { maxWholeUnits: MAX_MONTHLY_COST_UNITS })
+    : null
+  const previewFreight = freight.trim()
+    ? parseToMicros(freight.trim(), { maxWholeUnits: MAX_MONTHLY_COST_UNITS })
+    : null
+  const cost =
+    previewPurchase != null && previewFreight != null
+      ? microsToNumber(addNullableMicros(previewPurchase, previewFreight))
+      : null
 
   async function save() {
     setSaving(true)

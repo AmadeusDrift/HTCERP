@@ -3,6 +3,11 @@ import type { AppEnv } from '../../apps/api/src/bindings'
 import { PublicError } from '../contracts/errors'
 import { connectionDigest, inventoryDeviceScope } from '../inventory-sync/connection'
 import { productSalesAttributions } from '../product-data/effective-sales'
+import {
+  backfillProductMasterFromLegacy,
+  readStructuredProducts,
+  reconcileProductMaster,
+} from '../product-data/master-store'
 import { monthlyCostRoutes } from '../product-data/monthly-cost-routes'
 import { pendingSalesProducts } from '../product-data/sales-gaps'
 import { listProductSkuIdentities, saveProductSkuIdentity } from '../product-data/sales-identities'
@@ -95,6 +100,37 @@ orderSortingRoutes.post('/product-data/item', async (c) =>
     await new OrderSorting(c.env).saveItem(c.var.actor.role, await c.req.json(), c.var.actor.email),
   ),
 )
+orderSortingRoutes.post('/product-data/batch-items', async (c) =>
+  c.json(
+    await new OrderSorting(c.env).batchSaveItems(
+      c.var.actor.role,
+      await c.req.json(),
+      c.var.actor.email,
+    ),
+  ),
+)
+orderSortingRoutes.get('/product-data/master', async (c) =>
+  c.json(
+    await readStructuredProducts(c.env.DB, {
+      autoBackfill: false,
+      search: c.req.query('search') || undefined,
+      factory: c.req.query('factory') || undefined,
+      groupKey: c.req.query('group') || undefined,
+      ownerLabel: c.req.query('owner') || undefined,
+      productCode: c.req.query('code') || undefined,
+    }),
+  ),
+)
+orderSortingRoutes.post('/product-data/master/reconcile', async (c) => {
+  if (c.var.actor.role === 'viewer')
+    throw new PublicError('FORBIDDEN', '仅运营和管理员可执行主数据回填与对账。', 403)
+  const body = (await c.req.json().catch(() => null)) as { backfill?: boolean; force?: boolean } | null
+  const backfill = body?.backfill
+    ? await backfillProductMasterFromLegacy(c.env.DB, { force: Boolean(body.force) })
+    : null
+  const report = await reconcileProductMaster(c.env.DB)
+  return c.json({ backfill, report })
+})
 orderSortingRoutes.post('/config', async (c) =>
   c.json(
     await new OrderSorting(c.env).configure(c.var.actor.role, await c.req.json(), c.var.actor.email),

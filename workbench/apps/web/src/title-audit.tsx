@@ -92,7 +92,7 @@ function Rewrite({ title, hits }: { title: string; hits: AuditHit[] }) {
 function Draft({ initial }: { initial: string }) {
   const [text, set] = useState(initial),
     [checked, save] = useState<{ title: string; r: Result } | null>(null)
-  const check = useWrite<Result>()
+  const check = useWrite<Result>({ invalidate: [] })
   const [initialError, setInitialError] = useState('')
   useEffect(() => {
     if (!initial.trim()) return

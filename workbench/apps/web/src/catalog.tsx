@@ -67,7 +67,59 @@ export function CandidateForm({ p, close }: { p: Product; close: () => void }) {
   const [stage, setStage] = useState<Stage>(p.stage || 'candidate'),
     [tags, setTags] = useState<string[]>(p.lines || []),
     [note, setNote] = useState(p.note || '')
-  const mutation = useWrite(close),
+  const productPath = '/products/' + encodeURIComponent(p.id)
+  const mutation = useWrite({
+      onDone: close,
+      invalidate: [
+        { exact: productPath },
+        { prefix: '/products?' },
+        { prefix: '/candidates' },
+        { prefix: '/potential' },
+        { prefix: '/daily' },
+      ],
+      optimistic: async (cache, variables) => {
+        const payload = variables.body as { stage: Stage; lines: string[]; note: string }
+        const listMatcher = {
+          predicate: ({ queryKey }: { queryKey: readonly unknown[] }) =>
+            typeof queryKey[0] === 'string' &&
+            (queryKey[0] === productPath ||
+              queryKey[0].startsWith('/products?') ||
+              queryKey[0].startsWith('/candidates')),
+        }
+        await cache.cancelQueries(listMatcher)
+        const snapshots = cache.getQueriesData<unknown>(listMatcher)
+        for (const [key, current] of snapshots) {
+          if (!current || typeof current !== 'object') continue
+          if ('items' in current && Array.isArray((current as PageResult<Product>).items)) {
+            const page = current as PageResult<Product>
+            cache.setQueryData(key, {
+              ...page,
+              items: page.items.map((item) =>
+                item.id === p.id
+                  ? { ...item, stage: payload.stage, lines: payload.lines, note: payload.note }
+                  : item,
+              ),
+            })
+          } else if ('product' in current && (current as { product?: Product }).product?.id === p.id) {
+            const detail = current as { product: Product }
+            cache.setQueryData(key, {
+              ...detail,
+              product: {
+                ...detail.product,
+                stage: payload.stage,
+                lines: payload.lines,
+                note: payload.note,
+              },
+            })
+          }
+        }
+        return () => {
+          for (const [key, snapshot] of snapshots) {
+            cache.setQueryData(key, snapshot)
+          }
+        }
+      },
+    }),
     { edit } = useAccess()
   return (
     <Dialog title={p.stage ? '更新跟进记录' : '加入候选与观察池'} onClose={close}>

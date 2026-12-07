@@ -1,4 +1,5 @@
 import type { Cell, Worksheet } from 'exceljs'
+import { MAX_MONTHLY_COST_UNITS, microsToNumber, parseToMicros } from '../contracts/money'
 
 export type MonthlyCostSheetRow = {
   row: number
@@ -136,13 +137,15 @@ function readAmount(cell: Cell | undefined) {
   // ExcelJS can omit a cached zero from the value object, but keeps it on the cell.
   const numeric =
     raw && typeof raw === 'object' && ('formula' in raw || 'sharedFormula' in raw) ? cell?.result : raw
-  const value =
+  const input =
     typeof numeric === 'number'
       ? numeric
       : text && /^(?:\d+|\d*\.\d{1,6})$/.test(text)
-        ? Number(text)
-        : Number.NaN
-  if (value >= 0 && value <= 1_000_000_000 && Number(value.toFixed(6)) === value) return value
+        ? text
+        : undefined
+  if (input === undefined) return undefined
+  const micros = parseToMicros(input, { maxWholeUnits: MAX_MONTHLY_COST_UNITS })
+  return micros === undefined ? undefined : microsToNumber(micros)
 }
 
 function identifyColumns(sheet: Worksheet) {

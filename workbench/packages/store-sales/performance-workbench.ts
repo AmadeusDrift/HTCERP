@@ -1,3 +1,17 @@
+import {
+  applyRateMicros,
+  CENTS_TO_MICROS,
+  centsToNumber,
+  computeOrderProfitMicros,
+  convertCurrencyMicros,
+  costMicrosToCny,
+  microsToCentsNumber,
+  microsToNumber,
+  multiplyMicrosByInt,
+  parseRateToMicros,
+  ratioPercent,
+  roundDivHalfUp,
+} from '../contracts/money'
 import { type SourceIdentity, sourceConnection } from '../inventory-sync/source'
 import type { OpsBindings } from '../operations/model'
 import { type ResolvedProductInfo, resolveProductCatalogInfo } from '../product-data/records'
@@ -10,6 +24,7 @@ import {
 } from './catalog-snapshots'
 import { dailySalesWindow } from './daily'
 import { type DailySkuFactRow, readDailyFactsRange } from './daily-facts'
+import { loadSnapshotRollupBySku, type SnapshotCoverageSummary } from './order-cost-snapshots'
 import {
   currentPerformanceSettings,
   listWeeklyFulfillmentFees,
@@ -22,6 +37,7 @@ import { daysBefore, salesDay, skuIsJit } from './report'
 export type WorkbenchShopFilter = 'all' | 'U2' | 'U4'
 export type WorkbenchEntityFilter = 'all' | 'c' | 'jimei'
 export type WorkbenchRangePreset = 'yesterday' | '7d' | '14d' | '30d' | 'custom'
+export type WorkbenchCostBasis = 'live' | 'snapshot'
 
 export type EntitySummary = {
   entity: 'c' | 'jimei'
@@ -208,6 +224,8 @@ export type PerformanceWorkbenchResponse = {
     shop: WorkbenchShopFilter
     entity: WorkbenchEntityFilter
   }
+  costBasis?: WorkbenchCostBasis
+  costSnapshotSummary?: SnapshotCoverageSummary
   settings: PerformanceSettings
   weeklyFees: WeeklyFulfillmentFee[]
   shops: ShopSyncInfo[]
@@ -270,6 +288,56 @@ type MonthlyCostRecord = {
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100
+}
+
+type DailyAccumulator = {
+  date: string
+  cUnits: number
+  cSalesCents: bigint
+  cProfitMicros: bigint
+  jimeiUnits: number
+  jimeiSalesCents: bigint
+  jimeiProfitMicros: bigint
+  fbaUnits: number
+  fbaSalesCents: bigint
+  fbaProfitMicros: bigint
+  jitUnits: number
+  jitSalesCents: bigint
+  jitProfitMicros: bigint
+  u2Units: number
+  u2SalesCents: bigint
+  u2ProfitMicros: bigint
+  u4Units: number
+  u4SalesCents: bigint
+  u4ProfitMicros: bigint
+  totalUnits: number
+  totalSalesCents: bigint
+  totalProfitMicros: bigint
+}
+
+type MonthlyAccumulator = {
+  month: string
+  cUnits: number
+  cSalesCents: bigint
+  jimeiUnits: number
+  jimeiSalesCents: bigint
+  totalUnits: number
+  totalSalesCents: bigint
+}
+
+type EntityAccumulator = {
+  salesCents: bigint
+  pricedSalesCents: bigint
+  pricedUnits: number
+  grossProfitMicros: bigint
+  coveredSalesCents: bigint
+  inventoryValueMicros: bigint
+}
+
+type SkuPrecisionMeta = {
+  settledCents: bigint
+  settledUnits: number
+  grossProfitMicros: bigint | null
 }
 
 function listDateRange(from: string, to: string): string[] {
@@ -463,6 +531,7 @@ export async function buildPerformanceWorkbench(
     range?: WorkbenchRangePreset
     from?: string
     to?: string
+    costBasis?: WorkbenchCostBasis
     now?: Date
   } = {},
 ): Promise<PerformanceWorkbenchResponse> {
@@ -470,6 +539,7 @@ export async function buildPerformanceWorkbench(
   const yesterday = daysBefore(salesDay(now), 1)
   const shopFilter: WorkbenchShopFilter = options.shop ?? 'all'
   const entityFilter: WorkbenchEntityFilter = options.entity ?? 'all'
+  const costBasis: WorkbenchCostBasis = options.costBasis ?? 'live'
   const range = resolveDateRange(yesterday, options.range ?? '7d', options.from, options.to)
   const windowDates = listDateRange(range.from, range.to)
   const trailing14Dates = listDateRange(daysBefore(yesterday, 13), yesterday)
@@ -487,34 +557,46 @@ export async function buildPerformanceWorkbench(
     listWeeklyFulfillmentFees(env.DB),
   ])
 
-  const dailyMap = new Map<string, WorkbenchDailyPoint>()
+  const usdToCnyMicros = parseRateToMicros(settings.usdToCny) ?? 6_700_000n
+  const referralFeeRateMicros =
+    parseRateToMicros(settings.referralFeeRate, { allowZero: true }) ?? 150_000n
+  const storageFeeMicrosPerCuft =
+    parseRateToMicros(settings.storageFeeUsdPerCuft, { allowZero: true }) ?? 400_000n
+  const usdToCnyFx = {
+    fromCurrency: 'USD',
+    toCurrency: 'CNY',
+    rateMicros: usdToCnyMicros,
+    direction: 'multiply' as const,
+  }
+
+  const dailyMap = new Map<string, DailyAccumulator>()
   for (const date of windowDates) {
     dailyMap.set(date, {
       date,
       cUnits: 0,
-      cSalesUsd: 0,
-      cProfitCny: 0,
+      cSalesCents: 0n,
+      cProfitMicros: 0n,
       jimeiUnits: 0,
-      jimeiSalesUsd: 0,
-      jimeiProfitCny: 0,
+      jimeiSalesCents: 0n,
+      jimeiProfitMicros: 0n,
       fbaUnits: 0,
-      fbaSalesUsd: 0,
-      fbaProfitCny: 0,
+      fbaSalesCents: 0n,
+      fbaProfitMicros: 0n,
       jitUnits: 0,
-      jitSalesUsd: 0,
-      jitProfitCny: 0,
+      jitSalesCents: 0n,
+      jitProfitMicros: 0n,
       u2Units: 0,
-      u2SalesUsd: 0,
-      u2ProfitCny: 0,
+      u2SalesCents: 0n,
+      u2ProfitMicros: 0n,
       u4Units: 0,
-      u4SalesUsd: 0,
-      u4ProfitCny: 0,
+      u4SalesCents: 0n,
+      u4ProfitMicros: 0n,
       totalUnits: 0,
-      totalSalesUsd: 0,
-      totalProfitCny: 0,
+      totalSalesCents: 0n,
+      totalProfitMicros: 0n,
     })
   }
-  const monthlyMap = new Map<string, WorkbenchMonthlyPoint>()
+  const monthlyMap = new Map<string, MonthlyAccumulator>()
   const skuRows: WorkbenchSkuRow[] = []
   const jitMonitor: WorkbenchJitRow[] = []
   const newProducts: WorkbenchNewProductRow[] = []
@@ -523,11 +605,35 @@ export async function buildPerformanceWorkbench(
     c: emptyEntitySummary('c'),
     jimei: emptyEntitySummary('jimei'),
   }
-  const entityPriced = {
-    c: { salesUsd: 0, units: 0 },
-    jimei: { salesUsd: 0, units: 0 },
+  const entityAcc: Record<'c' | 'jimei', EntityAccumulator> = {
+    c: {
+      salesCents: 0n,
+      pricedSalesCents: 0n,
+      pricedUnits: 0,
+      grossProfitMicros: 0n,
+      coveredSalesCents: 0n,
+      inventoryValueMicros: 0n,
+    },
+    jimei: {
+      salesCents: 0n,
+      pricedSalesCents: 0n,
+      pricedUnits: 0,
+      grossProfitMicros: 0n,
+      coveredSalesCents: 0n,
+      inventoryValueMicros: 0n,
+    },
   }
-  const skuPricedUnitsMap = new Map<WorkbenchSkuRow, number>()
+  const skuPrecisionMap = new Map<WorkbenchSkuRow, SkuPrecisionMeta>()
+  const snapshotCoverageAcc = {
+    totalLines: 0,
+    completeLines: 0,
+    partialLines: 0,
+    missingLines: 0,
+    profitMicros: 0n,
+    hasProfit: false,
+    costMicros: 0n,
+    hasCost: false,
+  }
 
   for (const scope of scopes) {
     // Opportunistically ingest latest completed R2 inventory/listings snapshot if not yet processed
@@ -541,23 +647,24 @@ export async function buildPerformanceWorkbench(
     const sixMonthsAgo = daysBefore(yesterday, 180)
     const windowStartIso = dailySalesWindow(range.from).start
     const windowEndIso = dailySalesWindow(range.to).end
-    const [facts, snapshots, monthlyFactsRaw, monthlyCosts, settledRaw] = await Promise.all([
-      readDailyFactsRange(env.DB, scope.identity, allReadDates),
-      readCatalogSnapshots(env.DB, scope.shop, scope.identity.seller),
-      env.DB.prepare(
-        `SELECT substr(sale_date,1,7) AS month, sku, SUM(units) AS units,
+    const [facts, snapshots, monthlyFactsRaw, monthlyCosts, settledRaw, snapshotRollup] =
+      await Promise.all([
+        readDailyFactsRange(env.DB, scope.identity, allReadDates),
+        readCatalogSnapshots(env.DB, scope.shop, scope.identity.seller),
+        env.DB.prepare(
+          `SELECT substr(sale_date,1,7) AS month, sku, SUM(units) AS units,
            SUM(MAX(known_cents_sum, MAX(0, item_cents + shipping_cents - discount_cents))) AS settled_cents_sum
          FROM performance_daily_sku_facts
          WHERE seller=? AND connection_revision=? AND sale_date>=? AND sale_date<=? AND sku IS NOT NULL
          GROUP BY substr(sale_date,1,7), sku`,
-      )
-        .bind(scope.identity.seller, scope.identity.revision, sixMonthsAgo, yesterday)
-        .all<{ month: string; sku: string; units: number; settled_cents_sum: number }>(),
-      loadLatestMonthlyCosts(env.DB, scope.identity.seller, scope.shop, windowMonths),
-      Promise.resolve()
-        .then(() =>
-          env.DB.prepare(
-            `SELECT sku,
+        )
+          .bind(scope.identity.seller, scope.identity.revision, sixMonthsAgo, yesterday)
+          .all<{ month: string; sku: string; units: number; settled_cents_sum: number }>(),
+        loadLatestMonthlyCosts(env.DB, scope.identity.seller, scope.shop, windowMonths),
+        Promise.resolve()
+          .then(() =>
+            env.DB.prepare(
+              `SELECT sku,
                SUM(CASE
                  WHEN known_cents IS NOT NULL THEN known_cents
                  WHEN item_cents IS NOT NULL THEN MAX(0, item_cents + COALESCE(shipping_cents, 0) - COALESCE(discount_cents, 0))
@@ -567,14 +674,39 @@ export async function buildPerformanceWorkbench(
              FROM performance_order_lines
              WHERE seller=? AND connection_revision=? AND purchased_at>=? AND purchased_at<? AND sku IS NOT NULL
              GROUP BY sku`,
+            )
+              .bind(scope.identity.seller, scope.identity.revision, windowStartIso, windowEndIso)
+              .all<{ sku: string; settled_cents: number; settled_units: number }>(),
           )
-            .bind(scope.identity.seller, scope.identity.revision, windowStartIso, windowEndIso)
-            .all<{ sku: string; settled_cents: number; settled_units: number }>(),
-        )
-        .catch(() => ({
-          results: [] as { sku: string; settled_cents: number; settled_units: number }[],
+          .catch(() => ({
+            results: [] as { sku: string; settled_cents: number; settled_units: number }[],
+          })),
+        loadSnapshotRollupBySku(env.DB, scope.identity, range.from, range.to).catch(() => ({
+          bySku: new Map(),
+          summary: {
+            totalLines: 0,
+            completeLines: 0,
+            partialLines: 0,
+            missingLines: 0,
+            frozenGrossProfitCny: null,
+            frozenTotalCostCny: null,
+          },
         })),
-    ])
+      ])
+    snapshotCoverageAcc.totalLines += snapshotRollup.summary.totalLines
+    snapshotCoverageAcc.completeLines += snapshotRollup.summary.completeLines
+    snapshotCoverageAcc.partialLines += snapshotRollup.summary.partialLines
+    snapshotCoverageAcc.missingLines += snapshotRollup.summary.missingLines
+    for (const s of snapshotRollup.bySku.values()) {
+      if (s.hasProfit) {
+        snapshotCoverageAcc.profitMicros += s.grossProfitCnyMicros
+        snapshotCoverageAcc.hasProfit = true
+      }
+      if (s.completeLines > 0) {
+        snapshotCoverageAcc.costMicros += s.purchaseCostCnyMicros + s.freightCostCnyMicros
+        snapshotCoverageAcc.hasCost = true
+      }
+    }
     const settledBySku = new Map(settledRaw.results.map((r) => [r.sku, r]))
 
     const allSkus = new Set<string>()
@@ -598,22 +730,22 @@ export async function buildPerformanceWorkbench(
       const point = monthlyMap.get(mf.month) ?? {
         month: mf.month,
         cUnits: 0,
-        cSalesUsd: 0,
+        cSalesCents: 0n,
         jimeiUnits: 0,
-        jimeiSalesUsd: 0,
+        jimeiSalesCents: 0n,
         totalUnits: 0,
-        totalSalesUsd: 0,
+        totalSalesCents: 0n,
       }
-      const usd = mf.settled_cents_sum / 100
+      const cents = BigInt(Math.trunc(mf.settled_cents_sum))
       if (info.entity === 'c') {
         point.cUnits += mf.units
-        point.cSalesUsd = round2(point.cSalesUsd + usd)
+        point.cSalesCents += cents
       } else {
         point.jimeiUnits += mf.units
-        point.jimeiSalesUsd = round2(point.jimeiSalesUsd + usd)
+        point.jimeiSalesCents += cents
       }
       point.totalUnits += mf.units
-      point.totalSalesUsd = round2(point.totalSalesUsd + usd)
+      point.totalSalesCents += cents
       monthlyMap.set(mf.month, point)
     }
 
@@ -660,14 +792,18 @@ export async function buildPerformanceWorkbench(
         (info.code ? monthlyCosts.get(`${month}::CODE::${info.code.toUpperCase()}`) : undefined)
 
       const primaryCost = costLookup(targetCostMonth)
-      const purchaseUnitCny =
-        primaryCost?.purchase_price_micros != null ? primaryCost.purchase_price_micros / 1_000_000 : null
-      const freightUnitCny =
-        primaryCost?.unit_freight_micros != null ? primaryCost.unit_freight_micros / 1_000_000 : null
-      const primaryCostComplete = purchaseUnitCny !== null && freightUnitCny !== null
+      const purchaseUnitCnyMicros = primaryCost
+        ? costMicrosToCny(primaryCost.purchase_price_micros, primaryCost.currency, usdToCnyMicros)
+        : null
+      const freightUnitCnyMicros = primaryCost
+        ? costMicrosToCny(primaryCost.unit_freight_micros, primaryCost.currency, usdToCnyMicros)
+        : null
+      const purchaseUnitCny = microsToNumber(purchaseUnitCnyMicros)
+      const freightUnitCny = microsToNumber(freightUnitCnyMicros)
+      const primaryCostComplete = purchaseUnitCnyMicros !== null && freightUnitCnyMicros !== null
 
-      let totalPurchaseCny = 0
-      let totalFreightCny = 0
+      let totalPurchaseCnyMicros = 0n
+      let totalFreightCnyMicros = 0n
       let allSoldDaysHaveCost = true
 
       for (const f of skuFacts) {
@@ -700,24 +836,29 @@ export async function buildPerformanceWorkbench(
 
         const dayMonth = f.sale_date.slice(0, 7)
         const dayCost = costLookup(dayMonth)
-        const dayPurchase =
-          dayCost?.purchase_price_micros != null ? dayCost.purchase_price_micros / 1_000_000 : null
-        const dayFreight =
-          dayCost?.unit_freight_micros != null ? dayCost.unit_freight_micros / 1_000_000 : null
-        let dayProfitCny = 0
-        if (dayPurchase !== null && dayFreight !== null) {
-          const pCny = dayPurchase * f.units
-          const frCny = dayFreight * f.units
-          totalPurchaseCny += pCny
-          totalFreightCny += frCny
-          if (daySettledCents > 0 && dayPricedUnits > 0) {
-            const pricedRatio = f.units > 0 ? Math.min(1, dayPricedUnits / f.units) : 0
-            const daySalesUsd = daySettledCents / 100
-            dayProfitCny =
-              (daySalesUsd * (1 - settings.referralFeeRate) - (dayFeeCents * pricedRatio) / 100) *
-                settings.usdToCny -
-              pCny * pricedRatio -
-              frCny * pricedRatio
+        const dayPurchaseCnyMicros = dayCost
+          ? costMicrosToCny(dayCost.purchase_price_micros, dayCost.currency, usdToCnyMicros)
+          : null
+        const dayFreightCnyMicros = dayCost
+          ? costMicrosToCny(dayCost.unit_freight_micros, dayCost.currency, usdToCnyMicros)
+          : null
+        let dayProfitCnyMicros = 0n
+        if (dayPurchaseCnyMicros !== null && dayFreightCnyMicros !== null) {
+          totalPurchaseCnyMicros += multiplyMicrosByInt(dayPurchaseCnyMicros, f.units) ?? 0n
+          totalFreightCnyMicros += multiplyMicrosByInt(dayFreightCnyMicros, f.units) ?? 0n
+          const dayProfit = computeOrderProfitMicros({
+            revenueUsdCents: daySettledCents > 0 ? daySettledCents : null,
+            settledUnits: dayPricedUnits,
+            totalUnits: f.units,
+            referralFeeRateMicros,
+            totalFulfillmentFeeUsdCents: dayFeeCents,
+            usdToCnyMicros,
+            purchaseUnitMicros: dayCost!.purchase_price_micros,
+            freightUnitMicros: dayCost!.unit_freight_micros,
+            costCurrency: dayCost!.currency,
+          })
+          if (dayProfit.grossProfitCnyMicros !== null) {
+            dayProfitCnyMicros = dayProfit.grossProfitCnyMicros
           }
         } else if (f.units > 0) {
           allSoldDaysHaveCost = false
@@ -725,38 +866,38 @@ export async function buildPerformanceWorkbench(
 
         const trendPoint = dailyMap.get(f.sale_date)
         if (trendPoint) {
-          const daySalesUsd = daySettledCents / 100
+          const daySalesCentsBig = BigInt(Math.trunc(daySettledCents))
           const dayIsJit = skuIsJit(sku) || /j1t/i.test(sku)
           if (entity === 'c') {
             trendPoint.cUnits += f.units
-            trendPoint.cSalesUsd = round2(trendPoint.cSalesUsd + daySalesUsd)
-            trendPoint.cProfitCny = round2(trendPoint.cProfitCny + dayProfitCny)
+            trendPoint.cSalesCents += daySalesCentsBig
+            trendPoint.cProfitMicros += dayProfitCnyMicros
           } else {
             trendPoint.jimeiUnits += f.units
-            trendPoint.jimeiSalesUsd = round2(trendPoint.jimeiSalesUsd + daySalesUsd)
-            trendPoint.jimeiProfitCny = round2(trendPoint.jimeiProfitCny + dayProfitCny)
+            trendPoint.jimeiSalesCents += daySalesCentsBig
+            trendPoint.jimeiProfitMicros += dayProfitCnyMicros
           }
           if (dayIsJit) {
             trendPoint.jitUnits += f.units
-            trendPoint.jitSalesUsd = round2(trendPoint.jitSalesUsd + daySalesUsd)
-            trendPoint.jitProfitCny = round2(trendPoint.jitProfitCny + dayProfitCny)
+            trendPoint.jitSalesCents += daySalesCentsBig
+            trendPoint.jitProfitMicros += dayProfitCnyMicros
           } else {
             trendPoint.fbaUnits += f.units
-            trendPoint.fbaSalesUsd = round2(trendPoint.fbaSalesUsd + daySalesUsd)
-            trendPoint.fbaProfitCny = round2(trendPoint.fbaProfitCny + dayProfitCny)
+            trendPoint.fbaSalesCents += daySalesCentsBig
+            trendPoint.fbaProfitMicros += dayProfitCnyMicros
           }
           if (scope.shop === 'U2') {
             trendPoint.u2Units += f.units
-            trendPoint.u2SalesUsd = round2(trendPoint.u2SalesUsd + daySalesUsd)
-            trendPoint.u2ProfitCny = round2(trendPoint.u2ProfitCny + dayProfitCny)
+            trendPoint.u2SalesCents += daySalesCentsBig
+            trendPoint.u2ProfitMicros += dayProfitCnyMicros
           } else {
             trendPoint.u4Units += f.units
-            trendPoint.u4SalesUsd = round2(trendPoint.u4SalesUsd + daySalesUsd)
-            trendPoint.u4ProfitCny = round2(trendPoint.u4ProfitCny + dayProfitCny)
+            trendPoint.u4SalesCents += daySalesCentsBig
+            trendPoint.u4ProfitMicros += dayProfitCnyMicros
           }
           trendPoint.totalUnits += f.units
-          trendPoint.totalSalesUsd = round2(trendPoint.totalSalesUsd + daySalesUsd)
-          trendPoint.totalProfitCny = round2(trendPoint.totalProfitCny + dayProfitCny)
+          trendPoint.totalSalesCents += daySalesCentsBig
+          trendPoint.totalProfitMicros += dayProfitCnyMicros
         }
       }
 
@@ -767,35 +908,85 @@ export async function buildPerformanceWorkbench(
       const settledUnits = exactSettled
         ? Math.min(units, Math.max(exactSettled.settled_units, 0))
         : Math.min(units, factKnownUnits)
-      const pricedRatio = units > 0 && settledUnits > 0 ? Math.min(1, settledUnits / units) : 0
+      const settledCentsBig = BigInt(Math.trunc(settledCents))
+      const salesUsdMicros = settledCentsBig * CENTS_TO_MICROS
 
-      const salesUsd = round2(settledCents / 100)
+      const salesUsd = centsToNumber(settledCentsBig) ?? 0
       const avgPriceUsd =
         settledUnits > 0
-          ? round2(salesUsd / settledUnits)
+          ? (microsToCentsNumber(roundDivHalfUp(salesUsdMicros, BigInt(settledUnits))) ?? null)
           : snap?.price_cents != null
-            ? round2(snap.price_cents / 100)
+            ? centsToNumber(snap.price_cents)
             : null
-      const referralFeeUsd = round2(salesUsd * settings.referralFeeRate)
-      const fulfillmentFeeUsd = round2(
-        (fulfillmentFeeCentsSum * (settledUnits > 0 ? pricedRatio : 1)) / 100,
-      )
-      const pricedPurchaseCny = totalPurchaseCny * pricedRatio
-      const pricedFreightCny = totalFreightCny * pricedRatio
-      const costMissing = units > 0 ? !allSoldDaysHaveCost : !primaryCostComplete
-      const grossProfitCny =
-        settledUnits > 0 && !costMissing && settledCents > 0
-          ? round2(
-              (salesUsd * (1 - settings.referralFeeRate) - fulfillmentFeeUsd) * settings.usdToCny -
-                pricedPurchaseCny -
-                pricedFreightCny,
-            )
-          : null
+
+      const referralFeeUsdMicros = applyRateMicros(salesUsdMicros, referralFeeRateMicros)
+      const rawFulfillmentMicros = BigInt(Math.trunc(fulfillmentFeeCentsSum)) * CENTS_TO_MICROS
+      const fulfillmentFeeUsdMicros =
+        units > 0 && settledUnits > 0 && settledUnits < units
+          ? roundDivHalfUp(rawFulfillmentMicros * BigInt(settledUnits), BigInt(units))
+          : rawFulfillmentMicros
+      const referralFeeUsd = microsToCentsNumber(referralFeeUsdMicros) ?? 0
+      const fulfillmentFeeUsd = microsToCentsNumber(fulfillmentFeeUsdMicros) ?? 0
+
+      const pricedPurchaseCnyMicros =
+        units > 0 && settledUnits > 0
+          ? settledUnits < units
+            ? roundDivHalfUp(totalPurchaseCnyMicros * BigInt(settledUnits), BigInt(units))
+            : totalPurchaseCnyMicros
+          : 0n
+      const pricedFreightCnyMicros =
+        units > 0 && settledUnits > 0
+          ? settledUnits < units
+            ? roundDivHalfUp(totalFreightCnyMicros * BigInt(settledUnits), BigInt(units))
+            : totalFreightCnyMicros
+          : 0n
+
+      const snapRollup = costBasis === 'snapshot' ? snapshotRollup.bySku.get(sku) : undefined
+      const effectiveCostMissing = snapRollup
+        ? snapRollup.hasAnyMissing
+        : units > 0
+          ? !allSoldDaysHaveCost
+          : !primaryCostComplete
+      const effectivePurchaseCostMicros = snapRollup
+        ? snapRollup.purchaseCostCnyMicros
+        : pricedPurchaseCnyMicros
+      const effectiveFreightCostMicros = snapRollup
+        ? snapRollup.freightCostCnyMicros
+        : pricedFreightCnyMicros
+      const effectiveFulfillmentFeeUsd = snapRollup
+        ? (centsToNumber(snapRollup.fulfillmentFeeUsdCents) ?? fulfillmentFeeUsd)
+        : fulfillmentFeeUsd
+      const effectivePurchaseUnitCny =
+        snapRollup?.latestPurchaseUnitCnyMicros != null
+          ? microsToNumber(snapRollup.latestPurchaseUnitCnyMicros)
+          : purchaseUnitCny
+      const effectiveFreightUnitCny =
+        snapRollup?.latestFreightUnitCnyMicros != null
+          ? microsToNumber(snapRollup.latestFreightUnitCnyMicros)
+          : freightUnitCny
+
+      let grossProfitCnyMicros: bigint | null = null
+      if (snapRollup) {
+        grossProfitCnyMicros =
+          !snapRollup.hasAnyMissing && snapRollup.hasProfit ? snapRollup.grossProfitCnyMicros : null
+      } else if (settledUnits > 0 && !effectiveCostMissing && settledCents > 0) {
+        const netUsdMicros = salesUsdMicros - referralFeeUsdMicros - fulfillmentFeeUsdMicros
+        const netCnyMicros = convertCurrencyMicros(netUsdMicros, usdToCnyFx)!
+        grossProfitCnyMicros = netCnyMicros - pricedPurchaseCnyMicros - pricedFreightCnyMicros
+      }
+      const costMissing = effectiveCostMissing
+      const grossProfitCny = microsToCentsNumber(grossProfitCnyMicros)
       const unitProfitCny =
-        grossProfitCny !== null && settledUnits > 0 ? round2(grossProfitCny / settledUnits) : null
+        grossProfitCnyMicros !== null && settledUnits > 0
+          ? microsToCentsNumber(roundDivHalfUp(grossProfitCnyMicros, BigInt(settledUnits)))
+          : null
+      const effectiveFxForMargin = snapRollup?.latestFxRateMicros
+        ? { ...usdToCnyFx, rateMicros: BigInt(snapRollup.latestFxRateMicros) }
+        : usdToCnyFx
+      const salesCnyMicros = convertCurrencyMicros(salesUsdMicros, effectiveFxForMargin) ?? 0n
       const grossMarginRate =
-        grossProfitCny !== null && salesUsd > 0
-          ? round2((grossProfitCny / (salesUsd * settings.usdToCny)) * 100)
+        grossProfitCnyMicros !== null && salesCnyMicros > 0n
+          ? ratioPercent(grossProfitCnyMicros, salesCnyMicros, 2)
           : null
 
       const sellableQty = snap?.sellable_qty ?? null
@@ -829,9 +1020,15 @@ export async function buildPerformanceWorkbench(
         }
       }
 
+      const unitVolMicros =
+        snap?.unit_volume_cuft != null
+          ? (parseRateToMicros(snap.unit_volume_cuft, { allowZero: true }) ?? null)
+          : null
       const monthlyStorageUsd =
-        snap?.unit_volume_cuft != null && sellableQty !== null
-          ? round2(sellableQty * snap.unit_volume_cuft * settings.storageFeeUsdPerCuft)
+        unitVolMicros !== null && sellableQty !== null
+          ? microsToCentsNumber(
+              applyRateMicros(unitVolMicros * BigInt(Math.trunc(sellableQty)), storageFeeMicrosPerCuft),
+            )
           : null
 
       const spark7 = trailing7Dates.map((d) => dayUnitsMap.get(d) ?? 0)
@@ -839,33 +1036,32 @@ export async function buildPerformanceWorkbench(
       const displayOperator =
         entity === 'jimei' ? info.operator || '集美' : info.operator || '待分配运营'
 
-      // Update entity summary
+      // Update entity summary using exact BigInt accumulators
       const es = entitySummaries[entity]
+      const ea = entityAcc[entity]
       es.units += units
       es.cancelledUnits += cancelledUnits
-      es.salesUsd = round2(es.salesUsd + salesUsd)
-      es.salesCny = round2(es.salesUsd * settings.usdToCny)
+      ea.salesCents += settledCentsBig
       if (settledUnits > 0) {
-        entityPriced[entity].salesUsd = round2(entityPriced[entity].salesUsd + salesUsd)
-        entityPriced[entity].units += settledUnits
+        ea.pricedSalesCents += settledCentsBig
+        ea.pricedUnits += settledUnits
       }
       if (isJitChannel) es.jitUnits += units
       if (units > 0) es.activeSkuCount++
       if (sellableQty !== null) {
         es.sellableQty += sellableQty
         if (units === 0 && sellableQty > 0) es.zeroSaleInStockCount++
-        if (purchaseUnitCny !== null) {
-          es.inventoryValueCny = round2(
-            es.inventoryValueCny + sellableQty * (purchaseUnitCny + (freightUnitCny ?? 0)),
-          )
+        if (purchaseUnitCnyMicros !== null) {
+          const unitInvMicros = purchaseUnitCnyMicros + (freightUnitCnyMicros ?? 0n)
+          ea.inventoryValueMicros += multiplyMicrosByInt(unitInvMicros, sellableQty) ?? 0n
         }
       }
       if (inboundQty !== null) es.inboundQty += inboundQty
       if (reservedQty !== null) es.reservedQty += reservedQty
       if (units > 0) {
-        if (grossProfitCny !== null) {
-          es.grossProfitCny = round2(es.grossProfitCny + grossProfitCny)
-          es.costCoveredSalesUsd = round2(es.costCoveredSalesUsd + salesUsd)
+        if (grossProfitCnyMicros !== null) {
+          ea.grossProfitMicros += grossProfitCnyMicros
+          ea.coveredSalesCents += settledCentsBig
         } else if (costMissing) {
           es.missingCostSkuCount++
           es.missingCostUnits += units
@@ -890,12 +1086,14 @@ export async function buildPerformanceWorkbench(
         salesUsd,
         avgPriceUsd,
         referralFeeUsd,
-        fulfillmentFeeUsd,
+        fulfillmentFeeUsd: effectiveFulfillmentFeeUsd,
         fulfillmentFeeSource: feeSource,
-        purchaseUnitCny,
-        freightUnitCny,
-        purchaseCostCny: settledUnits > 0 && !costMissing ? round2(pricedPurchaseCny) : null,
-        firstLegFreightCny: settledUnits > 0 && !costMissing ? round2(pricedFreightCny) : null,
+        purchaseUnitCny: effectivePurchaseUnitCny,
+        freightUnitCny: effectiveFreightUnitCny,
+        purchaseCostCny:
+          settledUnits > 0 && !costMissing ? microsToCentsNumber(effectivePurchaseCostMicros) : null,
+        firstLegFreightCny:
+          settledUnits > 0 && !costMissing ? microsToCentsNumber(effectiveFreightCostMicros) : null,
         grossProfitCny,
         unitProfitCny,
         grossMarginRate,
@@ -913,7 +1111,11 @@ export async function buildPerformanceWorkbench(
         spark7,
       }
       skuRows.push(skuRow)
-      skuPricedUnitsMap.set(skuRow, settledUnits)
+      skuPrecisionMap.set(skuRow, {
+        settledCents: settledCentsBig,
+        settledUnits,
+        grossProfitMicros: grossProfitCnyMicros,
+      })
 
       if (isJitChannel && (units > 0 || units14d > 0 || (sellableQty !== null && sellableQty === 0))) {
         const recommendation: WorkbenchJitRow['recommendation'] =
@@ -960,142 +1162,212 @@ export async function buildPerformanceWorkbench(
     }
   }
 
-  // Finalize entity rates (compute avgPriceUsd over settled/priced units, never dividing by unpriced PENDING units)
+  // Finalize entity rates from exact BigInt accumulators
   for (const entityKey of ['c', 'jimei'] as const) {
     const es = entitySummaries[entityKey]
-    const ep = entityPriced[entityKey]
-    es.avgPriceUsd = ep.units > 0 ? round2(ep.salesUsd / ep.units) : null
-    es.jitShare = es.units > 0 ? round2((es.jitUnits / es.units) * 100) : 0
-    es.grossMarginRate =
-      es.costCoveredSalesUsd > 0
-        ? round2((es.grossProfitCny / (es.costCoveredSalesUsd * settings.usdToCny)) * 100)
+    const ea = entityAcc[entityKey]
+    const entitySalesUsdMicros = ea.salesCents * CENTS_TO_MICROS
+    const entityCoveredCnyMicros =
+      convertCurrencyMicros(ea.coveredSalesCents * CENTS_TO_MICROS, usdToCnyFx) ?? 0n
+    es.salesUsd = centsToNumber(ea.salesCents) ?? 0
+    es.salesCny = microsToCentsNumber(convertCurrencyMicros(entitySalesUsdMicros, usdToCnyFx)) ?? 0
+    es.avgPriceUsd =
+      ea.pricedUnits > 0
+        ? (microsToCentsNumber(
+            roundDivHalfUp(ea.pricedSalesCents * CENTS_TO_MICROS, BigInt(ea.pricedUnits)),
+          ) ?? null)
         : null
+    es.grossProfitCny = microsToCentsNumber(ea.grossProfitMicros) ?? 0
+    es.costCoveredSalesUsd = centsToNumber(ea.coveredSalesCents) ?? 0
+    es.inventoryValueCny = microsToCentsNumber(ea.inventoryValueMicros) ?? 0
+    es.jitShare = es.units > 0 ? (ratioPercent(es.jitUnits, es.units, 2) ?? 0) : 0
+    es.grossMarginRate =
+      entityCoveredCnyMicros > 0n ? ratioPercent(ea.grossProfitMicros, entityCoveredCnyMicros, 2) : null
   }
 
-  // Operator breakdown
-  const operatorMap = new Map<string, WorkbenchOperatorRow & { coveredSalesUsd: number }>()
+  // Operator breakdown using exact BigInt accumulators
+  const operatorMap = new Map<
+    string,
+    {
+      operator: string
+      entity: 'c' | 'jimei'
+      units: number
+      salesCents: bigint
+      grossProfitMicros: bigint
+      coveredSalesCents: bigint
+      missingCostSkuCount: number
+      jitUnits: number
+      skuCount: number
+    }
+  >()
   for (const row of skuRows) {
     if (row.units === 0 && (row.sellableQty ?? 0) === 0) continue
+    const prec = skuPrecisionMap.get(row)!
     const key = `${row.entity}::${row.operator}`
     const op = operatorMap.get(key) ?? {
       operator: row.operator,
       entity: row.entity,
       units: 0,
-      salesUsd: 0,
-      grossProfitCny: 0,
-      grossMarginRate: null,
+      salesCents: 0n,
+      grossProfitMicros: 0n,
+      coveredSalesCents: 0n,
       missingCostSkuCount: 0,
       jitUnits: 0,
       skuCount: 0,
-      coveredSalesUsd: 0,
     }
     op.skuCount++
     op.units += row.units
-    op.salesUsd = round2(op.salesUsd + row.salesUsd)
+    op.salesCents += prec.settledCents
     if (row.channel === 'JIT') op.jitUnits += row.units
-    if (row.grossProfitCny !== null) {
-      op.grossProfitCny = round2(op.grossProfitCny + row.grossProfitCny)
-      op.coveredSalesUsd = round2(op.coveredSalesUsd + row.salesUsd)
+    if (prec.grossProfitMicros !== null) {
+      op.grossProfitMicros += prec.grossProfitMicros
+      op.coveredSalesCents += prec.settledCents
     } else if (row.units > 0 && row.costMissing) {
       op.missingCostSkuCount++
     }
     operatorMap.set(key, op)
   }
   const operators: WorkbenchOperatorRow[] = [...operatorMap.values()]
-    .map(({ coveredSalesUsd, ...rest }) => ({
-      ...rest,
-      grossMarginRate:
-        coveredSalesUsd > 0
-          ? round2((rest.grossProfitCny / (coveredSalesUsd * settings.usdToCny)) * 100)
-          : null,
-    }))
+    .map((op) => {
+      const coveredCnyMicros =
+        convertCurrencyMicros(op.coveredSalesCents * CENTS_TO_MICROS, usdToCnyFx) ?? 0n
+      return {
+        operator: op.operator,
+        entity: op.entity,
+        units: op.units,
+        salesUsd: centsToNumber(op.salesCents) ?? 0,
+        grossProfitCny: microsToCentsNumber(op.grossProfitMicros) ?? 0,
+        grossMarginRate:
+          coveredCnyMicros > 0n ? ratioPercent(op.grossProfitMicros, coveredCnyMicros, 2) : null,
+        missingCostSkuCount: op.missingCostSkuCount,
+        jitUnits: op.jitUnits,
+        skuCount: op.skuCount,
+      }
+    })
     .sort((a, b) => b.salesUsd - a.salesUsd || b.units - a.units)
 
-  // Product-code grouping ("品名业绩")
+  // Product-code grouping ("品名业绩") using exact BigInt accumulators
   const groupMap = new Map<
     string,
-    WorkbenchProductGroupRow & {
+    {
+      code: string
+      name: string
+      entity: 'c' | 'jimei'
       operatorSet: Set<string>
-      coveredSalesUsd: number
-      pricedSalesUsd: number
+      factory: string | null
+      craft: string | null
+      skuCount: number
+      units: number
+      salesCents: bigint
+      grossProfitMicros: bigint
+      coveredSalesCents: bigint
+      pricedSalesCents: bigint
       pricedUnits: number
+      missingCostSkuCount: number
+      jitUnits: number
+      sellableQty: number
+      inboundQty: number
       rateSum: number
     }
   >()
   for (const row of skuRows) {
+    const prec = skuPrecisionMap.get(row)!
     const key = `${row.entity}::${row.code}`
     const g = groupMap.get(key) ?? {
       code: row.code,
       name: row.name,
       entity: row.entity,
-      operators: [],
       operatorSet: new Set<string>(),
       factory: row.factory,
       craft: row.craft,
       skuCount: 0,
       units: 0,
-      salesUsd: 0,
-      avgPriceUsd: null,
-      grossProfitCny: 0,
-      grossMarginRate: null,
+      salesCents: 0n,
+      grossProfitMicros: 0n,
+      coveredSalesCents: 0n,
+      pricedSalesCents: 0n,
+      pricedUnits: 0,
       missingCostSkuCount: 0,
       jitUnits: 0,
       sellableQty: 0,
       inboundQty: 0,
-      daysOfSupply: null,
-      coveredSalesUsd: 0,
-      pricedSalesUsd: 0,
-      pricedUnits: 0,
       rateSum: 0,
     }
     g.skuCount++
     g.operatorSet.add(row.operator)
     g.units += row.units
-    g.salesUsd = round2(g.salesUsd + row.salesUsd)
-    const rowPricedUnits = skuPricedUnitsMap.get(row) ?? 0
-    if (rowPricedUnits > 0) {
-      g.pricedSalesUsd = round2(g.pricedSalesUsd + row.salesUsd)
-      g.pricedUnits += rowPricedUnits
+    g.salesCents += prec.settledCents
+    if (prec.settledUnits > 0) {
+      g.pricedSalesCents += prec.settledCents
+      g.pricedUnits += prec.settledUnits
     }
     if (row.channel === 'JIT') g.jitUnits += row.units
     if (row.sellableQty !== null) g.sellableQty += row.sellableQty
     if (row.inboundQty !== null) g.inboundQty += row.inboundQty
     g.rateSum += row.dailyRate14d
-    if (row.grossProfitCny !== null) {
-      g.grossProfitCny = round2(g.grossProfitCny + row.grossProfitCny)
-      g.coveredSalesUsd = round2(g.coveredSalesUsd + row.salesUsd)
+    if (prec.grossProfitMicros !== null) {
+      g.grossProfitMicros += prec.grossProfitMicros
+      g.coveredSalesCents += prec.settledCents
     } else if (row.units > 0 && row.costMissing) {
       g.missingCostSkuCount++
     }
     groupMap.set(key, g)
   }
   const productGroups: WorkbenchProductGroupRow[] = [...groupMap.values()]
-    .map(({ operatorSet, coveredSalesUsd, pricedSalesUsd, pricedUnits, rateSum, ...rest }) => ({
-      ...rest,
-      operators: [...operatorSet],
-      avgPriceUsd: pricedUnits > 0 ? round2(pricedSalesUsd / pricedUnits) : null,
-      grossMarginRate:
-        coveredSalesUsd > 0
-          ? round2((rest.grossProfitCny / (coveredSalesUsd * settings.usdToCny)) * 100)
-          : null,
-      daysOfSupply: rateSum > 0 && rest.sellableQty > 0 ? round2(rest.sellableQty / rateSum) : null,
-    }))
+    .map((g) => {
+      const coveredCnyMicros =
+        convertCurrencyMicros(g.coveredSalesCents * CENTS_TO_MICROS, usdToCnyFx) ?? 0n
+      return {
+        code: g.code,
+        name: g.name,
+        entity: g.entity,
+        operators: [...g.operatorSet],
+        factory: g.factory,
+        craft: g.craft,
+        skuCount: g.skuCount,
+        units: g.units,
+        salesUsd: centsToNumber(g.salesCents) ?? 0,
+        avgPriceUsd:
+          g.pricedUnits > 0
+            ? (microsToCentsNumber(
+                roundDivHalfUp(g.pricedSalesCents * CENTS_TO_MICROS, BigInt(g.pricedUnits)),
+              ) ?? null)
+            : null,
+        grossProfitCny: microsToCentsNumber(g.grossProfitMicros) ?? 0,
+        grossMarginRate:
+          coveredCnyMicros > 0n ? ratioPercent(g.grossProfitMicros, coveredCnyMicros, 2) : null,
+        missingCostSkuCount: g.missingCostSkuCount,
+        jitUnits: g.jitUnits,
+        sellableQty: g.sellableQty,
+        inboundQty: g.inboundQty,
+        daysOfSupply: g.rateSum > 0 && g.sellableQty > 0 ? round2(g.sellableQty / g.rateSum) : null,
+      }
+    })
     .sort((a, b) => b.salesUsd - a.salesUsd || b.units - a.units || b.sellableQty - a.sellableQty)
 
-  // Totals across selected entities
+  // Totals across selected entities using exact BigInt accumulators
   const totalUnits = entitySummaries.c.units + entitySummaries.jimei.units
-  const totalSalesUsd = round2(entitySummaries.c.salesUsd + entitySummaries.jimei.salesUsd)
-  const totalPricedUnits = entityPriced.c.units + entityPriced.jimei.units
-  const totalPricedSalesUsd = round2(entityPriced.c.salesUsd + entityPriced.jimei.salesUsd)
-  const totalGrossProfitCny = round2(
-    entitySummaries.c.grossProfitCny + entitySummaries.jimei.grossProfitCny,
-  )
-  const totalCoveredSalesUsd = round2(
-    entitySummaries.c.costCoveredSalesUsd + entitySummaries.jimei.costCoveredSalesUsd,
-  )
-  const missingCostSalesUsd = round2(
-    skuRows.filter((r) => r.units > 0 && r.costMissing).reduce((sum, r) => sum + r.salesUsd, 0),
-  )
+  const totalSalesCents = entityAcc.c.salesCents + entityAcc.jimei.salesCents
+  const totalPricedUnits = entityAcc.c.pricedUnits + entityAcc.jimei.pricedUnits
+  const totalPricedSalesCents = entityAcc.c.pricedSalesCents + entityAcc.jimei.pricedSalesCents
+  const totalGrossProfitMicros = entityAcc.c.grossProfitMicros + entityAcc.jimei.grossProfitMicros
+  const totalCoveredSalesCents = entityAcc.c.coveredSalesCents + entityAcc.jimei.coveredSalesCents
+  const totalInventoryValueMicros =
+    entityAcc.c.inventoryValueMicros + entityAcc.jimei.inventoryValueMicros
+  const missingCostSalesCents = skuRows.reduce((sum, r) => {
+    if (r.units > 0 && r.costMissing) {
+      return sum + (skuPrecisionMap.get(r)?.settledCents ?? 0n)
+    }
+    return sum
+  }, 0n)
+  const totalSalesUsd = centsToNumber(totalSalesCents) ?? 0
+  const totalSalesCny =
+    microsToCentsNumber(convertCurrencyMicros(totalSalesCents * CENTS_TO_MICROS, usdToCnyFx)) ?? 0
+  const totalGrossProfitCny = microsToCentsNumber(totalGrossProfitMicros) ?? 0
+  const totalCoveredSalesUsd = centsToNumber(totalCoveredSalesCents) ?? 0
+  const totalCoveredCnyMicros =
+    convertCurrencyMicros(totalCoveredSalesCents * CENTS_TO_MICROS, usdToCnyFx) ?? 0n
+  const missingCostSalesUsd = centsToNumber(missingCostSalesCents) ?? 0
 
   const inventoryAlerts = skuRows
     .filter((r) => ['stockout', 'urgent', 'safety', 'overstock'].includes(r.stockAlert))
@@ -1121,6 +1393,45 @@ export async function buildPerformanceWorkbench(
   })
   newProducts.sort((a, b) => a.ageDays - b.ageDays || b.units - a.units)
 
+  const dailyTrend: WorkbenchDailyPoint[] = [...dailyMap.values()]
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .map((pt) => ({
+      date: pt.date,
+      cUnits: pt.cUnits,
+      cSalesUsd: centsToNumber(pt.cSalesCents) ?? 0,
+      cProfitCny: microsToCentsNumber(pt.cProfitMicros) ?? 0,
+      jimeiUnits: pt.jimeiUnits,
+      jimeiSalesUsd: centsToNumber(pt.jimeiSalesCents) ?? 0,
+      jimeiProfitCny: microsToCentsNumber(pt.jimeiProfitMicros) ?? 0,
+      fbaUnits: pt.fbaUnits,
+      fbaSalesUsd: centsToNumber(pt.fbaSalesCents) ?? 0,
+      fbaProfitCny: microsToCentsNumber(pt.fbaProfitMicros) ?? 0,
+      jitUnits: pt.jitUnits,
+      jitSalesUsd: centsToNumber(pt.jitSalesCents) ?? 0,
+      jitProfitCny: microsToCentsNumber(pt.jitProfitMicros) ?? 0,
+      u2Units: pt.u2Units,
+      u2SalesUsd: centsToNumber(pt.u2SalesCents) ?? 0,
+      u2ProfitCny: microsToCentsNumber(pt.u2ProfitMicros) ?? 0,
+      u4Units: pt.u4Units,
+      u4SalesUsd: centsToNumber(pt.u4SalesCents) ?? 0,
+      u4ProfitCny: microsToCentsNumber(pt.u4ProfitMicros) ?? 0,
+      totalUnits: pt.totalUnits,
+      totalSalesUsd: centsToNumber(pt.totalSalesCents) ?? 0,
+      totalProfitCny: microsToCentsNumber(pt.totalProfitMicros) ?? 0,
+    }))
+
+  const monthlyReview: WorkbenchMonthlyPoint[] = [...monthlyMap.values()]
+    .sort((a, b) => a.month.localeCompare(b.month))
+    .map((m) => ({
+      month: m.month,
+      cUnits: m.cUnits,
+      cSalesUsd: centsToNumber(m.cSalesCents) ?? 0,
+      jimeiUnits: m.jimeiUnits,
+      jimeiSalesUsd: centsToNumber(m.jimeiSalesCents) ?? 0,
+      totalUnits: m.totalUnits,
+      totalSalesUsd: centsToNumber(m.totalSalesCents) ?? 0,
+    }))
+
   return {
     generatedAt: now.toISOString(),
     yesterday,
@@ -1132,6 +1443,19 @@ export async function buildPerformanceWorkbench(
       shop: shopFilter,
       entity: entityFilter,
     },
+    costBasis,
+    costSnapshotSummary: {
+      totalLines: snapshotCoverageAcc.totalLines,
+      completeLines: snapshotCoverageAcc.completeLines,
+      partialLines: snapshotCoverageAcc.partialLines,
+      missingLines: snapshotCoverageAcc.missingLines,
+      frozenGrossProfitCny: snapshotCoverageAcc.hasProfit
+        ? microsToCentsNumber(snapshotCoverageAcc.profitMicros)
+        : null,
+      frozenTotalCostCny: snapshotCoverageAcc.hasCost
+        ? microsToCentsNumber(snapshotCoverageAcc.costMicros)
+        : null,
+    },
     settings,
     weeklyFees,
     shops: shopInfos,
@@ -1139,12 +1463,17 @@ export async function buildPerformanceWorkbench(
       units: totalUnits,
       cancelledUnits: entitySummaries.c.cancelledUnits + entitySummaries.jimei.cancelledUnits,
       salesUsd: totalSalesUsd,
-      salesCny: round2(totalSalesUsd * settings.usdToCny),
-      avgPriceUsd: totalPricedUnits > 0 ? round2(totalPricedSalesUsd / totalPricedUnits) : null,
+      salesCny: totalSalesCny,
+      avgPriceUsd:
+        totalPricedUnits > 0
+          ? (microsToCentsNumber(
+              roundDivHalfUp(totalPricedSalesCents * CENTS_TO_MICROS, BigInt(totalPricedUnits)),
+            ) ?? null)
+          : null,
       grossProfitCny: totalGrossProfitCny,
       grossMarginRate:
-        totalCoveredSalesUsd > 0
-          ? round2((totalGrossProfitCny / (totalCoveredSalesUsd * settings.usdToCny)) * 100)
+        totalCoveredCnyMicros > 0n
+          ? ratioPercent(totalGrossProfitMicros, totalCoveredCnyMicros, 2)
           : null,
       costCoveredSalesUsd: totalCoveredSalesUsd,
       missingCostSkuCount:
@@ -1154,27 +1483,26 @@ export async function buildPerformanceWorkbench(
       jitUnits: entitySummaries.c.jitUnits + entitySummaries.jimei.jitUnits,
       jitShare:
         totalUnits > 0
-          ? round2(((entitySummaries.c.jitUnits + entitySummaries.jimei.jitUnits) / totalUnits) * 100)
+          ? (ratioPercent(entitySummaries.c.jitUnits + entitySummaries.jimei.jitUnits, totalUnits, 2) ??
+            0)
           : 0,
       sellableQty: entitySummaries.c.sellableQty + entitySummaries.jimei.sellableQty,
       inboundQty: entitySummaries.c.inboundQty + entitySummaries.jimei.inboundQty,
       reservedQty: entitySummaries.c.reservedQty + entitySummaries.jimei.reservedQty,
-      inventoryValueCny: round2(
-        entitySummaries.c.inventoryValueCny + entitySummaries.jimei.inventoryValueCny,
-      ),
+      inventoryValueCny: microsToCentsNumber(totalInventoryValueMicros) ?? 0,
       activeSkuCount: entitySummaries.c.activeSkuCount + entitySummaries.jimei.activeSkuCount,
       zeroSaleInStockCount:
         entitySummaries.c.zeroSaleInStockCount + entitySummaries.jimei.zeroSaleInStockCount,
       alertCounts,
     },
     entities: entitySummaries,
-    dailyTrend: [...dailyMap.values()].sort((a, b) => a.date.localeCompare(b.date)),
+    dailyTrend,
     operators,
     productGroups,
     skuRows,
     jitMonitor,
     inventoryAlerts,
     newProducts,
-    monthlyReview: [...monthlyMap.values()].sort((a, b) => a.month.localeCompare(b.month)),
+    monthlyReview,
   }
 }

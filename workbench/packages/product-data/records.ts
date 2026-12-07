@@ -4,6 +4,7 @@ import { salesSkuOwners, salesTeamMembers } from '../store-sales/assignments'
 import { cSalesOwner, cSalesOwners, cSalesProductName, jimeiProductName } from '../store-sales/c-team'
 import { dailySalesSkuTeam, skuIsJimei } from '../store-sales/daily'
 import { type ProductFactory, resolvedProductFactory } from './factory'
+import { productIdForCode, readStructuredAttributeRowsAtRevision } from './master-store'
 import { productWeightColumn } from './measurements'
 import { readSalesProductIdentities } from './sales-identities'
 import { isCGroupProduct, isSkuInProductCode } from './sku'
@@ -20,10 +21,13 @@ type StoredProductRecords = {
   attribute_key: string
   template_key: string
   updated_at: number
+  structured_rows?: AttributeRow[] | null
 }
 
 export type ResolvedProductInfo = {
   sku: string
+  productId: string | null
+  skuId: string | null
   code: string
   name: string
   entity: 'c' | 'jimei' | 'a' | 'b' | 'unassigned'
@@ -42,17 +46,27 @@ export type ResolvedProductInfo = {
 }
 
 // Keep readers on the same revision of the ERP product records.
+// Uses structured master tables when synchronized at the current revision,
+// falling back transparently to legacy `rows_json` for unmigrated/direct-inserted rows.
 export async function readProductRecords(db: D1Database) {
-  return db
+  const row = await db
     .prepare(`
     SELECT revision, rows_json, attribute_key, template_key, updated_at
     FROM order_sorting_config WHERE singleton=1
   `)
     .first<StoredProductRecords>()
+  if (!row) return null
+  const structured = await readStructuredAttributeRowsAtRevision(db, row.revision)
+  if (structured) {
+    return { ...row, structured_rows: structured }
+  }
+  return row
 }
 
 export function productAttributeRows(records: StoredProductRecords | null): AttributeRow[] {
-  return records ? (JSON.parse(records.rows_json) as AttributeRow[]) : []
+  if (!records) return []
+  if (records.structured_rows) return records.structured_rows.map((row) => [...row])
+  return JSON.parse(records.rows_json) as AttributeRow[]
 }
 
 function matchAttributeWithU4Fallback(sku: string, rows: AttributeRow[]) {
@@ -209,8 +223,15 @@ export async function resolveProductCatalogInfo(
       (isJimei ? jimeiProductName(sku) : entity === 'c' ? cSalesProductName(sku) : null) ||
       ''
 
+    const sampleSkuNorm = row
+      ? String(row[3] ?? '')
+          .trim()
+          .toUpperCase()
+      : ''
     result.set(sku, {
       sku,
+      productId: code ? productIdForCode(code) : null,
+      skuId: code ? `sku:${code}::${sampleSkuNorm}` : null,
       code,
       name,
       entity,

@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRouter, useRouterState } from '@tanstack/react-router'
 import {
   AlertCircle,
@@ -26,6 +26,11 @@ import {
 } from 'react'
 import { memberDiagnostic } from '../../../packages/contracts/presentation'
 import { type Product, platforms, type Session, type Stage, stages, statusLabels } from './models'
+import {
+  type InvalidateTarget,
+  invalidateTargets,
+  resolveInvalidationTargets,
+} from './query-invalidation'
 import { Select } from './select'
 import { loadSession, loginPath } from './session'
 export async function request<T>(
@@ -71,13 +76,45 @@ export function useData<T>(
     refetchOnWindowFocus: (query) => path === '/session' && !!query.state.data && 'always',
   })
 }
-export function useWrite<T>(onDone?: (value: T) => void) {
+export type WriteVariables = {
+  path: string
+  body: unknown
+  method?: string
+}
+
+export type UseWriteOptions<T> = {
+  onDone?: (value: T, variables: WriteVariables) => void
+  onError?: (error: Error, variables: WriteVariables) => void
+  invalidate?: InvalidateTarget[] | ((value: T, variables: WriteVariables) => InvalidateTarget[])
+  optimistic?: (
+    cache: QueryClient,
+    variables: WriteVariables,
+  ) => Promise<(() => void) | void> | (() => void) | void
+}
+
+export function useWrite<T>(onDoneOrOptions?: ((value: T) => void) | UseWriteOptions<T>) {
   const cache = useQueryClient()
-  return useMutation({
-    mutationFn: ({ path, body }: { path: string; body: unknown }) => request<T>(path, body),
-    onSuccess: (v) => {
-      void cache.invalidateQueries()
-      onDone?.(v)
+  const options: UseWriteOptions<T> =
+    typeof onDoneOrOptions === 'function' ? { onDone: onDoneOrOptions } : (onDoneOrOptions ?? {})
+
+  return useMutation<T, Error, WriteVariables, { rollback?: () => void }>({
+    mutationFn: ({ path, body, method }: WriteVariables) => request<T>(path, body, method),
+    onMutate: async (variables) => {
+      if (!options.optimistic) return {}
+      const rollback = await options.optimistic(cache, variables)
+      return rollback ? { rollback } : {}
+    },
+    onError: (error, variables, context) => {
+      context?.rollback?.()
+      options.onError?.(error, variables)
+    },
+    onSuccess: (value, variables) => {
+      options.onDone?.(value, variables)
+      const targets =
+        typeof options.invalidate === 'function'
+          ? options.invalidate(value, variables)
+          : (options.invalidate ?? resolveInvalidationTargets(variables.path))
+      void invalidateTargets(cache, targets)
     },
   })
 }

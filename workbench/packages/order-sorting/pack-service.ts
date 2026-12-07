@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { PublicError } from '../contracts/errors'
 import { inventoryDeviceScope } from '../inventory-sync/connection'
+import { hasProductMasterTables, prepareMasterSyncStatements } from '../product-data/master-store'
 import { productAttributeRows, readProductRecords } from '../product-data/records'
 import { checkPackLabelQuantity } from './pack-label-limits'
 import { isPackOrderDate, packDateFromFilename, parsePackSource } from './pack-source'
@@ -315,6 +316,15 @@ export class PackOrders {
         ),
       ]
       if (plan) {
+        const syncMaster = await hasProductMasterTables(this.env.DB)
+        const masterSync = syncMaster
+          ? prepareMasterSyncStatements(
+              this.env.DB,
+              plan.attributes,
+              config.revision + 1,
+              new Date(now).toISOString(),
+            )
+          : null
         statements.push(
           this.env.DB.prepare(
             `INSERT INTO order_sorting_versions(revision,rows_json,attribute_key,template_key,actor,created_at,guard) VALUES(?,?,?,?,?,?,CASE WHEN (SELECT revision FROM order_sorting_config WHERE singleton=1)=? THEN 1 ELSE 0 END)`,
@@ -333,6 +343,7 @@ export class PackOrders {
             'UPDATE order_sorting_config SET revision=?,rows_json=?,updated_at=? WHERE singleton=1 AND revision=?',
           ).bind(config.revision + 1, rowsJson, now, config.revision),
         )
+        if (masterSync) statements.push(...masterSync.statements)
       }
       statements.push(
         this.env.DB.prepare(

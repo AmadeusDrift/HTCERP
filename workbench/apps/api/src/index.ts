@@ -91,6 +91,7 @@ app.use('/api/*', (c, next) => {
     return next()
   if (/^\/api\/order-sorting\/(config|preview|run|pack\/manual-import)$/.test(c.req.path))
     return sortingLimit(c, next)
+  if (c.req.path === '/api/order-sorting/product-data/batch-items') return dispatchLimit(c, next)
   if (/^\/api\/order-sorting\/pack\/days\/[^/]+\/dispatch(?:\/skip)?$/.test(c.req.path))
     return dispatchLimit(c, next)
   if (/^\/api\/inventory-device\/pack-orders\/(?:import|[a-f\d-]{36}\/labels)$/.test(c.req.path))

@@ -20,16 +20,19 @@ export function TitleDictionary() {
     [reason, setReason] = useState(''),
     [saved, setSaved] = useState('')
   const { edit } = useAccess()
-  const write = useWrite(() => {
-    setSaved(name)
-    setName('')
-    setGroup('')
-    setAliases('')
-    setReason('')
-    setQ(name)
-    setPage(0)
-    setSource('运营新增')
-    setFamily('')
+  const write = useWrite({
+    onDone: () => {
+      setSaved(name)
+      setName('')
+      setGroup('')
+      setAliases('')
+      setReason('')
+      setQ(name)
+      setPage(0)
+      setSource('运营新增')
+      setFamily('')
+    },
+    invalidate: [{ prefix: '/title-audit/terms' }],
   })
   const list = useData<{ rows: Entry[]; total: number; customCount: number }>(
     '/title-audit/terms?' + new URLSearchParams({ q, source, family, page: String(page) }),

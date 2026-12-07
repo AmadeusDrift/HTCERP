@@ -11,10 +11,14 @@ export function ProductOwnerSettings() {
   const [accountId, setAccountId] = useState('')
   const [team, setTeam] = useState<'a' | 'b' | 'c' | ''>('')
   const selected = accounts.data?.find((account) => account.id === accountId)
-  const save = useWrite<ProductOwnerAccount[]>((result) => {
-    cache.setQueryData([path], result)
-    void cache.invalidateQueries({ queryKey: ['/order-sorting/product-data/team-owners'] })
-    void cache.invalidateQueries({ queryKey: ['/order-sorting/product-data/sales-attributions'] })
+  const save = useWrite<ProductOwnerAccount[]>({
+    onDone: (result) => {
+      cache.setQueryData([path], result)
+    },
+    invalidate: [
+      { exact: '/order-sorting/product-data/team-owners' },
+      { exact: '/order-sorting/product-data/sales-attributions' },
+    ],
   })
   return (
     <Panel title="归属运营账号">

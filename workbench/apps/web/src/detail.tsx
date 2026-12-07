@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query'
 import {
   ArrowUpRight,
   Bookmark,
@@ -323,8 +324,21 @@ function Amazon({ product }: { product: Product }) {
     [selected, setSelected] = useState<Match | null>(null),
     [note, setNote] = useState(''),
     [status, setStatus] = useState<Match['status']>('confirmed')
-  const search = useWrite<AmazonPanel>(),
-    review = useWrite<AmazonPanel>(() => setSelected(null))
+  const cache = useQueryClient()
+  const productDetailPath = '/products/' + encodeURIComponent(product.id)
+  const search = useWrite<AmazonPanel>({
+      onDone: (panel) => {
+        cache.setQueryData([path], panel)
+      },
+      invalidate: [{ exact: productDetailPath }, { prefix: '/products?' }],
+    }),
+    review = useWrite<AmazonPanel>({
+      onDone: (panel) => {
+        cache.setQueryData([path], panel)
+        setSelected(null)
+      },
+      invalidate: [{ exact: productDetailPath }, { prefix: '/products?' }],
+    })
   const d = data.data
   return (
     <Panel

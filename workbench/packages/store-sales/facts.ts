@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { PublicError } from '../contracts/errors'
 import { affectedSaleDates, rebuildDailyFactsForDates } from './daily-facts'
+import { captureOrderCostSnapshots } from './order-cost-snapshots'
 
 export type PerformanceFact = {
   orderId: string
@@ -294,4 +295,22 @@ export async function savePerformanceFacts(
   if (dates.length) {
     await rebuildDailyFactsForDates(db, identity, dates, observed.data)
   }
+  await captureOrderCostSnapshots(db, {
+    seller: identity.seller,
+    connectionRevision: identity.revision,
+    lines: lines.map((line) => ({
+      orderId: line.orderId,
+      itemId: line.itemId,
+      purchasedAt: line.purchasedAt,
+      sku: line.sku,
+      quantity: line.quantity,
+      cancelled: line.cancelled,
+      itemCents: line.itemCents,
+      shippingCents: line.shippingCents,
+      discountCents: line.discountCents,
+      knownCents: line.knownCents,
+    })),
+    capturedAt: observed.data,
+    source: 'order-ingest',
+  })
 }

@@ -6,7 +6,14 @@ import { sourceConnection } from '../inventory-sync/source'
 import { remotePerformanceIdentity, scheduleRemotePerformance } from '../remote-amazon/performance'
 import { feeDay } from './c-shirt-fees'
 import { syncLatestCatalogSnapshotFromRuns } from './catalog-snapshots'
+import { dailySalesWindow } from './daily'
 import { performanceReport, performanceSkus, setPerformanceOwner } from './live'
+import {
+  appendOrderCostAdjustment,
+  backfillOrderCostSnapshotsForRange,
+  listOrderCostSnapshots,
+  type SnapshotCostStatus,
+} from './order-cost-snapshots'
 import {
   currentPerformanceSettings,
   listPerformanceSettingsHistory,
@@ -684,6 +691,7 @@ storeSalesRoutes.get('/performance/workbench', async (c) => {
     .enum(['yesterday', '7d', '14d', '30d', 'custom'])
     .catch('7d')
     .parse(c.req.query('range'))
+  const costBasis = z.enum(['live', 'snapshot']).catch('live').parse(c.req.query('costBasis'))
   const from = c.req.query('from') || undefined
   const to = c.req.query('to') || undefined
   if (c.req.query('view') === 'preview') {
@@ -691,7 +699,75 @@ storeSalesRoutes.get('/performance/workbench', async (c) => {
     const yesterday = daysBefore(salesDay(new Date()), 1)
     return c.json(simulatedPerformanceWorkbench(shop, entity, range, yesterday))
   }
-  return c.json(await buildPerformanceWorkbench(c.env, { shop, entity, range, from, to }))
+  return c.json(await buildPerformanceWorkbench(c.env, { shop, entity, range, from, to, costBasis }))
+})
+
+storeSalesRoutes.get('/performance/cost-snapshots', async (c) => {
+  const shop = z.enum(['U2', 'U4']).optional().catch(undefined).parse(c.req.query('shop'))
+  const costStatus = z
+    .enum(['complete', 'partial', 'missing'])
+    .optional()
+    .catch(undefined)
+    .parse(c.req.query('costStatus')) as SnapshotCostStatus | undefined
+  const fromDate = c.req.query('from') || undefined
+  const toDate = c.req.query('to') || undefined
+  const sku = c.req.query('sku') || undefined
+  const orderId = c.req.query('orderId') || undefined
+  const includeHistory = c.req.query('includeHistory') === '1'
+  return c.json(
+    await listOrderCostSnapshots(c.env.DB, {
+      shop,
+      fromDate,
+      toDate,
+      sku,
+      orderId,
+      costStatus,
+      includeHistory,
+    }),
+  )
+})
+
+storeSalesRoutes.post('/performance/cost-snapshots/capture', async (c) => {
+  if (c.var.actor.role !== 'admin')
+    throw new PublicError('FORBIDDEN', '仅管理员可补捕获历史订单成本快照。', 403)
+  const parsed = z
+    .strictObject({
+      shop: z.enum(['U2', 'U4']),
+      fromDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      toDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    })
+    .safeParse(await c.req.json().catch(() => null))
+  if (!parsed.success) {
+    throw new PublicError('INVALID_INPUT', '请选择有效的店铺和日期区间（YYYY-MM-DD）。', 400)
+  }
+  const { shop, fromDate, toDate } = parsed.data
+  const identity =
+    shop === 'U2'
+      ? (await sourceConnection(c.env).catch(() => null))?.identity
+      : await remotePerformanceIdentity(c.env.DB).catch(() => null)
+  if (!identity) {
+    throw new PublicError('NOT_CONFIGURED', `店铺 ${shop} 尚未配置业绩连接。`, 409)
+  }
+  const result = await backfillOrderCostSnapshotsForRange(c.env.DB, {
+    seller: identity.seller,
+    connectionRevision: identity.revision,
+    shop,
+    fromIso: dailySalesWindow(fromDate).start,
+    toIso: dailySalesWindow(toDate).end,
+    capturedBy: c.var.actor.email,
+  })
+  return c.json(result)
+})
+
+storeSalesRoutes.post('/performance/cost-snapshots/adjust', async (c) => {
+  if (c.var.actor.role !== 'admin')
+    throw new PublicError('FORBIDDEN', '仅管理员可登记订单成本调整快照。', 403)
+  const saved = await appendOrderCostAdjustment(
+    c.env.DB,
+    await c.req.json().catch(() => null),
+    c.var.actor.email,
+  )
+  return c.json(saved)
 })
 
 storeSalesRoutes.get('/performance/settings', async (c) => {

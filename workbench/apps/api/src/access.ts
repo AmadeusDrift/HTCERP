@@ -38,7 +38,7 @@ export function requiredRole(method: string, path: string): Role {
   if (method === 'POST' && /^\/api\/order-sorting\/pack\/days\/[^/]+\/dispatch(?:\/skip)?$/.test(path))
     return 'operator'
   if (
-    /^\/api\/order-sorting\/(?:config|fulfillment-rules(?:\/pending\/[^/]+)?|product-data\/(?:item|pending-sales|team-prefixes|team-owners|sales-attributions|sku-identities))$/.test(
+    /^\/api\/order-sorting\/(?:config|fulfillment-rules(?:\/pending\/[^/]+)?|product-data\/(?:item|batch-items|master\/reconcile|pending-sales|team-prefixes|team-owners|sales-attributions|sku-identities))$/.test(
       path,
     )
   )
