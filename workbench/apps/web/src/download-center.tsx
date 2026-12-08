@@ -84,6 +84,12 @@ const desktopSoftware = [
     packageType: 'Windows 便携版',
     description: '批量识别照片里的面单编号，复核编号和产品裁切后导出。',
   },
+  {
+    id: 'listing',
+    name: '上架工作台',
+    packageType: 'Windows 便携版',
+    description: '同步妙手采集商品，自动完成 AI 图文生成、合规复核与亚马逊批量上架。',
+  },
 ] as const
 
 function parseTab(value: string | null): DownloadTab {

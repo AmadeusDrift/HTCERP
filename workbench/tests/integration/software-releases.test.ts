@@ -7,6 +7,7 @@ const signedTaotu = readFileSync(new URL('./fixtures/taotu-0.5.3.json', import.m
 const taotuFile = 'https://taotu.htcerp.app/updates/stable/Taotu-Workbench-Setup-0.5.3-x64.exe'
 const yuntuBase = 'https://yuntu.htcerp.app/updates/stable/'
 const miandanBase = 'https://miandan.htcerp.app/updates/stable/'
+const listingBase = 'https://listing.htcerp.app/updates/stable/'
 
 type ReleaseFixture = {
   version?: string
@@ -15,6 +16,8 @@ type ReleaseFixture = {
   size?: number
   miandanVersion?: string | null
   miandanPackageType?: 'installer'
+  listingVersion?: string | null
+  listingPackageType?: 'installer' | 'portable'
 }
 
 function releases({
@@ -24,9 +27,12 @@ function releases({
   size = 135337906,
   miandanVersion = '1.0.0',
   miandanPackageType,
+  listingVersion = '2.5.9',
+  listingPackageType = 'portable',
 }: ReleaseFixture = {}) {
   const file = 'Yuntu-Workbench-Setup-' + version + '-x64.exe'
   const miandanFile = miandanBase + 'Label-Workbench-' + miandanVersion + '-x64.exe'
+  const listingFile = listingBase + 'htc-listing-workbench-' + listingVersion + '-full.zip'
   const upstream = vi.fn((url: string, init: RequestInit) => {
     if (url === 'https://taotu.htcerp.app/updates/stable/latest.json') return new Response(taotu)
     if (url === yuntuBase + 'latest.yml') {
@@ -52,11 +58,40 @@ function releases({
           })
         : new Response(null, { status: 404 })
     }
-    if (init.method === 'HEAD' && [taotuFile, yuntuBase + file, miandanFile].includes(url)) {
+    if (url === listingBase + 'latest.json') {
+      return listingVersion
+        ? Response.json({
+            product: 'htc-listing-workbench',
+            channel: 'stable',
+            version: listingVersion,
+            publishedAt: '2026-12-08T04:17:40.919Z',
+            packageType: 'app-bundle',
+            url: listingBase + 'htc-listing-workbench-' + listingVersion + '-app.zip',
+            sha256: 'b'.repeat(64),
+            size: 2081689,
+            fullPackage: {
+              url: listingFile,
+              sha256: 'c'.repeat(64),
+              size: 160505591,
+              packageType: listingPackageType,
+            },
+          })
+        : new Response(null, { status: 404 })
+    }
+    if (
+      init.method === 'HEAD' &&
+      [taotuFile, yuntuBase + file, miandanFile, listingFile].includes(url)
+    ) {
       return new Response(null, {
         headers: {
           'content-length': String(
-            url === taotuFile ? 195147519 : url === miandanFile ? 330605616 : size,
+            url === taotuFile
+              ? 195147519
+              : url === miandanFile
+                ? 330605616
+                : url === listingFile
+                  ? 160505591
+                  : size,
           ),
         },
       })
@@ -80,7 +115,10 @@ it('shows the verified downloads to a new visitor without querying ERP data', as
   expect(html).toContain('195.1 MB')
   expect(html).toContain('href="' + miandanBase + 'Label-Workbench-1.0.0-x64.exe"')
   expect(html).toContain('下载面单改名台 Windows 64 位便携版')
-  expect(upstream).toHaveBeenCalledTimes(6)
+  expect(html).toContain('href="' + listingBase + 'htc-listing-workbench-2.5.9-full.zip"')
+  expect(html).toContain('160.5 MB')
+  expect(html).toContain('下载上架工作台 Windows 64 位便携版')
+  expect(upstream).toHaveBeenCalledTimes(8)
   const alias = await app.request(site + '/software/')
   expect(alias.status).toBe(301)
   expect(alias.headers.get('location')).toBe('/software')
@@ -109,11 +147,16 @@ it('gets the installer type and version from the Label Workbench stable feed', a
 })
 
 it('withholds a mismatched or incomplete installer and allows a fresh retry', async () => {
-  const upstream = releases({ taotu: '{}', path: 'https://example.com/other.exe', miandanVersion: null })
+  const upstream = releases({
+    taotu: '{}',
+    path: 'https://example.com/other.exe',
+    miandanVersion: null,
+    listingVersion: null,
+  })
   const unavailable = await app.request(site + '/software')
   expect(unavailable.status).toBe(503)
   expect(await unavailable.text()).not.toContain('href="https://')
-  expect(upstream).toHaveBeenCalledTimes(3)
+  expect(upstream).toHaveBeenCalledTimes(4)
   releases({ size: 42 })
   const partial = await app.request(site + '/software')
   expect(partial.status).toBe(200)

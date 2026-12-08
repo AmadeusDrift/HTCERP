@@ -142,6 +142,9 @@ h1 {
 .cover.yuntu {
   background: #19459b;
 }
+.cover.listing {
+  background: #1c4c54;
+}
 .product-copy {
   flex: 1;
   padding-block: 22px 19px;

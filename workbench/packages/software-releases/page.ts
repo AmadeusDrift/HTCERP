@@ -26,6 +26,14 @@ const products = [
     alternative: '防震泡沫中的产品和旁边的示意面单',
     packageType: '便携版',
   },
+  {
+    id: 'listing',
+    name: '上架工作台',
+    description: '从妙手采集箱同步商品，自动完成 AI 图文生成、侵权复核与亚马逊批量上架。',
+    image: 'https://listing.htcerp.app/art/listing-workbench.webp',
+    alternative: '青碧背景上的陶瓷样品与整齐排列的条码商品规格卡',
+    packageType: '便携版',
+  },
 ] as const
 
 const downloadIcon = html`<svg class="line-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>`
