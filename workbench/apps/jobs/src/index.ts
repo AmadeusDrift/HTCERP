@@ -77,6 +77,12 @@ import {
   remoteStockDeltaPrefix,
   remoteStockDeltaWorkflow,
 } from '../../../packages/remote-amazon/stock-delta'
+import {
+  type GroupAFbaMode,
+  type GroupAFbaSlot,
+  groupAFbaWorkflow,
+  scheduleGroupAFbaFees,
+} from '../../../packages/store-sales/a-fba-fees'
 import { feeDay, shirtFeeTick } from '../../../packages/store-sales/c-shirt-fees'
 import { prepareCachedInventory } from '../../../packages/store-sales/cached-files'
 import { syncLatestCatalogSnapshotFromRuns } from '../../../packages/store-sales/catalog-snapshots'
@@ -99,6 +105,7 @@ import {
   needsSalesCacheRefresh,
   scheduleAdditionalSales,
   scheduleDailySales,
+  scheduleGroupASales,
 } from '../../../packages/store-sales/jobs'
 import { syncWeeklyFeesFromR2Snapshots } from '../../../packages/store-sales/performance-settings'
 import { launchPerformanceSync, performanceSyncWorkflow } from '../../../packages/store-sales/sync'
@@ -189,7 +196,16 @@ export class ResearchWorkflow extends WorkflowEntrypoint<OpsBindings, WorkflowIn
         dailySale[1] !== 'preview',
         event.payload.salesTick,
       )
-    const salesSlot = /^daily-sales-slot-(?:(?:ab|extra)-)?(\d{13})$/.exec(id)
+    const groupAFba =
+      /^group-a-fba-fees-(auto|send|preview)-(\d{4}-\d{2}-\d{2})(?:-(morning|afternoon|[\da-f-]{36}))?$/.exec(
+        id,
+      )
+    if (groupAFba) {
+      const mode = groupAFba[1] as GroupAFbaMode
+      const slot: GroupAFbaSlot = groupAFba[3] === 'afternoon' ? 'afternoon' : 'morning'
+      return groupAFbaWorkflow(this.env, step, id, groupAFba[2], mode, slot)
+    }
+    const salesSlot = /^daily-sales-slot-(?:(?:ab|extra|a)-)?(\d{13})$/.exec(id)
     if (salesSlot) {
       const tick = Number(salesSlot[1])
       return dailySalesWorkflow(this.env, step, id, lastSalesDay(tick), true, tick)
@@ -383,9 +399,12 @@ export default {
           ]),
         ),
       )
+      ctx.waitUntil(scheduleGroupAFbaFees(env, event.scheduledTime))
       // Half-hour sales slots are handled by the separate half-hour cron.
-      if (new Date(event.scheduledTime).getUTCMinutes() % 30 !== 0)
+      if (new Date(event.scheduledTime).getUTCMinutes() % 30 !== 0) {
         ctx.waitUntil(scheduleDailySales(env, event.scheduledTime))
+        ctx.waitUntil(scheduleGroupASales(env, event.scheduledTime))
+      }
       // The normal half-hour sync stops three minutes before its tick.
       ctx.waitUntil(
         needsSalesCacheRefresh(env, event.scheduledTime - 5 * 60000).then((needed) => {
@@ -440,6 +459,7 @@ export default {
         launchPerformanceSync(env, event.scheduledTime),
         scheduleWeeklyFeedback(env, event.scheduledTime),
         scheduleDailySales(env, event.scheduledTime),
+        scheduleGroupASales(env, event.scheduledTime),
         scheduleAdditionalSales(env, event.scheduledTime),
         schedulePartnerSales(env, event.scheduledTime),
         (async () => {

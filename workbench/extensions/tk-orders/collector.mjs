@@ -5,12 +5,18 @@ export const erpPage = 'https://htcerp.app/tk-sales';
 export const ordersUrl = 'http://htccustom.com/admin/orders';
 export const loginUrl = 'http://htccustom.com/user/login?redirect=%2Fadmin%2Forders';
 export const credentialHost = 'com.htcerp.tk_orders';
-export const extensionVersion = '0.3.2';
+export const extensionVersion = '0.3.3';
 const pause = (ms = 500) => new Promise(resolve => setTimeout(resolve, ms));
 const knownErrors = new Set(['source-timeout', 'source-unavailable', 'manual-verification', 'login-required',
   'login-backoff', 'credentials-missing', 'login-fields-mismatch', 'login-page-mismatch', 'login-unavailable',
   'shop-unavailable', 'page-unavailable', 'order-list-changed', 'incomplete', 'erp-offline', 'erp-upload-timeout',
   'erp-unauthorized', 'erp-rejected']);
+const transientShopErrors = new Set(['page-unavailable', 'order-list-changed', 'incomplete', 'shop-unavailable',
+  'source-timeout']);
+const transientRetryErrors = new Set([...transientShopErrors, 'source-unavailable', 'erp-offline',
+  'erp-upload-timeout']);
+const scheduledCooldownMs = status =>
+  status?.state === 'failed' && transientRetryErrors.has(status.code) ? 300_000 : 900_000;
 
 export async function loadCredentials() {
   const {loginCredentials} = await chrome.storage.local.get(['loginCredentials']).catch(() => ({}));
@@ -138,6 +144,8 @@ async function readDiagnostic(tab) {
       if (diag.loginFields) parts.push(`fields=${diag.loginFields}`);
       parts.push(`tiktok=${diag.hasTiktok ? (diag.tiktokChecked ? 'checked' : 'visible') : 'missing'}`);
       parts.push(`shops=[${(diag.visibleShops || []).join(',')}]`);
+      parts.push(`checked=[${(diag.checkedShops || []).join(',')}]`);
+      if (diag.firstRowShop) parts.push(`rowShop=${diag.firstRowShop}`);
       parts.push(`rows=${diag.tableRows}`);
       parts.push(`total=${diag.totalText}`);
       if (diag.spinning) parts.push('spinning=1');
@@ -222,18 +230,31 @@ async function prepareShop(shop, manual, report, diagBag, onLog) {
         await submitLoginWithRetry(tab, credentials, onLog, `[${shop}] `);
       },
     });
+    const selectShopReady = async name => {
+      for (let attempt = 0; attempt < 60; attempt++) {
+        if (await send(tab, 'select', {shop: name})) {
+          await pause(600);
+          return;
+        }
+        await pause();
+      }
+      throw new Error('shop-unavailable');
+    };
     return await collectShop(shop, {
       select: async name => {
         report({phase: 'selecting', shop});
         onLog(`[${shop}] 已进入订单页，切换到 tiktok / ${name}…`);
-        for (let attempt = 0; attempt < 20; attempt++) {
-          if (await send(tab, 'select', {shop: name})) {
-            await pause(850);
-            return;
-          }
+        await selectShopReady(name);
+      },
+      reselect: async name => {
+        report({phase: 'selecting', shop});
+        onLog(`[${shop}] 检测到订单列表仍为未过滤结果，正在重新切换店铺筛选…`);
+        for (let attempt = 0; attempt < 40; attempt++) {
+          if (await send(tab, 'deselect', {shop: name})) break;
           await pause();
         }
-        throw new Error('shop-unavailable');
+        await pause(500);
+        await selectShopReady(name);
       },
       snapshot: () => send(tab, 'snapshot', {shop}),
       next: () => send(tab, 'next'),
@@ -337,7 +358,7 @@ export async function shouldRunScheduled() {
   const clock = localClock();
   if (clock.time < activeSchedule) return false;
   if (status.successDay === clock.day) return false;
-  if (status.attemptedAt && Date.now() - status.attemptedAt < 900_000) return false;
+  if (status.attemptedAt && Date.now() - status.attemptedAt < scheduledCooldownMs(status)) return false;
   return true;
 }
 
@@ -353,7 +374,7 @@ export async function synchronize(manual, report = () => {}, onLog = () => {}) {
     const enabled = scheduleEnabled ?? Boolean(schedule);
     const activeSchedule = enabled ? schedule : '';
     if (!manual && (!token || !activeSchedule || clock.time < activeSchedule || status.successDay === clock.day ||
-      (status.attemptedAt && Date.now() - status.attemptedAt < 900_000))) return status;
+      (status.attemptedAt && Date.now() - status.attemptedAt < scheduledCooldownMs(status)))) return status;
     if (!token) return {state: 'failed', code: 'erp-unpaired'};
     const attemptedAt = Date.now();
     await chrome.storage.local.set({status: {...status, attemptedAt, state: 'running', detail: ''}});
@@ -364,7 +385,20 @@ export async function synchronize(manual, report = () => {}, onLog = () => {}) {
     try {
       const captures = [];
       for (const name of shops) {
-        const orders = await prepareShop(name, manual, report, diagBag, onLog);
+        let orders;
+        for (let tryIndex = 0; ; tryIndex++) {
+          diagBag.shop = name;
+          diagBag.parse = '';
+          diagBag.pageDiag = '';
+          try {
+            orders = await prepareShop(name, manual, report, diagBag, onLog);
+            break;
+          } catch (error) {
+            if (tryIndex >= 1 || !transientShopErrors.has(error.message)) throw error;
+            onLog(`[${name}] 采集遇到临时异常（${error.message}），等待 3 秒后打开新标签页自动重试一次…`);
+            await pause(3000);
+          }
+        }
         captures.push({name, orders});
         report({phase: 'completed', shop: name, orders: orders.length});
         onLog(`[${name}] 读取完毕，共 ${orders.length} 单`);

@@ -21,14 +21,16 @@ const service = 'infringement'
 const salesPanels = {
   'daily-sales': { robot: '销量日报机器人', preview: '日报预览', input: 'dailySales' },
   'daily-sales-c': { robot: 'C 组专项销量机器人', preview: 'C 组专项预览', input: 'cTeamSales' },
-  'daily-sales-ab': { robot: 'AB 组专项销量机器人', preview: 'AB 组专项预览', input: 'abTeamSales' },
   'daily-sales-extra': {
     robot: '全公司与 C 组销量机器人',
     preview: '全公司与 C 组销量预览',
     input: 'extraSales',
   },
+  'daily-sales-ab': { robot: 'AB 组专项销量机器人', preview: 'AB 组专项预览', input: 'abTeamSales' },
+  'daily-sales-a': { robot: 'A 组销量排行机器人', preview: 'A 组销量排行预览', input: 'aTeamSales' },
 } as const
 type SalesService = keyof typeof salesPanels
+type RobotInputKey = (typeof salesPanels)[SalesService]['input'] | 'aTeamFba'
 
 type Group = {
   id: string
@@ -53,11 +55,11 @@ function finished(delivery?: Delivery) {
 function AddGroup({
   onClose,
   onAdded,
-  salesService,
+  robotInput,
 }: {
   onClose: () => void
   onAdded: (id: string) => void
-  salesService?: SalesService
+  robotInput?: RobotInputKey
 }) {
   const [name, setName] = useState('')
   const [webhookUrl, setWebhookUrl] = useState('')
@@ -81,7 +83,7 @@ function AddGroup({
                 name: name.trim(),
                 webhookUrl: webhookUrl.trim(),
                 enabled: true,
-                ...(salesService ? { [salesPanels[salesService].input]: true } : {}),
+                ...(robotInput ? { [robotInput]: true } : {}),
               },
             })
           }
@@ -131,6 +133,8 @@ export function DailySalesNotifications() {
       <SalesNotifications salesService="daily-sales-c" />
       <SalesNotifications salesService="daily-sales-extra" />
       <SalesNotifications salesService="daily-sales-ab" />
+      <SalesNotifications salesService="daily-sales-a" />
+      <GroupAFbaNotifications />
     </div>
   )
 }
@@ -157,11 +161,13 @@ function SalesNotifications({ salesService }: { salesService: SalesService }) {
       <Panel title={panel.robot}>
         <div className="panel-body stack">
           <p>
-            {salesService === 'daily-sales-ab'
-              ? '北京时间 08:00 启动 AB 组 JIT 排行榜推送，统计从前一天下午 16:00 起（已关闭 16:10 档位）。群消息会 @所有人。'
-              : salesService === 'daily-sales-extra'
-                ? '北京时间 05:00、08:00、14:00、20:00 启动推送（已关闭 11:00、16:00、23:00 档位）。订单同步后推送全公司销量和 C 组专项，群消息会 @所有人。'
-                : '北京时间 07:00、11:30 启动累计销量推送，统计从前一天 16:00 起（已关闭 16:10 与 23:00 档位）。群消息会 @所有人。'}
+            {salesService === 'daily-sales-a'
+              ? '北京时间 08:00、16:10 启动 A 组销量排行推送（分别统计 A 组 JIT TOP 20 与 FBA TOP 20），统计均从前一天下午 16:00 起。群消息会 @所有人。'
+              : salesService === 'daily-sales-ab'
+                ? '北京时间 08:00 启动 AB 组 JIT 排行榜推送，统计从前一天下午 16:00 起（已关闭 16:10 档位）。群消息会 @所有人。'
+                : salesService === 'daily-sales-extra'
+                  ? '北京时间 05:00、08:00、14:00、20:00 启动推送（已关闭 11:00、16:00、23:00 档位）。订单同步后推送全公司销量和 C 组专项，群消息会 @所有人。'
+                  : '北京时间 07:00、11:30 启动累计销量推送，统计从前一天 16:00 起（已关闭 16:10 与 23:00 档位）。群消息会 @所有人。'}
           </p>
           {target ? (
             <div className="infringement-notification-current">
@@ -241,7 +247,150 @@ function SalesNotifications({ salesService }: { salesService: SalesService }) {
       </Panel>
       {adding && (
         <AddGroup
-          salesService={salesService}
+          robotInput={panel.input}
+          onClose={() => setAdding(false)}
+          onAdded={() => setAdding(false)}
+        />
+      )}
+    </div>
+  )
+}
+
+function GroupAFbaNotifications() {
+  const statusPath = `${path}/fba-fees-a`
+  const [adding, setAdding] = useState(false)
+  const status = useData<{
+    run: {
+      id: string
+      report_date: string
+      status: 'running' | 'ready' | 'failed'
+      error: string | null
+      updated_at: string
+    } | null
+    preview: {
+      runId: string
+      reportDate: string
+      updatedAt: string
+      summaryText: string
+      images: { index: number; title: string; url: string }[]
+    } | null
+    target: { id: string; name: string; webhookHint: string | null; scheduled: number } | null
+    trial: Pick<Delivery, 'status' | 'error'> | null
+  }>(statusPath, true, 3000)
+  const preview = useWrite()
+  const trial = useWrite()
+  const schedule = useWrite()
+  if (status.isPending) return <Loading />
+  if (status.isError) return <ErrorBox error={status.error} retry={() => void status.refetch()} />
+  const { run, preview: readyPreview, target, trial: lastTrial } = status.data
+  const trialPending = lastTrial?.status === 'queued' || lastTrial?.status === 'sending'
+  return (
+    <div className="stack infringement-notification-settings">
+      <Panel title="A 组 FBA 配送费日报机器人">
+        <div className="panel-body stack">
+          <p>
+            每日北京时间 08:00、16:10 自动推送 A 组 19 个重点 SKU 前缀的已发货 FBA
+            配送费异常快报与高清表格图（分别于 07:30、15:40 提前分批抓取，含 19 系列总览，有异常时附异常
+            SKU 明细图）。群消息会 @所有人。
+          </p>
+          {target ? (
+            <div className="infringement-notification-current">
+              <strong>{target.name}</strong>
+              {target.webhookHint && <span className="muted">Webhook 尾号 {target.webhookHint}</span>}
+              <Badge tone={target.scheduled ? 'blue' : 'neutral'}>
+                {target.scheduled ? '自动推送已启用' : '待启用'}
+              </Badge>
+            </div>
+          ) : (
+            <Notice>请在目标企微群创建新的群机器人，再登记它的独立 Webhook。</Notice>
+          )}
+          <div className="infringement-notification-buttons">
+            <button type="button" onClick={() => setAdding(true)} disabled={!!target?.scheduled}>
+              {target ? '更换机器人' : '添加 Webhook'}
+            </button>
+            {target && (
+              <>
+                <button
+                  type="button"
+                  disabled={
+                    !readyPreview || trial.isPending || trialPending || run?.status === 'running'
+                  }
+                  onClick={() =>
+                    trial.mutate({
+                      path: `${path}/groups/${target.id}/trial`,
+                      body: { service: 'fba-fees-a' },
+                    })
+                  }
+                >
+                  {trialPending ? '正在试发…' : '试发到群'}
+                </button>
+                <button
+                  type="button"
+                  className={target.scheduled ? undefined : 'primary'}
+                  disabled={schedule.isPending || (!target.scheduled && lastTrial?.status !== 'sent')}
+                  onClick={() =>
+                    schedule.mutate({
+                      path: `${path}/services/fba-fees-a`,
+                      body: { groupId: target.scheduled ? null : target.id },
+                    })
+                  }
+                >
+                  {target.scheduled ? '暂停自动推送' : '启用每日推送'}
+                </button>
+              </>
+            )}
+          </div>
+          <ErrorBox error={trial.error || schedule.error || lastTrial?.error} />
+          {lastTrial?.status === 'sent' && (
+            <Notice success>企微已接收图文试发，请核对群消息与图片。</Notice>
+          )}
+        </div>
+      </Panel>
+      <Panel
+        title="A 组 FBA 配送费日报预览"
+        extra={
+          <button
+            type="button"
+            disabled={preview.isPending || run?.status === 'running'}
+            onClick={() => preview.mutate({ path: `${path}/fba-fees-a/preview`, body: {} })}
+          >
+            {run?.status === 'running' ? '正在抓取 FBA 费用…' : '生成预览'}
+          </button>
+        }
+      >
+        <div className="panel-body stack">
+          <ErrorBox error={preview.error || run?.error} />
+          {readyPreview ? (
+            <>
+              <pre
+                style={{ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: 'inherit' }}
+              >
+                {readyPreview.summaryText}
+              </pre>
+              {readyPreview.images.length > 0 && (
+                <div className="fba-preview-gallery">
+                  {readyPreview.images.map((image) => (
+                    <figure className="fba-preview-card" key={image.url}>
+                      <figcaption className="fba-preview-caption">
+                        <span>{image.title}</span>
+                        <a href={image.url} target="_blank" rel="noreferrer">
+                          查看原图
+                        </a>
+                      </figcaption>
+                      <img src={image.url} alt={`A 组 FBA 配送费日报 - ${image.title}`} />
+                    </figure>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <Notice>生成预览后可查看精简异常快报与高清表格图片，并支持试发到群。</Notice>
+          )}
+        </div>
+      </Panel>
+      {adding && (
+        <AddGroup
+          robotInput="aTeamFba"
           onClose={() => setAdding(false)}
           onAdded={() => setAdding(false)}
         />

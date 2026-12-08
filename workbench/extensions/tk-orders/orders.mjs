@@ -106,7 +106,7 @@ export async function restoreOrders({open, state, login}) {
   if (current !== 'orders') throw new Error('login-required');
 }
 
-export async function collectShop(shop, {select, snapshot, next, pause, onPage = () => {}, onDiagnostic = () => {}}) {
+export async function collectShop(shop, {select, reselect, snapshot, next, pause, onPage = () => {}, onDiagnostic = () => {}}) {
   for (let pass = 0; pass < 2; pass++) {
     await select(shop);
     const unique = new Map();
@@ -119,15 +119,20 @@ export async function collectShop(shop, {select, snapshot, next, pause, onPage =
       let page;
       let orders;
       let lastReason = 'waiting';
+      let consecutiveParseShop = 0;
+      let reselects = 0;
       for (let attempt = 0; attempt < 36; attempt++) {
         page = await snapshot();
         orders = undefined;
         if (!page) {
           lastReason = 'snapshot-null';
+          consecutiveParseShop = 0;
         } else if (page.page !== pageNumber) {
           lastReason = `page-mismatch:${page.page}!=${pageNumber}`;
+          consecutiveParseShop = 0;
         } else if (!Number.isSafeInteger(page.total)) {
           lastReason = 'total-missing';
+          consecutiveParseShop = 0;
         } else {
           try {
             const candidate = readOrders(page.rows, shop);
@@ -135,14 +140,27 @@ export async function collectShop(shop, {select, snapshot, next, pause, onPage =
               orders = candidate;
             } else if (candidate.length === 0) {
               lastReason = `zero-parsed-rows:${page.rows.length}`;
+              consecutiveParseShop = 0;
             } else if (candidate.every(order => !seenRows.has(rowKeys.get(order) || order.id))) {
               orders = candidate;
             } else {
               lastReason = 'waiting-page-turn';
+              consecutiveParseShop = 0;
             }
           } catch (error) {
             if (error.message !== 'shop' && error.message !== 'detail') throw error;
             lastReason = `parse-${error.message}`;
+            if (error.message === 'shop' && pageNumber === 1) {
+              consecutiveParseShop++;
+              if (typeof reselect === 'function' && consecutiveParseShop >= 6 && reselects < 2) {
+                reselects++;
+                consecutiveParseShop = 0;
+                await reselect(shop);
+                continue;
+              }
+            } else {
+              consecutiveParseShop = 0;
+            }
           }
         }
         if (orders) break;

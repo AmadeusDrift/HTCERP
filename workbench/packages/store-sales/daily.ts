@@ -28,6 +28,7 @@ export interface DailySalesReport extends Record<'a' | 'b' | 'c', Counts | null>
   unassignedUnits: number
   window?: SalesWindow
   cSkuUnits?: [sku: string, units: number][]
+  aSkuUnits?: [sku: string, units: number, operator?: string | null][]
   abSkuUnits?: [sku: string, units: number, operator?: string | null][]
   jimeiSkuUnits?: [sku: string, units: number, operator?: string | null][]
   jitSkuUnits?: [sku: string, units: number, operator?: string | null][]
@@ -80,6 +81,14 @@ export function additionalSalesWindow(tick: number, includeRetiredCutoffs = fals
   const retired = includeRetiredCutoffs && (hour === 3 || hour === 8 || hour === 15)
   if (end.getUTCMinutes() !== 0 || (!additionalSalesHours.has(hour) && !retired)) return null
   return cumulativeSalesWindow(end, (hour + 16) % 24 || 24)
+}
+
+export function groupASalesWindow(tick: number) {
+  const end = new Date(tick)
+  const hour = end.getUTCHours()
+  if (end.getUTCMinutes() !== 0 || (hour !== 0 && hour !== 8)) return null
+  // UTC 00:00 -> Beijing 08:00 (16h from prior day 16:00); UTC 08:00 -> Beijing 16:00 (24h, triggered at 16:10).
+  return cumulativeSalesWindow(end, hour === 0 ? 16 : 24)
 }
 
 export function scheduledSalesWindow(tick: number, includeRetiredCutoffs = false) {
@@ -154,6 +163,7 @@ export function aggregateDailySales(
   }
   const seenLines = new Map<string, Set<string>>()
   const cSkuUnits = new Map<string, number>()
+  const aSkuUnits = new Map<string, number>()
   const abSkuUnits = new Map<string, number>()
   const jimeiSkuUnits = new Map<string, number>()
   const jitSkuUnits = collectJitDetails ? new Map<string, number>() : null
@@ -201,6 +211,7 @@ export function aggregateDailySales(
         if (line.sku) {
           const products = team === 'c' ? cSkuUnits : abSkuUnits
           products.set(line.sku, (products.get(line.sku) ?? 0) + line.units)
+          if (team === 'a') aSkuUnits.set(line.sku, (aSkuUnits.get(line.sku) ?? 0) + line.units)
         }
         const jitTotal = teamJit[team]
         if (isJit && jitTotal) jitTotal.units += line.units
@@ -219,6 +230,7 @@ export function aggregateDailySales(
     jimei,
     unassignedUnits,
     cSkuUnits: [...cSkuUnits],
+    aSkuUnits: [...aSkuUnits],
     abSkuUnits: [...abSkuUnits],
     jimeiSkuUnits: [...jimeiSkuUnits],
     ...(jitSkuUnits ? { jitSkuUnits: [...jitSkuUnits] } : {}),

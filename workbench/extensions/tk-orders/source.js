@@ -5,6 +5,7 @@
   if (!/^https?:\/\/(?:www\.)?htccustom\.com$/i.test(location.origin) || self !== top) return;
 
   const visible = element => Boolean(element?.getClientRects?.().length);
+  const isSpinning = () => Boolean(document.querySelector?.('.ant-spin-spinning'));
   const norm = value => String(value ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
   const classText = element => (typeof element?.className === 'string' ? element.className : '');
 
@@ -151,6 +152,7 @@
 
   function selectShop(shop) {
     if (!shopNames.includes(shop) || state() !== 'orders') throw new Error('invalid-shop');
+    if (isSpinning()) return false;
     const platform = option('tiktok');
     if (!checked(platform)) {
       platform.click();
@@ -170,6 +172,18 @@
     return true;
   }
 
+  function deselectShop(shop) {
+    if (!shopNames.includes(shop) || state() !== 'orders') throw new Error('invalid-shop');
+    if (isSpinning()) return false;
+    const target = option(shop);
+    if (!target) return true;
+    if (checked(target)) {
+      target.click();
+      return false;
+    }
+    return true;
+  }
+
   function findNextButton() {
     const btn = document.querySelector(
       'li[title="下一页"] button, li.ant-pagination-next button, .ant-pagination-next button, button[aria-label="Next Page"]',
@@ -181,7 +195,7 @@
 
   function snapshot(shop) {
     if (state() === 'login' || state() === 'challenge') throw new Error('login-required');
-    if (state() !== 'orders' || !checked(option(shop)) || document.querySelector('.ant-spin-spinning')) return null;
+    if (state() !== 'orders' || !checked(option(shop)) || isSpinning()) return null;
     const text = document.body.innerText;
     const total = /(?:总记录|共)\s*[:：]?\s*(\d+)\s*条/.exec(text)?.[1];
     const noRows = /暂无数据|暂无订单|没有数据|No Data/i.test(text);
@@ -197,10 +211,22 @@
     };
   }
 
+  function readFirstRowShop(rows) {
+    for (const row of rows) {
+      const text = row?.innerText || '';
+      if (!text.includes('第三方单号')) continue;
+      const matched = /店铺\s*[:：]\s*([^\n\r]{1,40})/.exec(text)?.[1];
+      if (!matched) return 'missing';
+      return matched.split(/\s{2,}|\s+(?:收货人|买家|创建时间|下单时间)/)[0].trim() || 'empty';
+    }
+    return '';
+  }
+
   function diagnose() {
     const text = document.body?.innerText || '';
     const totalMatch = /(?:总记录|共)\s*[:：]?\s*(\d+)\s*条/.exec(text)?.[0] || 'none';
     const {merchant, username, password, button} = findLoginElements();
+    const rows = [...document.querySelectorAll('table tr')];
     return {
       path: location.pathname,
       state: state(),
@@ -209,9 +235,10 @@
       tiktokChecked: checked(option('tiktok')),
       visibleShops: shopNames.filter(name => visible(option(name))),
       checkedShops: shopNames.filter(name => checked(option(name))),
-      tableRows: document.querySelectorAll('table tr').length,
+      firstRowShop: readFirstRowShop(rows),
+      tableRows: rows.length,
       totalText: totalMatch,
-      spinning: Boolean(document.querySelector('.ant-spin-spinning')),
+      spinning: isSpinning(),
     };
   }
 
@@ -262,6 +289,7 @@
       else if (message.action === 'diagnose') result = diagnose();
       else if (message.action === 'submit') result = submit(message.credentials, {autoClick: message.autoClick !== false});
       else if (message.action === 'select') result = selectShop(message.shop);
+      else if (message.action === 'deselect') result = deselectShop(message.shop);
       else if (message.action === 'snapshot') result = snapshot(message.shop);
       else if (message.action === 'next' && state() === 'orders') {
         const next = findNextButton();

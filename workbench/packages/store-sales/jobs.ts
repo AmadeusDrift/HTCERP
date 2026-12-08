@@ -7,6 +7,7 @@ import type { OpsBindings } from '../operations/model'
 import { readProductSalesAttributes } from '../product-data/records'
 import { prepareSalesGapWrite } from '../product-data/sales-gaps'
 import { readSalesProductIdentities } from '../product-data/sales-identities'
+import { aTeamSalesMessages } from './a-team'
 import { abTeamSalesMessages } from './ab-team'
 import { salesSkuOwners } from './assignments'
 import { cSalesOwner, cSalesOwners, renderCTeamSales } from './c-team'
@@ -16,6 +17,7 @@ import {
   type DailySalesReport,
   dailySalesText,
   dailySalesWindow,
+  groupASalesWindow,
   lastSalesDay,
   scheduledSalesWindow,
   skuIsJimei,
@@ -41,6 +43,8 @@ const scheduledSalesRunId = (cutoff: number, includeDaily: boolean, abOnly = fal
     : `daily-sales-slot-${abOnly ? 'ab-' : ''}${cutoff}`
 const additionalSalesPrefix = 'daily-sales-slot-extra-'
 const additionalSalesRunId = (cutoff: number) => additionalSalesPrefix + cutoff
+const groupASalesPrefix = 'daily-sales-slot-a-'
+const groupASalesRunId = (cutoff: number) => groupASalesPrefix + cutoff
 
 type SalesWindow = { start: string; end: string }
 
@@ -169,10 +173,23 @@ export async function scheduleAdditionalSales(env: OpsBindings, tick: number) {
   await startSalesSlot(env, cutoff, additionalSalesRunId(cutoff))
 }
 
+export async function scheduleGroupASales(env: OpsBindings, tick: number) {
+  const trigger = new Date(tick)
+  const isAfternoonTrigger = trigger.getUTCHours() === 8 && trigger.getUTCMinutes() === 10
+  // Start the afternoon A-team ranking at 16:10 UTC+8, using the 16:00 reporting cutoff.
+  const slot = groupASalesWindow(isAfternoonTrigger ? trigger.setUTCMinutes(0, 0, 0) : tick)
+  if (!slot) return
+  if (slot.includeDaily && !isAfternoonTrigger) return
+  if (!(await serviceGroup(env.DB, 'daily-sales-a'))?.enabled) return
+  const cutoff = Date.parse(slot.end)
+  await startSalesSlot(env, cutoff, groupASalesRunId(cutoff))
+}
+
 export async function needsSalesCacheRefresh(env: OpsBindings, cutoff: number) {
   return (
     !!scheduledSalesWindow(cutoff) ||
-    (!!additionalSalesWindow(cutoff) && !!(await serviceGroup(env.DB, 'daily-sales-extra'))?.enabled)
+    (!!additionalSalesWindow(cutoff) && !!(await serviceGroup(env.DB, 'daily-sales-extra'))?.enabled) ||
+    (!!groupASalesWindow(cutoff) && !!(await serviceGroup(env.DB, 'daily-sales-a'))?.enabled)
   )
 }
 
@@ -198,14 +215,18 @@ export async function dailySalesWorkflow(
 ) {
   const db = env.DB
   const additional = id.startsWith(additionalSalesPrefix)
+  const groupAOnly = id.startsWith(groupASalesPrefix)
   const slot =
     tick === undefined
       ? null
       : additional
         ? additionalSalesWindow(tick, true)
-        : scheduledSalesWindow(tick, true)
+        : groupAOnly
+          ? groupASalesWindow(tick)
+          : scheduledSalesWindow(tick, true)
   if (tick !== undefined && !slot) throw new Error('Invalid daily sales slot')
   const abOnly = slot && 'abOnly' in slot && slot.abOnly
+  const skipComparisons = Boolean(abOnly || groupAOnly)
   const { start, end } = slot ?? dailySalesWindow(date)
   const reportDate = slot ? start.slice(0, 10) : date
   let report: DailySalesReport
@@ -234,7 +255,7 @@ export async function dailySalesWorkflow(
         return cached
       },
     )
-    const previousTotals = abOnly
+    const previousTotals = skipComparisons
       ? null
       : await step.do('read-yesterday-sales-cache', () =>
           syncedSalesTotals(
@@ -246,7 +267,7 @@ export async function dailySalesWorkflow(
           ),
         )
     const previousYearUnits =
-      slot && !abOnly
+      slot && !skipComparisons
         ? await step
             .do('read-prior-year-sales', { retries: { limit: 2, delay: '15 seconds' } }, async () => {
               const currentStart = new Date(start)
@@ -281,7 +302,7 @@ export async function dailySalesWorkflow(
         sales,
         slot?.includeDaily,
       )
-      if (slot?.includeDaily && !additional) {
+      if (slot?.includeDaily && !additional && !groupAOnly) {
         value.allSkuUnits = sales.flatMap(({ sku, units }) =>
           sku?.trim() && units ? [[sku, units]] : [],
         )
@@ -289,6 +310,7 @@ export async function dailySalesWorkflow(
       let usernames = new Map<string, string>()
       if (
         value.jitSkuUnits?.length ||
+        value.aSkuUnits?.length ||
         value.abSkuUnits?.length ||
         value.allSkuUnits?.length ||
         value.jimeiSkuUnits?.length
@@ -306,11 +328,13 @@ export async function dailySalesWorkflow(
           return [sku, units, team ? skuTeamNames[team] : (usernames.get(ownerOf(sku) ?? '') ?? null)]
         }
         value.jitSkuUnits = value.jitSkuUnits?.map(withOperator)
+        value.aSkuUnits = value.aSkuUnits?.map(withOperator)
         value.abSkuUnits = value.abSkuUnits?.map(withOperator)
         value.allSkuUnits = value.allSkuUnits?.map(withOperator)
       }
       const productSkus = [
         value.cSkuUnits,
+        value.aSkuUnits,
         value.abSkuUnits,
         value.jitSkuUnits,
         value.jimeiSkuUnits,
@@ -356,7 +380,7 @@ export async function dailySalesWorkflow(
         value.previousJitUnits = previousTotals?.jit.units ?? null
         value.previousYearUnits = previousYearUnits
       }
-      if (!abOnly) value.previousCSpecialtyUnits = previousTotals?.cSpecialtyUnits ?? null
+      if (!skipComparisons) value.previousCSpecialtyUnits = previousTotals?.cSpecialtyUnits ?? null
       const captureGaps = Boolean(slot && send)
       const saveGaps = captureGaps ? await prepareSalesGapWrite(db, id, seller, end, value) : []
       if (captureGaps) value.productGapsCaptured = true
@@ -385,6 +409,26 @@ export async function dailySalesWorkflow(
       const group = await serviceGroup(db, service)
       if (!group?.enabled) return
       const messages = await additionalSalesMessages(db, report)
+      await db.batch(
+        messages.map((content, index) =>
+          enqueueDelivery(db, {
+            id: `${service}/${id}/${String(index).padStart(4, '0')}`,
+            service,
+            groupId: group.id,
+            accountId: null,
+            content,
+          }),
+        ),
+      )
+      await drainGroupNotifications(env, service)
+    })
+  } else if (send && groupAOnly) {
+    await step.do('send-a-team-sales', async () => {
+      const service = 'daily-sales-a'
+      const group = await serviceGroup(db, service)
+      if (!group?.enabled) return
+      const messages = aTeamSalesMessages(report)
+      if (!messages?.length) return
       await db.batch(
         messages.map((content, index) =>
           enqueueDelivery(db, {
@@ -450,6 +494,7 @@ export async function dailySalesWorkflow(
   if (
     send &&
     !additional &&
+    !groupAOnly &&
     !abOnly &&
     slot?.includeDaily &&
     report.seller === u2SalesSeller &&

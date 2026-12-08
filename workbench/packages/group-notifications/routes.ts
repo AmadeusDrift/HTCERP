@@ -2,8 +2,11 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import type { AppEnv } from '../../apps/api/src/bindings'
 import { PublicError } from '../contracts/errors'
+import { type GroupAFbaRunRow, groupAFbaWorkflowPrefix } from '../store-sales/a-fba-fees'
+import { aTeamSalesMessages } from '../store-sales/a-team'
 import { abTeamSalesMessages } from '../store-sales/ab-team'
 import { salesTeamMembers } from '../store-sales/assignments'
+import { feeDay } from '../store-sales/c-shirt-fees'
 import { renderCTeamSales } from '../store-sales/c-team'
 import {
   type DailySalesReport,
@@ -21,6 +24,7 @@ import {
   encryptGroupWebhook,
   groupById,
   groupMembers,
+  isDedicatedWebhookSecretKey,
   labels,
   type NotificationGroup,
   type NotificationService,
@@ -31,17 +35,23 @@ import {
 
 export const groupNotificationRoutes = new Hono<AppEnv>()
 const salesService = z.enum(salesServices)
-const service = z.enum(['feedback', 'infringement', 'tk-sales', ...salesService.options])
+const fbaFeeService = z.literal('fba-fees-a')
+const dedicatedRobotService = z.union([salesService, fbaFeeService])
+const service = z.enum(['feedback', 'infringement', 'tk-sales', 'fba-fees-a', ...salesService.options])
+const dedicatedRobotSql = `${salesServiceSql},'fba-fees-a'`
 const destinationTables = {
   'daily-sales': 'daily_sales_destination',
   'daily-sales-c': 'daily_sales_c_destination',
   'daily-sales-ab': 'daily_sales_ab_destination',
+  'daily-sales-a': 'daily_sales_a_destination',
   'daily-sales-extra': 'daily_sales_extra_destination',
   'tk-sales': 'tk_sales_destination',
-} satisfies Record<SalesNotificationService | 'tk-sales', string>
+  'fba-fees-a': 'fba_fees_a_destination',
+} satisfies Record<SalesNotificationService | 'tk-sales' | 'fba-fees-a', string>
 const specialtySales = {
   'daily-sales-c': { field: 'cSkuUnits', ignoreAbOnly: true },
   'daily-sales-ab': { field: 'abSkuUnits', ignoreAbOnly: false },
+  'daily-sales-a': { field: 'aSkuUnits', ignoreAbOnly: false },
   'daily-sales-extra': { field: 'cSkuUnits', ignoreAbOnly: true },
 } as const
 type SpecialtyService = keyof typeof specialtySales
@@ -53,6 +63,7 @@ function renderSpecialtySales(
   trial = false,
 ) {
   if (service === 'daily-sales-extra') return additionalSalesMessages(db, report, trial)
+  if (service === 'daily-sales-a') return aTeamSalesMessages(report, trial)
   return service === 'daily-sales-c'
     ? renderCTeamSales(db, report, trial)
     : abTeamSalesMessages(report, trial)
@@ -73,8 +84,10 @@ const newGroupInput = z.union([
     dailySales: z.literal(true).optional(),
     cTeamSales: z.literal(true).optional(),
     abTeamSales: z.literal(true).optional(),
+    aTeamSales: z.literal(true).optional(),
     extraSales: z.literal(true).optional(),
     tkSales: z.literal(true).optional(),
+    aTeamFba: z.literal(true).optional(),
   }),
 ])
 
@@ -100,7 +113,10 @@ groupNotificationRoutes.get('/', async (c) => {
       return {
         id: group.id,
         name: group.name,
-        webhookKey: group.webhook_ciphertext ? null : group.webhook_key,
+        webhookKey:
+          group.webhook_ciphertext || isDedicatedWebhookSecretKey(group.webhook_key)
+            ? null
+            : group.webhook_key,
         webhookHint: group.webhook_hint,
         status: !group.enabled ? 'paused' : services.length ? 'active' : 'test',
         services,
@@ -134,17 +150,21 @@ groupNotificationRoutes.post('/groups', async (c) => {
       webhook.hint,
     )
   const sales =
-    'tkSales' in input && input.tkSales
-      ? 'tk-sales'
-      : 'extraSales' in input && input.extraSales
-        ? 'daily-sales-extra'
-        : 'abTeamSales' in input && input.abTeamSales
-          ? 'daily-sales-ab'
-          : 'cTeamSales' in input && input.cTeamSales
-            ? 'daily-sales-c'
-            : 'dailySales' in input && input.dailySales
-              ? 'daily-sales'
-              : null
+    'aTeamFba' in input && input.aTeamFba
+      ? 'fba-fees-a'
+      : 'tkSales' in input && input.tkSales
+        ? 'tk-sales'
+        : 'extraSales' in input && input.extraSales
+          ? 'daily-sales-extra'
+          : 'aTeamSales' in input && input.aTeamSales
+            ? 'daily-sales-a'
+            : 'abTeamSales' in input && input.abTeamSales
+              ? 'daily-sales-ab'
+              : 'cTeamSales' in input && input.cTeamSales
+                ? 'daily-sales-c'
+                : 'dailySales' in input && input.dailySales
+                  ? 'daily-sales'
+                  : null
   const [added] = await db.batch([
     add,
     ...(sales
@@ -165,7 +185,7 @@ groupNotificationRoutes.post('/groups/:id', async (c) => {
   const groupId = read(id, c.req.param('id'))
   const input = read(groupInput, await c.req.json().catch(() => null))
   const group = await groupById(c.env.DB, groupId)
-  if (group.webhook_ciphertext)
+  if (group.webhook_ciphertext || isDedicatedWebhookSecretKey(group.webhook_key))
     throw new PublicError('CONFLICT', '这个群已使用 ERP 保存的 Webhook。', 409)
   const saved =
     await c.env.DB.prepare(`UPDATE OR IGNORE notification_groups SET name=?,webhook_key=?,enabled=?,
@@ -221,26 +241,26 @@ groupNotificationRoutes.post('/services/:service', async (c) => {
     return c.json({ ok: true })
   }
   const group = await groupById(db, groupId)
-  if (salesService.safeParse(name).success && !(await dailySalesDestination(db, group, name)))
-    throw new PublicError('CONFLICT', '请为销量日报启用使用独立 Webhook 的群机器人。', 409)
+  if (dedicatedRobotService.safeParse(name).success && !(await dailySalesDestination(db, group, name)))
+    throw new PublicError('CONFLICT', `请为${labels[name]}启用使用独立 Webhook 的群机器人。`, 409)
   if (
-    salesService.safeParse(name).success &&
+    dedicatedRobotService.safeParse(name).success &&
     !(await db
       .prepare(`SELECT 1 FROM notification_deliveries
     WHERE service=? AND group_id=? AND trial=1 AND status='sent' LIMIT 1`)
       .bind(name, groupId)
       .first())
   )
-    throw new PublicError('CONFLICT', '请先完成该群的销量日报试发。', 409)
+    throw new PublicError('CONFLICT', `请先完成该群的${labels[name]}试发。`, 409)
   if (
     await db
       .prepare(
-        `SELECT 1 FROM notification_routes WHERE service IN (${salesServiceSql}) AND service<>? AND group_id=?`,
+        `SELECT 1 FROM notification_routes WHERE service IN (${dedicatedRobotSql}) AND service<>? AND group_id=?`,
       )
       .bind(name, groupId)
       .first()
   )
-    throw new PublicError('CONFLICT', '这个机器人已用于销量日报，请选择其他群配置。', 409)
+    throw new PublicError('CONFLICT', '这个机器人已用于其他专项推送，请选择其他群配置。', 409)
   await db.batch([
     db
       .prepare(`INSERT INTO notification_routes VALUES(?,?,?) ON CONFLICT(service) DO UPDATE SET group_id=excluded.group_id
@@ -265,7 +285,7 @@ async function dailySalesDestination(
 ) {
   return (
     group.enabled &&
-    group.webhook_ciphertext &&
+    (group.webhook_ciphertext || isDedicatedWebhookSecretKey(group.webhook_key)) &&
     !(await db
       .prepare('SELECT 1 FROM notification_routes WHERE group_id=? AND service<>?')
       .bind(group.id, name)
@@ -326,8 +346,9 @@ groupNotificationRoutes.get('/daily-sales', async (c) => {
 
 function specialtySalesRunFilter(name: SpecialtyService) {
   const excludeAb = specialtySales[name].ignoreAbOnly ? "AND id NOT LIKE 'daily-sales-slot-ab-%'" : ''
+  const excludeA = name === 'daily-sales-a' ? '' : "AND id NOT LIKE 'daily-sales-slot-a-%'"
   const excludeExtra = name === 'daily-sales-extra' ? '' : "AND id NOT LIKE 'daily-sales-slot-extra-%'"
-  return `${excludeAb} ${excludeExtra}`
+  return `${excludeAb} ${excludeA} ${excludeExtra}`
 }
 
 async function latestSpecialtySales(db: D1Database, name: SpecialtyService) {
@@ -339,7 +360,7 @@ async function latestSpecialtySales(db: D1Database, name: SpecialtyService) {
   return ready ? (JSON.parse(ready.report_json) as DailySalesReport) : null
 }
 
-for (const name of ['daily-sales-c', 'daily-sales-ab', 'daily-sales-extra'] as const) {
+for (const name of ['daily-sales-c', 'daily-sales-ab', 'daily-sales-a', 'daily-sales-extra'] as const) {
   groupNotificationRoutes.get('/' + name, async (c) => {
     const db = c.env.DB
     const table = destinationTables[name]
@@ -431,13 +452,126 @@ groupNotificationRoutes.post('/daily-sales/preview', async (c) => {
   return c.json({ id: runId }, 202)
 })
 
+function parseFbaImageKeys(raw: string | null): string[] {
+  if (!raw) return []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+groupNotificationRoutes.get('/fba-fees-a', async (c) => {
+  const db = c.env.DB
+  const [run, ready, target, trial] = await Promise.all([
+    db
+      .prepare(
+        `SELECT id,report_date,status,error,updated_at FROM group_a_fba_fee_runs
+         ORDER BY updated_at DESC LIMIT 1`,
+      )
+      .first<Pick<GroupAFbaRunRow, 'id' | 'report_date' | 'status' | 'error' | 'updated_at'>>(),
+    db
+      .prepare(
+        `SELECT id,report_date,summary_text,image_keys_json,updated_at FROM group_a_fba_fee_runs
+         WHERE status='ready' ORDER BY updated_at DESC LIMIT 1`,
+      )
+      .first<
+        Pick<GroupAFbaRunRow, 'id' | 'report_date' | 'summary_text' | 'image_keys_json' | 'updated_at'>
+      >(),
+    db
+      .prepare(`SELECT g.id,g.name,g.webhook_hint AS webhookHint,
+        EXISTS(SELECT 1 FROM notification_routes r WHERE r.service='fba-fees-a' AND r.group_id=g.id) AS scheduled
+        FROM fba_fees_a_destination d JOIN notification_groups g ON g.id=d.group_id WHERE d.singleton=1`)
+      .first(),
+    db
+      .prepare(`SELECT status,error FROM notification_deliveries n
+        JOIN fba_fees_a_destination d ON d.group_id=n.group_id
+        WHERE n.service='fba-fees-a' AND n.trial=1 ORDER BY n.created_at DESC LIMIT 1`)
+      .first(),
+  ])
+  const imageKeys = ready ? parseFbaImageKeys(ready.image_keys_json) : []
+  const preview = ready?.summary_text
+    ? {
+        runId: ready.id,
+        reportDate: ready.report_date,
+        updatedAt: ready.updated_at,
+        summaryText: ready.summary_text,
+        images: imageKeys.map((key, index) => ({
+          index,
+          title: key.endsWith('/anomalies.png') ? '异常 SKU 明细' : '19 系列总览',
+          url: `/api/group-notifications/fba-fees-a/runs/${encodeURIComponent(ready.id)}/images/${index}`,
+        })),
+      }
+    : null
+  return c.json({ run, preview, target, trial })
+})
+
+groupNotificationRoutes.get('/fba-fees-a/runs/:runId/images/:index', async (c) => {
+  const runId = read(
+    z
+      .string()
+      .regex(
+        /^group-a-fba-fees-(?:(?:auto|send)-\d{4}-\d{2}-\d{2}(?:-(?:morning|afternoon))?|preview-\d{4}-\d{2}-\d{2}-[\da-f-]{36})$/,
+      ),
+    c.req.param('runId'),
+  )
+  const index = read(z.coerce.number().int().min(0).max(5), c.req.param('index'))
+  const row = await c.env.DB.prepare(
+    "SELECT image_keys_json FROM group_a_fba_fee_runs WHERE id=? AND status='ready'",
+  )
+    .bind(runId)
+    .first<{ image_keys_json: string | null }>()
+  const key = parseFbaImageKeys(row?.image_keys_json ?? null)[index]
+  if (!key) throw new PublicError('NOT_FOUND', '找不到对应的 FBA 日报预览图。', 404)
+  const object = await c.env.ARCHIVE.get(key)
+  if (!object) throw new PublicError('NOT_FOUND', '预览图文件不存在或已过期。', 404)
+  return new Response(object.body, {
+    headers: {
+      'content-type': 'image/png',
+      'cache-control': 'private, max-age=300',
+    },
+  })
+})
+
+groupNotificationRoutes.post('/fba-fees-a/preview', async (c) => {
+  const now = Date.now()
+  const day = feeDay(now)
+  const runId = `${groupAFbaWorkflowPrefix}preview-${day}-${crypto.randomUUID()}`
+  const cutoff = new Date(now - 3600000).toISOString()
+  const launch =
+    await c.env.DB.prepare(`INSERT INTO group_a_fba_fee_runs(id,report_date,status,updated_at)
+    SELECT ?,?,'running',? WHERE NOT EXISTS(
+      SELECT 1 FROM group_a_fba_fee_runs WHERE status='running' AND report_date=? AND updated_at>?)
+    RETURNING id`)
+      .bind(runId, day, new Date(now).toISOString(), day, cutoff)
+      .first()
+  if (!launch) {
+    const active = await c.env.DB.prepare(
+      'SELECT id FROM group_a_fba_fee_runs WHERE report_date=? ORDER BY updated_at DESC LIMIT 1',
+    )
+      .bind(day)
+      .first<{ id: string }>()
+    return c.json({ id: active?.id }, 202)
+  }
+  try {
+    await c.env.RUNNER.create({ id: runId, params: { runId } })
+  } catch {
+    await c.env.DB.prepare("UPDATE group_a_fba_fee_runs SET status='failed',error=? WHERE id=?")
+      .bind('FBA 费用预览任务启动失败，请稍后重试。', runId)
+      .run()
+    throw new PublicError('SOURCE_UNAVAILABLE', 'FBA 费用预览任务启动失败，请稍后重试。', 503)
+  }
+  return c.json({ id: runId }, 202)
+})
+
 groupNotificationRoutes.post('/groups/:id/trial', async (c) => {
   const db = c.env.DB
   const group = await groupById(db, read(id, c.req.param('id')))
   if (!group.enabled) throw new PublicError('CONFLICT', '请先启用该群。', 409)
   const input = read(
     z.union([
-      z.object({ service: salesService }).strict(),
+      z.object({ service: dedicatedRobotService }).strict(),
       z
         .object({
           service: memberNotificationService,
@@ -452,9 +586,11 @@ groupNotificationRoutes.post('/groups/:id/trial', async (c) => {
   const messages =
     'accountId' in input
       ? [await memberTrial(db, group, input)]
-      : input.service === 'daily-sales'
-        ? [await dailySalesTrial(db, group)]
-        : await specialtySalesTrial(db, group, input.service)
+      : input.service === 'fba-fees-a'
+        ? [await groupAFbaTrial(db, group)]
+        : input.service === 'daily-sales'
+          ? [await dailySalesTrial(db, group)]
+          : await specialtySalesTrial(db, group, input.service)
   await db.batch(
     messages.map((message, index) =>
       enqueueDelivery(db, {
@@ -479,6 +615,27 @@ groupNotificationRoutes.post('/groups/:id/trial', async (c) => {
   }
   return c.json({ id: runId }, 202)
 })
+
+async function groupAFbaTrial(db: D1Database, group: NotificationGroup) {
+  if (!(await dailySalesDestination(db, group, 'fba-fees-a')))
+    throw new PublicError(
+      'CONFLICT',
+      `请为${labels['fba-fees-a']}启用使用独立 Webhook 的群机器人。`,
+      409,
+    )
+  const ready = await db
+    .prepare(
+      "SELECT summary_text,image_keys_json FROM group_a_fba_fee_runs WHERE status='ready' ORDER BY updated_at DESC LIMIT 1",
+    )
+    .first<{ summary_text: string | null; image_keys_json: string | null }>()
+  if (!ready?.summary_text) throw new PublicError('CONFLICT', '请先生成 A 组 FBA 配送费日报预览。', 409)
+  const imageRefs = parseFbaImageKeys(ready.image_keys_json).map((key) => `r2:${key}`)
+  return {
+    accountId: null,
+    content: '【测试】' + ready.summary_text,
+    image: imageRefs.length ? JSON.stringify(imageRefs) : null,
+  }
+}
 
 async function specialtySalesTrial(db: D1Database, group: NotificationGroup, name: SpecialtyService) {
   if (!(await dailySalesDestination(db, group, name)))

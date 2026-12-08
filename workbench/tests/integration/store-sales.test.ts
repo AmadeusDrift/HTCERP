@@ -1274,6 +1274,10 @@ it('includes J1T in total JIT while keeping Jimei separate from A/B/C', () => {
     date: '2026-11-13',
     haul: { units: 20 },
     cSkuUnits: [['C-jit-1', 4]],
+    aSkuUnits: [
+      ['A-2', 1],
+      ['A-jit-3', 2],
+    ],
     abSkuUnits: [
       ['A-2', 1],
       ['A-jit-3', 2],

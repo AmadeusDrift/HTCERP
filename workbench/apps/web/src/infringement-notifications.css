@@ -23,3 +23,31 @@
   border-top: 1px solid var(--line);
   padding-top: 12px;
 }
+.fba-preview-gallery {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.fba-preview-card {
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--surface, #fff);
+}
+.fba-preview-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--line);
+}
+.fba-preview-card img {
+  display: block;
+  width: 100%;
+  height: auto;
+}

@@ -399,3 +399,333 @@ it('supports paced login submission with setTimeout and re-verifies inputs befor
   expect(inputs.map((i) => i.current)).toEqual(['M-01', 'u-01', 'p-01'])
   expect(button.click).toHaveBeenCalledOnce()
 })
+
+it('waits for spinners before clicking tiktok/shop, supports deselect, and reports safe shop diagnostics', () => {
+  type Reply = { error?: string; result?: unknown }
+  class FilterSpan {
+    className = 'item__style-wojNcK'
+    clicks = 0
+    constructor(
+      public textContent: string,
+      private onClick: (span: FilterSpan) => void,
+    ) {}
+    getClientRects() {
+      return [1]
+    }
+    getAttribute() {
+      return null
+    }
+    click() {
+      this.clicks++
+      this.onClick(this)
+    }
+  }
+  let spinning = true
+  const setChecked = (span: FilterSpan, active: boolean) => {
+    span.className = active ? 'item__style-wojNcK checked__style-2z0pLI' : 'item__style-wojNcK'
+  }
+  const toggle = (span: FilterSpan) => {
+    const active = !span.className.includes('checked__')
+    setChecked(span, active)
+    spinning = true
+  }
+  const tiktok = new FilterSpan('tiktok', toggle)
+  const xizu = new FilterSpan('Xizu Home', toggle)
+  const zhiwe = new FilterSpan('Zhiwe HOME', toggle)
+  const hufa = new FilterSpan('Hufa Home', toggle)
+  const spans = [tiktok, xizu, zhiwe, hufa]
+  const tableRows = [
+    { innerText: '订单详情' },
+    { innerText: heading('577730792925467621') },
+    { innerText: '商品明细' },
+  ]
+  const listener =
+    vi.fn<(work: (message: unknown, sender: unknown, reply: (reply: Reply) => void) => void) => void>()
+  const location = new URL('http://htccustom.com/admin/orders')
+  runInNewContext(
+    readFileSync(new URL('../../extensions/tk-orders/source.js', import.meta.url), 'utf8'),
+    {
+      location,
+      URLSearchParams,
+      self: null,
+      top: null,
+      Event,
+      document: {
+        body: { innerText: '总记录 : 719 条' },
+        getElementById: () => null,
+        querySelector: (selector: string) =>
+          selector === '.ant-spin-spinning' ? (spinning ? {} : null) : null,
+        querySelectorAll: (selector: string) => {
+          if (selector === 'span') return spans
+          if (selector === 'table tr') return tableRows
+          return []
+        },
+      },
+      chrome: {
+        runtime: {
+          id: 'test-extension',
+          getURL: (file: string) => `chrome-extension://test-extension/${file}`,
+          onMessage: { addListener: listener },
+        },
+      },
+    },
+  )
+  const call = (action: string, extra: Record<string, unknown> = {}) => {
+    const reply = vi.fn<(reply: Reply) => void>()
+    listener.mock.calls[0][0](
+      { channel: 'tk-order-source', action, ...extra },
+      { id: 'test-extension', url: 'chrome-extension://test-extension/collector.html?auto=1' },
+      reply,
+    )
+    return reply.mock.calls[0][0]
+  }
+
+  // Initial page load still spinning: must not click tiktok or shop yet
+  expect(call('select', { shop: 'Xizu Home' })).toEqual({ result: false })
+  expect(tiktok.clicks).toBe(0)
+  expect(xizu.clicks).toBe(0)
+
+  // Initial load settles -> clicks tiktok only, which triggers filtratePanel + orderList spinner
+  spinning = false
+  expect(call('select', { shop: 'Xizu Home' })).toEqual({ result: false })
+  expect(tiktok.clicks).toBe(1)
+  expect(xizu.clicks).toBe(0)
+
+  // While tiktok request is still spinning, must NOT click Xizu Home (prevents out-of-order overwrite)
+  expect(call('select', { shop: 'Xizu Home' })).toEqual({ result: false })
+  expect(xizu.clicks).toBe(0)
+
+  // tiktok request finishes -> clicks Xizu Home, which starts shop spinner
+  spinning = false
+  expect(call('select', { shop: 'Xizu Home' })).toEqual({ result: false })
+  expect(xizu.clicks).toBe(1)
+
+  // While Xizu Home request is still spinning, select must NOT claim completion
+  expect(call('select', { shop: 'Xizu Home' })).toEqual({ result: false })
+
+  // Xizu Home request finishes -> select completes
+  spinning = false
+  expect(call('select', { shop: 'Xizu Home' })).toEqual({ result: true })
+
+  // Deselect waits for spinner, unchecks target shop, and waits for clear request to settle
+  spinning = true
+  expect(call('deselect', { shop: 'Xizu Home' })).toEqual({ result: false })
+  expect(xizu.clicks).toBe(1)
+
+  spinning = false
+  expect(call('deselect', { shop: 'Xizu Home' })).toEqual({ result: false })
+  expect(xizu.clicks).toBe(2)
+  expect(call('deselect', { shop: 'Xizu Home' })).toEqual({ result: false })
+  spinning = false
+  expect(call('deselect', { shop: 'Xizu Home' })).toEqual({ result: true })
+
+  // Diagnostics surface firstRowShop without customer PII
+  const diag = call('diagnose').result as Record<string, unknown>
+  expect(diag.firstRowShop).toBe('tiktok/Hufa Home')
+  expect(JSON.stringify(diag)).not.toContain('隐私字段')
+})
+
+it('recovers via reselect when page 1 stays stuck on stale multi-shop rows', async () => {
+  const mixedRows = [
+    ...order('577730792925467621'), // Hufa Home row mixed into unfiltered 719 total
+    `订单号: 1001234567890124\n第三方单号: 577730792925467699\n店铺: tiktok/Xizu Home`,
+    `铝板画横版20*30CM\nsku: 1732761526089256995 规格：12×08inch(30×20cm)\n数量：1\n(共 1 件)\n创建时间：2026-12-07 12:00:00`,
+  ]
+  const filteredRows = [
+    `订单号: 1001234567890124\n第三方单号: 577730792925467699\n店铺: tiktok/Xizu Home`,
+    `铝板画横版20*30CM\nsku: 1732761526089256995 规格：12×08inch(30×20cm)\n数量：1\n(共 1 件)\n创建时间：2026-12-07 12:00:00`,
+  ]
+  let recovered = false
+  const reselect = vi.fn(async () => {
+    recovered = true
+  })
+  const entries = await collectShop('Xizu Home', {
+    select: vi.fn(),
+    reselect,
+    snapshot: async () =>
+      recovered
+        ? { page: 1, total: 1, next: false, rows: filteredRows }
+        : { page: 1, total: 719, next: true, rows: mixedRows },
+    next: vi.fn(),
+    pause: vi.fn(),
+  })
+  expect(reselect).toHaveBeenCalledWith('Xizu Home')
+  expect(entries).toHaveLength(1)
+  expect(entries[0].id).toBe('577730792925467699')
+})
+
+it('uses a 5-minute scheduled retry cooldown for transient capture failures while keeping 15-minute auth backoff', async () => {
+  const store: Record<string, unknown> = {
+    token: 'a'.repeat(64),
+    schedule: '00:00',
+    scheduleEnabled: true,
+    status: {},
+  }
+  const prevChrome = (globalThis as Record<string, unknown>).chrome
+  ;(globalThis as Record<string, unknown>).chrome = {
+    storage: {
+      local: {
+        get: async (keys: string[]) => Object.fromEntries(keys.map((k) => [k, store[k]])),
+      },
+    },
+  }
+  try {
+    // @ts-expect-error Native extension ES module has no TypeScript declarations.
+    const { shouldRunScheduled } = await import('../../extensions/tk-orders/collector.mjs')
+    const now = Date.now()
+
+    // 6 minutes after transient page-unavailable -> eligible to retry before the 17:15 alert window
+    store.status = { state: 'failed', code: 'page-unavailable', attemptedAt: now - 360_000 }
+    expect(await shouldRunScheduled()).toBe(true)
+
+    // 2 minutes after transient page-unavailable -> still inside 5-minute cooldown
+    store.status = { state: 'failed', code: 'page-unavailable', attemptedAt: now - 120_000 }
+    expect(await shouldRunScheduled()).toBe(false)
+
+    // 6 minutes after login-required -> still inside 15-minute auth backoff
+    store.status = { state: 'failed', code: 'login-required', attemptedAt: now - 360_000 }
+    expect(await shouldRunScheduled()).toBe(false)
+  } finally {
+    ;(globalThis as Record<string, unknown>).chrome = prevChrome
+  }
+})
+
+it('retries a shop once in a fresh tab on transient page-unavailable inside synchronize', async () => {
+  vi.useFakeTimers()
+  const store: Record<string, unknown> = {
+    token: 'b'.repeat(64),
+    schedule: '00:00',
+    scheduleEnabled: true,
+    status: {},
+  }
+  let nextTabId = 1
+  const createdTabs: number[] = []
+  let xizuOpens = 0
+  const shopRow = (shop: string, id: string) => [
+    `订单号: 1001\n第三方单号: ${id}\n店铺: tiktok/${shop}`,
+    `铝板画横版20*30CM\nsku: 1732761526089256995 规格：12×08inch(30×20cm)\n数量：1\n(共 1 件)\n创建时间：2026-12-07 12:00:00`,
+  ]
+  const tabShopMap = new Map<number, string>()
+  const prevChrome = (globalThis as Record<string, unknown>).chrome
+  const prevNavigator = globalThis.navigator
+  const prevFetch = globalThis.fetch
+  const fetchMock = vi.fn(async (url: string) => {
+    if (url.endsWith('/orders')) {
+      return {
+        status: 200,
+        json: async () => ({ orders: 3, syncedAt: 1796635027547 }),
+      }
+    }
+    return { status: 200, json: async () => ({ ok: true }) }
+  })
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      locks: {
+        request: async (_name: string, _opts: unknown, cb: (lock: object) => Promise<unknown>) => cb({}),
+      },
+    },
+  })
+  globalThis.fetch = fetchMock as unknown as typeof fetch
+  ;(globalThis as Record<string, unknown>).chrome = {
+    storage: {
+      local: {
+        get: async (keys: string[] | string) => {
+          const list = Array.isArray(keys) ? keys : [keys]
+          return Object.fromEntries(list.map((k) => [k, store[k]]))
+        },
+        set: async (patch: Record<string, unknown>) => {
+          Object.assign(store, patch)
+        },
+      },
+    },
+    tabs: {
+      query: async () => [],
+      create: async () => {
+        const id = nextTabId++
+        createdTabs.push(id)
+        return { id, url: 'http://htccustom.com/admin/orders', status: 'complete' }
+      },
+      get: async (id: number) => ({ id, url: 'http://htccustom.com/admin/orders', status: 'complete' }),
+      remove: async () => {},
+      sendMessage: async (tabId: number, msg: { action: string; shop?: string }) => {
+        if (msg.action === 'state') return { result: 'orders' }
+        if (msg.action === 'diagnose') {
+          return {
+            result: {
+              state: 'orders',
+              loginFields: '-u-b',
+              hasTiktok: true,
+              tiktokChecked: true,
+              visibleShops: ['Xizu Home', 'Zhiwe HOME', 'Hufa Home'],
+              checkedShops: ['Xizu Home'],
+              firstRowShop: 'tiktok/Hufa Home',
+              tableRows: 61,
+              totalText: '总记录 : 719 条',
+              spinning: false,
+            },
+          }
+        }
+        if (msg.action === 'select') {
+          const shop = msg.shop ?? ''
+          if (!tabShopMap.has(tabId)) {
+            tabShopMap.set(tabId, shop)
+            if (shop === 'Xizu Home') xizuOpens++
+          }
+          return { result: true }
+        }
+        if (msg.action === 'deselect') return { result: true }
+        if (msg.action === 'snapshot') {
+          const shop = msg.shop ?? ''
+          // First Xizu Home tab permanently stays stuck on wrong-shop rows -> forces page-unavailable
+          if (shop === 'Xizu Home' && xizuOpens <= 1) {
+            return {
+              result: {
+                page: 1,
+                total: 719,
+                next: true,
+                rows: shopRow('Hufa Home', '577730792925467621'),
+              },
+            }
+          }
+          return {
+            result: {
+              page: 1,
+              total: 1,
+              next: false,
+              rows: shopRow(shop, `5777307929254676${tabId}`),
+            },
+          }
+        }
+        return { result: null }
+      },
+    },
+  }
+  try {
+    // @ts-expect-error Native extension ES module has no TypeScript declarations.
+    const { synchronize } = await import('../../extensions/tk-orders/collector.mjs')
+    const promise = synchronize(false)
+    await vi.runAllTimersAsync()
+    const outcome = await promise
+    expect(outcome.state).toBe('synced')
+    expect(xizuOpens).toBe(2)
+    expect(createdTabs).toHaveLength(4) // 2 attempts for Xizu Home + 1 for Zhiwe HOME + 1 for Hufa Home
+
+    // Verify persistent failure reports checked=[...] and rowShop=... in diagnostic detail
+    store.status = {}
+    xizuOpens = -99 // force all Xizu Home tabs to return Hufa Home rows
+    const failPromise = synchronize(true)
+    await vi.runAllTimersAsync()
+    const failedOutcome = await failPromise
+    expect(failedOutcome.state).toBe('failed')
+    expect(failedOutcome.code).toBe('page-unavailable')
+    expect(failedOutcome.detail).toContain('checked=[Xizu Home]')
+    expect(failedOutcome.detail).toContain('rowShop=tiktok/Hufa Home')
+    expect(failedOutcome.detail).toContain('v=0.3.3')
+  } finally {
+    vi.useRealTimers()
+    ;(globalThis as Record<string, unknown>).chrome = prevChrome
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: prevNavigator })
+    globalThis.fetch = prevFetch
+  }
+})

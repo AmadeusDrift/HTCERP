@@ -7,8 +7,18 @@ export interface GroupNotificationBindings {
   ARCHIVE?: R2Bucket
   CONNECTIONS_KEY?: string
   WECOM_GROUP_WEBHOOKS?: string
+  GROUP_A_SALES_WEBHOOK?: string
+  GROUP_A_FBA_WEBHOOK?: string
   INFRINGEMENT_SCAN_START?: string
 }
+const dedicatedWebhookSecrets = {
+  group_a_sales: 'GROUP_A_SALES_WEBHOOK',
+  group_a_fba: 'GROUP_A_FBA_WEBHOOK',
+} as const satisfies Record<
+  string,
+  keyof Pick<GroupNotificationBindings, 'GROUP_A_SALES_WEBHOOK' | 'GROUP_A_FBA_WEBHOOK'>
+>
+export const isDedicatedWebhookSecretKey = (key: string) => Object.hasOwn(dedicatedWebhookSecrets, key)
 export interface NotificationGroup {
   id: string
   name: string
@@ -24,13 +34,16 @@ export const labels = {
   'daily-sales': '销量日报',
   'daily-sales-c': 'C 组专项销量',
   'daily-sales-ab': 'AB 组专项销量',
+  'daily-sales-a': 'A 组销量排行',
   'daily-sales-extra': '全公司与 C 组销量',
   'tk-sales': 'TK 三店销量图片日报',
+  'fba-fees-a': 'A 组 FBA 配送费日报',
 }
 export const salesServices = [
   'daily-sales',
   'daily-sales-c',
   'daily-sales-ab',
+  'daily-sales-a',
   'daily-sales-extra',
 ] as const
 export const salesServiceSql = salesServices.map((service) => `'${service}'`).join(',')
@@ -116,6 +129,12 @@ export async function webhookUrl(
           ciphertext: group.webhook_ciphertext,
         }),
       )
+    }
+    if (Object.hasOwn(dedicatedWebhookSecrets, group.webhook_key)) {
+      const secretName =
+        dedicatedWebhookSecrets[group.webhook_key as keyof typeof dedicatedWebhookSecrets]
+      const direct = parseWebhook(env[secretName])
+      if (direct) return direct
     }
     const webhooks: unknown = JSON.parse(env.WECOM_GROUP_WEBHOOKS ?? '{}')
     if (!webhooks || typeof webhooks !== 'object' || !Object.hasOwn(webhooks, group.webhook_key))

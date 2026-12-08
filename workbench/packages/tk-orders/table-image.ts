@@ -535,16 +535,19 @@ export function renderTkTableSvg(workbook: TkWorkbook, sheetId: TkSheetId): stri
   return parts.join('')
 }
 
-export async function renderTkTablePng(workbook: TkWorkbook, sheetId: TkSheetId): Promise<Uint8Array> {
+export async function renderSvgToPng(svg: string, zoom = 2): Promise<Uint8Array> {
   await ensureWasm()
-  const svg = renderTkTableSvg(workbook, sheetId)
   const resvg = new Resvg(svg, {
     font: {
       fontBuffers: fontBuffers(),
       loadSystemFonts: false,
       defaultFontFamily: 'Noto Sans SC',
     },
-    fitTo: { mode: 'zoom', value: 2 },
+    fitTo: { mode: 'zoom', value: zoom },
   })
   return resvg.render().asPng()
+}
+
+export async function renderTkTablePng(workbook: TkWorkbook, sheetId: TkSheetId): Promise<Uint8Array> {
+  return renderSvgToPng(renderTkTableSvg(workbook, sheetId), 2)
 }

@@ -55,6 +55,8 @@ export function deriveSeriesKey(sku: string, matchedCode?: string | null): strin
 
 function reportProducts(id: string, report: DailySalesReport) {
   const abOnly = id.startsWith('daily-sales-slot-ab-')
+  const aOnly = id.startsWith('daily-sales-slot-a-')
+  if (aOnly) return [['ab', report.aSkuUnits]] as const
   return [
     ['c', abOnly ? [] : report.cSkuUnits],
     ['jimei', abOnly ? [] : report.jimeiSkuUnits],
