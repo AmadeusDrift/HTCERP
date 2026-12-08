@@ -346,10 +346,11 @@ test('侧边栏以「下载专区」替换「软件发布页」，页内按报�
     '/downloads/HTCERP-U4-AmazonCollector-v0.4.3.zip',
   )
 
-  // 桌面软件板块同时展示三款软件与软件发布页入口
+  // 桌面软件板块同时展示四款软件与软件发布页入口
   await expect(page.getByText('套图工作台')).toBeVisible()
   await expect(page.getByText('云图工作台')).toBeVisible()
   await expect(page.getByText('面单改名台')).toBeVisible()
+  await expect(page.getByText('上架工作台')).toBeVisible()
   await expect(page.getByRole('link', { name: '前往软件发布页' })).toHaveAttribute('href', '/software')
 
   // 切换至船长 BI 报表来源，再一键返回亚马逊缓存

@@ -1,4 +1,4 @@
-type ProductId = 'taotu' | 'yuntu' | 'miandan'
+type ProductId = 'taotu' | 'yuntu' | 'miandan' | 'listing'
 
 export type SoftwareRelease = {
   packageType?: 'installer'
@@ -12,6 +12,7 @@ const stable = {
   taotu: 'https://taotu.htcerp.app/updates/stable/',
   yuntu: 'https://yuntu.htcerp.app/updates/stable/',
   miandan: 'https://miandan.htcerp.app/updates/stable/',
+  listing: 'https://listing.htcerp.app/updates/stable/',
 } as const
 
 // The same Ed25519 verification key used by the desktop updater (SPKI).
@@ -69,6 +70,29 @@ function miandanManifest(text: string): SoftwareRelease {
   }
 }
 
+function listingManifest(text: string): SoftwareRelease {
+  const release = JSON.parse(text)
+  const full = release.fullPackage
+  const expectedUrl = stable.listing + 'htc-listing-workbench-' + release.version + '-full.zip'
+  if (
+    release.product !== 'htc-listing-workbench' ||
+    release.channel !== 'stable' ||
+    !full ||
+    typeof full !== 'object' ||
+    full.url !== expectedUrl ||
+    !/^[a-f0-9]{64}$/.test(full.sha256)
+  ) {
+    throw new Error('Unexpected Listing Workbench release')
+  }
+  return {
+    version: release.version,
+    url: expectedUrl,
+    size: full.size,
+    packageType: full.packageType === 'installer' ? 'installer' : undefined,
+    publishedAt: release.publishedAt ?? null,
+  }
+}
+
 export async function readStableRelease(product: ProductId): Promise<SoftwareRelease> {
   const options = { redirect: 'manual', signal: AbortSignal.timeout(6000) } as const
   const manifest = product === 'yuntu' ? 'latest.yml' : 'latest.json'
@@ -78,7 +102,12 @@ export async function readStableRelease(product: ProductId): Promise<SoftwareRel
   }
   const text = await response.text()
   if (text.length > manifestLimit) throw new Error('Release manifest too large')
-  const parsers = { taotu: taotuManifest, yuntu: yuntuManifest, miandan: miandanManifest }
+  const parsers = {
+    taotu: taotuManifest,
+    yuntu: yuntuManifest,
+    miandan: miandanManifest,
+    listing: listingManifest,
+  }
   const release = await parsers[product](text)
   if (
     typeof release.version !== 'string' ||
