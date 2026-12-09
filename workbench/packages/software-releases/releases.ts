@@ -72,23 +72,45 @@ function miandanManifest(text: string): SoftwareRelease {
 
 function listingManifest(text: string): SoftwareRelease {
   const release = JSON.parse(text)
-  const full = release.fullPackage
-  const expectedUrl = stable.listing + 'htc-listing-workbench-' + release.version + '-full.zip'
+  if (release.product !== 'htc-listing-workbench' || release.channel !== 'stable') {
+    throw new Error('Unexpected Listing Workbench release')
+  }
+  const expectedInstallerUrl =
+    stable.listing + 'HTC-Listing-Workbench-Setup-' + release.version + '-x64.exe'
+  const installer = release.installer
   if (
-    release.product !== 'htc-listing-workbench' ||
-    release.channel !== 'stable' ||
+    installer &&
+    typeof installer === 'object' &&
+    installer.url === expectedInstallerUrl &&
+    installer.packageType === 'installer' &&
+    /^[a-f0-9]{64}$/.test(installer.sha256)
+  ) {
+    return {
+      version: release.version,
+      url: expectedInstallerUrl,
+      size: installer.size,
+      packageType: 'installer',
+      publishedAt: release.publishedAt ?? null,
+    }
+  }
+  const full = release.fullPackage
+  const expectedZipUrl = stable.listing + 'htc-listing-workbench-' + release.version + '-full.zip'
+  if (
     !full ||
     typeof full !== 'object' ||
-    full.url !== expectedUrl ||
+    (full.url !== expectedZipUrl && full.url !== expectedInstallerUrl) ||
     !/^[a-f0-9]{64}$/.test(full.sha256)
   ) {
     throw new Error('Unexpected Listing Workbench release')
   }
   return {
     version: release.version,
-    url: expectedUrl,
+    url: full.url,
     size: full.size,
-    packageType: full.packageType === 'installer' ? 'installer' : undefined,
+    packageType:
+      full.packageType === 'installer' || full.url === expectedInstallerUrl
+        ? 'installer'
+        : undefined,
     publishedAt: release.publishedAt ?? null,
   }
 }
