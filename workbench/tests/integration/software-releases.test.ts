@@ -18,7 +18,8 @@ type ReleaseFixture = {
   miandanPackageType?: 'installer'
   listingVersion?: string | null
   listingPackageType?: 'installer' | 'portable'
-  listingInstaller?: boolean
+  listingFullAsExe?: boolean
+  listingInstaller?: boolean | Record<string, unknown>
 }
 
 function releases({
@@ -30,12 +31,15 @@ function releases({
   miandanPackageType,
   listingVersion = '2.5.9',
   listingPackageType = 'portable',
+  listingFullAsExe = false,
   listingInstaller = false,
 }: ReleaseFixture = {}) {
   const file = 'Yuntu-Workbench-Setup-' + version + '-x64.exe'
   const miandanFile = miandanBase + 'Label-Workbench-' + miandanVersion + '-x64.exe'
   const listingFile = listingBase + 'htc-listing-workbench-' + listingVersion + '-full.zip'
   const listingExe = listingBase + 'HTC-Listing-Workbench-Setup-' + listingVersion + '-x64.exe'
+  const listingFullUrl = listingFullAsExe ? listingExe : listingFile
+  const listingFullSize = listingFullAsExe ? 128400123 : 160505591
   const upstream = vi.fn((url: string, init: RequestInit) => {
     if (url === 'https://taotu.htcerp.app/updates/stable/latest.json') return new Response(taotu)
     if (url === yuntuBase + 'latest.yml') {
@@ -73,19 +77,22 @@ function releases({
             sha256: 'b'.repeat(64),
             size: 2081689,
             fullPackage: {
-              url: listingFile,
+              url: listingFullUrl,
               sha256: 'c'.repeat(64),
-              size: 160505591,
+              size: listingFullSize,
               packageType: listingPackageType,
             },
             ...(listingInstaller
               ? {
-                  installer: {
-                    url: listingExe,
-                    sha256: 'd'.repeat(64),
-                    size: 128400123,
-                    packageType: 'installer',
-                  },
+                  installer:
+                    typeof listingInstaller === 'object'
+                      ? listingInstaller
+                      : {
+                          url: listingExe,
+                          sha256: 'd'.repeat(64),
+                          size: 128400123,
+                          packageType: 'installer',
+                        },
                 }
               : {}),
           })
@@ -168,6 +175,36 @@ it('prefers the Windows .exe installer when published on the Listing Workbench s
   expect(html).toContain('href="' + listingBase + 'HTC-Listing-Workbench-Setup-2.6.0-x64.exe"')
   expect(html).toContain('128.4 MB')
   expect(html).toContain('下载上架工作台 Windows 64 位安装包')
+})
+
+it('accepts a Windows .exe installer carried directly in fullPackage when installer is absent', async () => {
+  releases({ listingVersion: '2.6.1', listingFullAsExe: true, listingPackageType: 'installer' })
+  const page = await app.request(site + '/software')
+  const html = await page.text()
+  expect(html).toContain('href="' + listingBase + 'HTC-Listing-Workbench-Setup-2.6.1-x64.exe"')
+  expect(html).toContain('128.4 MB')
+  expect(html).toContain('下载上架工作台 Windows 64 位安装包')
+})
+
+it('rejects a malformed installer field on the Listing Workbench feed instead of silently downgrading', async () => {
+  const upstream = releases({
+    listingVersion: '2.6.2',
+    listingInstaller: {
+      url: listingBase + 'HTC-Listing-Workbench-Setup-2.6.2-x64.exe',
+      sha256: 'invalid-hash',
+      size: 128400123,
+      packageType: 'installer',
+    },
+  })
+  const page = await app.request(site + '/software')
+  expect(page.status).toBe(200)
+  const html = await page.text()
+  expect(html).toContain('重新获取上架工作台版本')
+  expect(html).not.toContain('htc-listing-workbench-2.6.2-full.zip')
+  expect(upstream).not.toHaveBeenCalledWith(
+    listingBase + 'HTC-Listing-Workbench-Setup-2.6.2-x64.exe',
+    expect.anything(),
+  )
 })
 
 it('withholds a mismatched or incomplete installer and allows a fresh retry', async () => {

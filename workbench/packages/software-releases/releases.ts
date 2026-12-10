@@ -78,13 +78,17 @@ function listingManifest(text: string): SoftwareRelease {
   const expectedInstallerUrl =
     stable.listing + 'HTC-Listing-Workbench-Setup-' + release.version + '-x64.exe'
   const installer = release.installer
-  if (
-    installer &&
-    typeof installer === 'object' &&
-    installer.url === expectedInstallerUrl &&
-    installer.packageType === 'installer' &&
-    /^[a-f0-9]{64}$/.test(installer.sha256)
-  ) {
+  if (installer !== undefined && installer !== null) {
+    if (
+      typeof installer !== 'object' ||
+      installer.url !== expectedInstallerUrl ||
+      installer.packageType !== 'installer' ||
+      !/^[a-f0-9]{64}$/.test(installer.sha256) ||
+      !Number.isSafeInteger(installer.size) ||
+      installer.size < 1
+    ) {
+      throw new Error('Unexpected Listing Workbench release')
+    }
     return {
       version: release.version,
       url: expectedInstallerUrl,
@@ -108,9 +112,7 @@ function listingManifest(text: string): SoftwareRelease {
     url: full.url,
     size: full.size,
     packageType:
-      full.packageType === 'installer' || full.url === expectedInstallerUrl
-        ? 'installer'
-        : undefined,
+      full.packageType === 'installer' || full.url === expectedInstallerUrl ? 'installer' : undefined,
     publishedAt: release.publishedAt ?? null,
   }
 }
