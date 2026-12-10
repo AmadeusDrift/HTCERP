@@ -87,7 +87,7 @@ const desktopSoftware = [
   {
     id: 'listing',
     name: '上架工作台',
-    packageType: 'Windows 便携版',
+    packageType: 'Windows 安装包',
     description: '同步妙手采集商品，自动完成 AI 图文生成、合规复核与亚马逊批量上架。',
   },
 ] as const
